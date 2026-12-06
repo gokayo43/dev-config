@@ -9,16 +9,17 @@ import { check, type Checked, type Reach, RUNS_FACTOR, TIME_LIMIT } from "../pro
 import { materialise, SPAWNED_CASE_MS } from "./tree.ts";
 
 /**
- * The budget every property test goes through, driven the only way it can
- * honestly be driven: a `bun test` per case, over a suite of its own, under the
- * environment that case is about.
+ * The call every property test goes through. A case about the budget is a
+ * `bun test` of its own, over a suite of its own, under the environment that
+ * case is about: the budget is read from the environment, and the only thing
+ * that says whether a larger `numRuns` reached fast-check is how many times the
+ * predicate ran, so the case is a whole run of a whole test file and the number
+ * it prints is the answer. That keeps each case's environment in a process of
+ * its own, rather than in a variable this suite would be mutating around
+ * itself.
  *
- * In-process there is nothing to grade. What `check` does is hand fast-check a
- * larger `numRuns`, and the only thing that says whether it worked is how many
- * times the predicate ran — so a case is a whole run of a whole test file and
- * the number it prints is the answer. That also puts each case's environment in
- * a process of its own, rather than in a variable this suite would be mutating
- * around itself.
+ * A case about `reach` grades which inputs the law saw, which a body can record
+ * in-process, so those run here, except the one under a factor.
  *
  * The default is graded against `fc.assert` rather than against the number 100:
  * "unset means fast-check's own default" is a claim about fast-check, and a
@@ -308,9 +309,14 @@ describe("a property's reach", () => {
     expect(belowZero(seenUnder({ reach: BELOW_ZERO }))).toEqual([-1, -2, -3]);
   });
 
-  test("runs the caller's own examples beside the cases, all of them, rather than in their place", () => {
-    const seen = seenUnder({ numRuns: 1, examples: [[-4], [-5]], reach: BELOW_ZERO });
-    expect(belowZero(seen)).toEqual([-1, -2, -3, -4, -5]);
+  test("leaves the caller's own examples and the generated inputs as the same call makes them without reach", () => {
+    const own = { numRuns: 1, examples: [[-4], [-5]] satisfies [number][] };
+    const without = seenUnder(own);
+    const reached = seenUnder({ ...own, reach: BELOW_ZERO });
+    const examples = (seen: number[]) => seen.filter((value) => value < -3);
+    const generated = (seen: number[]) => seen.filter((value) => value >= 0).length;
+    expect(examples(reached)).toEqual(examples(without));
+    expect(generated(reached)).toBe(generated(without));
   });
 
   test("adds the cases to the run count rather than eating it", () => {
@@ -332,6 +338,38 @@ describe("a property's reach", () => {
       'the case filed under "below zero by 1" does not enter it: `enters` answers "below zero by 2" for it.',
     );
     expect(seen).toEqual([]);
+  });
+
+  test('refuses a state keyed `__proto__`, which an object literal reads as its prototype, and runs one keyed `["__proto__"]`', () => {
+    const seen: number[] = [];
+    expect(() =>
+      check(
+        property(integer({ min: 0, max: 3 }), (value) => {
+          seen.push(value);
+        }),
+        {
+          numRuns: 1,
+          reach: {
+            enters: (value) => (value === -7 ? ["__proto__"] : BELOW_ZERO.enters(value)),
+            cases: { __proto__: [-7], "below zero by 1": [-1] },
+          },
+        },
+      ),
+    ).toThrow("__proto__");
+    expect(seen).toEqual([]);
+    check(
+      property(integer({ min: 0, max: 3 }), (value) => {
+        seen.push(value);
+      }),
+      {
+        numRuns: 1,
+        reach: {
+          enters: (value) => (value === -7 ? ["__proto__"] : BELOW_ZERO.enters(value)),
+          cases: { ["__proto__"]: [-7], "below zero by 1": [-1] },
+        },
+      },
+    );
+    expect(belowZero(seen)).toEqual([-1, -7]);
   });
 
   test("refuses a reach with no case", () => {

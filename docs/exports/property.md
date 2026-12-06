@@ -17,9 +17,9 @@ test("a total is never less than its largest part", () => {
 });
 ```
 
-Adopting it is a change of import. The signature is `fc.assert`'s, all three
-overloads of it, so an async property still hands back the promise the case has
-to await — a wrapper answering `void` there would let a case finish before its
+Adopting it is a change of import. It has the three overloads of `fc.assert`,
+taking fast-check's parameters with one optional key, `reach`, added, so an
+async property still hands back the promise the case has to await — a wrapper answering `void` there would let a case finish before its
 property had run, and the failure would arrive as a bare assertion error with no
 counterexample and no seed to replay it with.
 
@@ -40,10 +40,10 @@ So the dial is in the one call they all go through. A developer waits for the
 small search; [the nightly](../../README.md#the-nightly-run) gets the large one
 by setting two variables, and no test changes.
 
-| Variable                 | Effect                                                                                                                                                        |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PROPERTY_RUNS_FACTOR`   | Multiplies the effective `numRuns` — the caller's, else the repo's `configureGlobal`, else fast-check's own default. A whole number, one or more. Unset is 1. |
-| `PROPERTY_TIME_LIMIT_MS` | How long one property may spend generating before fast-check stops and takes what it has (`interruptAfterTimeLimit`). Unset is no bound.                      |
+| Variable                 | Effect                                                                                                                                                                                                                                                                                                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PROPERTY_RUNS_FACTOR`   | Multiplies the effective `numRuns` — the caller's, else the repo's `configureGlobal`, else fast-check's own default. A whole number, one or more. Unset is 1.                                                                                                                                                            |
+| `PROPERTY_TIME_LIMIT_MS` | How many milliseconds after a property starts fast-check stops starting new runs of it and takes what it has (`interruptAfterTimeLimit`). fast-check reads the clock before each run and races only an async run against it, so a synchronous run already going when the limit passes finishes first. Unset is no bound. |
 
 Both are refused rather than defaulted when they hold something that is not a
 whole number: a factor of `fifty` read as "no factor" is a nightly that quietly
@@ -62,13 +62,15 @@ filed "Nightly is red" every night. So `check` runs `fc.check` and reads the
 details: a real failure is rethrown with fast-check's own report, and that one
 outcome — interrupted, nothing completed, under a limit this module set — is
 announced on the log as a property the budget could not search and passes. With
-no time limit set, the behaviour is `fc.assert`'s exactly.
+no time limit set and no `reach`, the behaviour is `fc.assert`'s exactly.
 
 The pair is what makes a large factor safe to set fleet-wide. The factor alone
 turns one slow property into a job that never ends; together they say "as many
-runs as fit in two minutes".
+runs as start inside two minutes".
 
-Everything else passes through untouched. A failure's seed, path and shrunk
+Apart from the run count, the time limit and `markInterruptAsFailure` the budget
+sets and the cases `reach` adds, every parameter reaches fast-check as the caller wrote it, and a failure
+is reported by fast-check. A failure's seed, path and shrunk
 counterexample are what reproduce it, and a wrapper standing between a failing
 property and the line that replays it would be worth more than the dial it
 added.
@@ -106,11 +108,14 @@ check(
   what the case did enter. A `reach` with no case throws.
 - Every case then runs through the law on every call, whatever `numRuns`,
   `PROPERTY_RUNS_FACTOR` or the caller's own `examples` are. fast-check runs
-  `examples` first and counts them toward `numRuns`, so `check` adds the cases
-  in front of the caller's examples and raises `numRuns` by the number of
-  cases, and by enough that every one of the caller's examples runs too. The
-  count of generated inputs is never lower than the same call makes without
-  `reach`.
+  `examples` first and counts them toward `numRuns`, so `check` puts the cases
+  in front of the caller's examples and adds their number to `numRuns`. The
+  caller's examples and the generated inputs are exactly those the same call
+  makes without `reach`.
+- `cases` has to be a plain object. A key written `__proto__` in an object
+  literal sets the prototype rather than filing a case, so `check` throws
+  rather than lose it: write the key as `["__proto__"]`, or name the state
+  otherwise.
 - Two existing contracts can still cut a run short: `PROPERTY_TIME_LIMIT_MS`
   may stop it before a case runs, and a replay with `path` walks fast-check's
   stream to the path.
@@ -121,9 +126,6 @@ Reach is proven from the cases alone, never from what generation happened to
 produce: a state that random inputs enter on some seeds and not on others would
 fail the proof on a change that did not touch it. `enters` is trusted as
 written, so one that names every state proves nothing.
-
-Without `reach`, `check` hands fast-check the caller's parameters with only the
-budget applied.
 
 ## The lint entries
 

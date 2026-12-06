@@ -24,6 +24,12 @@
  * outcome that is the budget's own is reported as a skipped property rather
  * than thrown.
  *
+ * The other thing `check` adds is `reach`: one constructed input per state the
+ * property's law depends on, each shown to enter its state and run through the
+ * law on every call. The cases go in front of the caller's examples and on top
+ * of the run count, so the caller's examples and the generated inputs are
+ * those the same call makes without them.
+ *
  * Everything else is fast-check's and passes through untouched. A failure's
  * seed, path and shrunk counterexample are what replay it, and a wrapper
  * standing between a failing property and the line that reproduces it would be
@@ -50,13 +56,15 @@ import type { IAsyncProperty, IProperty, IRawProperty, Parameters, RunDetails } 
 export const RUNS_FACTOR = "PROPERTY_RUNS_FACTOR";
 
 /**
- * How many milliseconds one property may spend generating before fast-check
- * stops and takes what it has. Unset is no bound, which is what a run that
- * multiplied nothing needs.
+ * How many milliseconds after a property starts fast-check stops starting new
+ * runs of it and takes what it has. fast-check reads the clock before each run
+ * and races only an async run against it, so a synchronous run already going
+ * when the limit passes finishes first (4.10.2). Unset is no bound, which is
+ * what a run that multiplied nothing needs.
  *
  * It is what makes a large factor safe to set fleet-wide: the factor alone
  * turns one slow property into a job that never ends, and the pair says "as
- * many runs as you can fit in two minutes" instead.
+ * many runs as start inside two minutes" instead.
  */
 export const TIME_LIMIT = "PROPERTY_TIME_LIMIT_MS";
 
@@ -98,17 +106,13 @@ function budgeted<Ts>(params: Parameters<Ts>, cases: readonly Ts[]): Parameters<
   const runs =
     (params.numRuns ?? readConfigureGlobal().numRuns ?? DEFAULT_RUNS) *
     (budgetIn(RUNS_FACTOR) ?? 1);
-  const examples = params.examples ?? [];
   return {
     ...params,
     // fast-check runs `examples` before any generated input and counts them
-    // toward `numRuns`, so an example past `numRuns` never runs (4.10.2).
-    ...(cases.length === 0
-      ? { numRuns: runs }
-      : {
-          examples: [...cases, ...examples],
-          numRuns: cases.length + Math.max(runs, examples.length),
-        }),
+    // toward `numRuns` (4.10.2), so the cases in front and the same number on
+    // top leave the caller's examples and generated inputs as they were.
+    examples: [...cases, ...(params.examples ?? [])],
+    numRuns: cases.length + runs,
     ...(limit === undefined
       ? {}
       : { interruptAfterTimeLimit: limit, markInterruptAsFailure: false }),
@@ -152,11 +156,23 @@ export interface Reach<Ts extends readonly unknown[]> {
   readonly cases: Readonly<Record<string, Ts>>;
 }
 
+/**
+ * `NoInfer` leaves `Ts` to the property alone. Inferred from `reach` as well,
+ * `Ts` takes the shape of `enters` or a case, and a case of the wrong shape is
+ * reported against the property rather than against the case. The conditional
+ * is there because `Reach` spreads `Ts` as the arguments of `enters`, and the
+ * `Ts` of `check`, like that of `fc.assert`, is unconstrained.
+ */
 export type Checked<Ts> = Parameters<Ts> & {
   readonly reach?: [Ts] extends [readonly unknown[]] ? Reach<NoInfer<Ts>> : never;
 };
 
 function reached<Ts extends readonly unknown[]>({ enters, cases }: Reach<Ts>): Ts[] {
+  if (Object.getPrototypeOf(cases) !== Object.prototype) {
+    throw new Error(
+      '`reach.cases` is not a plain object, so `check` cannot see every case in it. A key written `__proto__` in an object literal sets the prototype rather than filing a case: write it as `["__proto__"]`, or name the state otherwise.',
+    );
+  }
   const filed = Object.entries(cases);
   if (filed.length === 0) {
     throw new Error(
