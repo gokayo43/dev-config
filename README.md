@@ -75,7 +75,7 @@ through `files` and `exports`, and each has a page of its own:
 | [`invariant-sweep`](docs/exports/invariant-sweep.md)              | the Playwright specs                    | no console error, thrown error, overflow or unprompted shift on its pages                                                                                |
 | [`count-budget`](docs/exports/count-budget.md)                    | the Playwright specs of a job           | a job's commits, DOM mutations, requests and bytes per phase, held exactly to ceilings the write command never raises                                    |
 | [`limiter-conformance`](docs/exports/limiter-conformance.md)      | the rate limiter's own suite            | STACK's rate-limit rule, executable                                                                                                                      |
-| [`property`](docs/exports/property.md)                            | every property test                     | `fc.assert` with the run's budget applied, so a nightly searches further                                                                                 |
+| [`property`](docs/exports/property.md)                            | every property test                     | `fc.assert` with the run's budget applied, so a nightly searches further, and a proof that the property reaches the states its law depends on            |
 | [`interleaving`](docs/exports/interleaving.md)                    | a property over Effect 4 fibers         | the order overlapping fibers run in, generated and replayable from a seed                                                                                |
 | [`response-schema`](docs/exports/response-schema.md)              | the API's own suite                     | every Elysia route declares a `response` schema, or is a named skip                                                                                      |
 | [`characterization-net`](docs/exports/characterization-net.md)    | a golden suite and its updater          | the harness rules that keep a large golden net honest                                                                                                    |
@@ -475,10 +475,11 @@ base enables, and that each driven one still reports — a rule
 that stays a name and goes quiet fails there rather than passing as a config
 switched on and answering for nothing.
 
-### The imports a pick has already answered
+### The imports a fleet decision has already answered
 
-Six of the stack's picks are decisions about which import to reach for, and
-this is where they stop being a thing to remember. Each diagnostic names **what
+Seven of the fleet's decisions, picks in STACK.md and rules in the canon's
+testing guidance, are decisions about which import to reach for, and this is
+where they stop being a thing to remember. Each diagnostic names **what
 the import lost to**, because it is the only place the loser of that decision is
 standing:
 
@@ -488,6 +489,7 @@ standing:
 | `beforeEach`, `afterEach`                              | `bun:test`              | everywhere            | a call the case makes itself, and `await using`                     | `no-restricted-imports`           |
 | `test`                                                 | `@playwright/test`      | everywhere            | the invariant sweep's `test`, which sweeps each page in its context | `no-restricted-imports`           |
 | `assert`, the default export                           | `fast-check`            | everywhere            | the property budget's `check`, which the run can turn up            | `no-restricted-imports`           |
+| `pre`                                                  | `fast-check`            | everywhere            | the legal input built in the generator, and a `reach` case          | `no-restricted-imports`           |
 | `useEffect`, `useLayoutEffect`, `useSyncExternalStore` | `react`                 | outside `**/hooks/**` | a named hook whose name says what it subscribes to                  | `anti-slop/no-unnamed-effects`    |
 | `useQuery`, `useInfiniteQuery`                         | `@tanstack/react-query` | under `**/routes/**`  | the loader's `ensureQueryData` and `useSuspenseQuery`               | `anti-slop/no-raw-query-hooks`    |
 
@@ -522,9 +524,12 @@ The two carriers differ in what they can see, and both differences are graded in
 - `no-restricted-imports` refuses a namespace import and a renamed one, a
   default import where the list names `default`, and a re-export through a
   barrel. It refuses a type-only import as well, which it gives no way to
-  allow: none of `beforeEach`, Playwright's `test` and fast-check's `assert`
-  has a use as a type, so that costs nothing here — and
-  the day a name on that list does, it is the carrier that has to change. What
+  allow: none of `beforeEach`, Playwright's `test`, and fast-check's `assert`
+  and `pre` has a use as a type, so that costs nothing there. fast-check's
+  default export does, as `import type fc` for `fc.Arbitrary<T>`, and is refused
+  as a type too, which costs a rename: import the type by name, as
+  `import type { Arbitrary }`. The day another name on that list has a use as a
+  type, it is the carrier that has to change. What
   it does not see is a dynamic `await import`, which the plugin rules do.
 
 The grant is the directory, which is the limit the effect and query bans carry: inside
@@ -628,7 +633,7 @@ writes through the structured logger, and a one-shot CLI carries a file-level
 disable with its reason, which is the shape the directive rule below already
 requires.
 
-The last two blocks are the [import bans](#the-imports-a-pick-has-already-answered)
+The last two blocks are the [import bans](#the-imports-a-fleet-decision-has-already-answered)
 that depend on where a file sits, each a scalar on a rule of its own. `hooks/`
 comes last of the two, so that a hook colocated under `routes/` is graded as a
 hook — an effect belongs there, and so does the fetch-on-interaction the raw
@@ -685,9 +690,11 @@ rule cannot reach them.) Restate
 the entries beside your own until
 [dev-config#86](https://github.com/gokayo43/dev-config/issues/86) makes that a
 gate rather than a thing to remember. What the base does carry is the other kind —
-[a pick STACK.md makes for the whole fleet](#the-imports-a-pick-has-already-answered),
-where the question is the same in every repo and the answer is the same too. The
-test is which document the message would cite, not which rule it is written as.
+[a decision the whole fleet makes](#the-imports-a-fleet-decision-has-already-answered),
+a pick in STACK.md or a rule in the canon, where the question is the same in
+every repo and the answer is the same too. The test is which document the
+message would cite, a fleet document or the repo's own, not which rule it is
+written as.
 
 ### Architecture rules
 
@@ -826,7 +833,7 @@ type says, but which import is already answered:
 | `no-test-support-imports` | an import of a `*.test-harness.*` or `*.fixture.*` file from outside a suite |
 
 The first three are rules rather than `no-restricted-imports` entries for the
-reasons [the two carriers](#the-imports-a-pick-has-already-answered) gives, and
+reasons [the two carriers](#the-imports-a-fleet-decision-has-already-answered) gives, and
 each follows its names through every spelling that reaches the value without
 importing it, a re-exporting barrel included, while leaving a type-only import
 alone. `no-test-support-imports` reads the specifier instead: its last path
@@ -2367,7 +2374,7 @@ nobody reads.
 
 `nightly: true` is the run nobody is waiting on, and what it buys are searches
 nobody would sit through: every property test runs fifty times the inputs it
-asks for, with two minutes as the most any one property may spend, and the route
+asks for, with no new run of any one property started after two minutes, and the route
 fuzzer gets ten minutes instead of twenty seconds. Both jobs get a timeout that
 fits, and every suite, a wrapper and a script that states its own limit
 included, gets `--timeout 600000` last on its command line. On every other run,

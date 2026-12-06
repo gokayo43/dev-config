@@ -231,9 +231,11 @@ a change to a rule usually lands here too.
   `limiter-conformance.ts` is STACK's rate-limit rule as a `describe`
   block a repo's limiter has to pass; `response-schema.ts` grades an Elysia
   app's own route table; `characterization-net.ts` is the harness under a golden
-  suite; `property.ts` is `fc.assert` with the run's budget applied — the one
-  call every property test goes through, so a nightly can multiply how far each
-  of them searches with no test changing; `interleaving.ts` runs an Effect 4
+  suite; `property.ts` is `fc.assert` with the run's budget applied and a proof
+  of reach — the one call every property test goes through, so a nightly can
+  multiply how far each of them searches with no test changing, and a property
+  can hand it one constructed input per state its law depends on, each shown
+  to enter that state and run on every call; `interleaving.ts` runs an Effect 4
   program under a `Scheduler` whose every choice comes from fast-check data, so
   a property generates the order overlapping fibers run in, and imports
   `effect` at runtime, as `interleaving-runtime.ts` does, because it needs
@@ -395,10 +397,11 @@ a change to a rule usually lands here too.
   against. That suite also spins a process on every core for the length of 20
   runs of one page, since a count read under load is half of what it grades, and
   it is the longest browser suite here, at about three and a half minutes.
-  `property.test.ts` is the limiter's argument once more — a
-  `bun test` spawned per case, because what `check` does is hand fast-check a
-  bigger number and the only thing that says whether it worked is how many times
-  the predicate ran; the default it multiplies is graded as a difference against
+  `property.test.ts` is the limiter's argument once more for the budget — a
+  `bun test` spawned per budget case, because the budget is read from the
+  environment and the only thing that says whether a bigger number reached
+  fast-check is how many times the predicate ran; its reach cases record what
+  the law saw and run in-process, all but the one under a factor; the default it multiplies is graded as a difference against
   `fc.assert` rather than against the literal 100, which is fast-check's to
   change. The `interleaving` export's suites split by subject: `interleaving.test.ts` the
   order a run takes and how it ends; `interleaving-races.test.ts` the search of

@@ -11,7 +11,6 @@ import {
   nat,
   oneof,
   option,
-  pre,
   property,
   record as shaped,
   string,
@@ -68,12 +67,17 @@ const measuredOf = uniqueArray(tuple(phaseName, counts), {
   selector: ([phase]) => phase,
 }).map((phases): Measured => new Map(phases));
 
-/** A phase's ceilings that are there, in the order `COUNTS` lists them. */
-function heldIn(ceilings: Ceilings): [Count, Ceiling][] {
-  return COUNTS.flatMap((count): [Count, Ceiling][] => {
-    const ceiling = ceilings[count];
-    return ceiling === undefined ? [] : [[count, ceiling]];
+/** A phase's ceilings or counts that are there, in the order `COUNTS` lists them. */
+function heldIn<Value>(phase: { readonly [count in Count]?: Value }): [Count, Value][] {
+  return COUNTS.flatMap((count): [Count, Value][] => {
+    const value = phase[count];
+    return value === undefined ? [] : [[count, value]];
   });
+}
+
+/** A phase's counts with React commits counted where they were not, and not where they were. */
+function reactToggled({ reactCommits, ...rest }: Counts): Counts {
+  return reactCommits === undefined ? { reactCommits: 0, ...rest } : rest;
 }
 
 /** A phase's ceilings with each one mapped by `by`. */
@@ -170,15 +174,42 @@ const nextMeasure = (entry: Entry) =>
     if (shape === "shifted") return new Map(shifted);
     if (shape === "beside fresh") return new Map([...shifted, ...fresh]);
     if (shape === "one dropped") return new Map([...shifted.slice(1), ...fresh]);
-    return new Map(
-      shifted.map(([phase, { reactCommits, ...rest }]) => [
-        phase,
-        reactCommits === undefined ? { reactCommits: 0, ...rest } : rest,
-      ]),
-    );
+    return new Map(shifted.map(([phase, held]) => [phase, reactToggled(held)]));
   });
 
 const entryAndMeasure = entryOf.chain((entry) => tuple(constantFrom(entry), nextMeasure(entry)));
+
+/**
+ * A measure one change away from meeting every ceiling of an entry: one count
+ * moved to any other whole number up to three above its ceiling, React commits
+ * toggled in one phase, one phase dropped where another stays, or one phase
+ * added. The added phase is named by every name joined and one character more,
+ * so it is longer than each of them and none of them. A check that misses a
+ * change only beside another is outside this search; `entryAndMeasure`, which
+ * moves many counts at once, is what the case listing every change searches.
+ */
+const offCeilings = (entry: Entry) => {
+  const met = meeting(entry);
+  const replaced = (phase: string, moved: Counts): Measured =>
+    new Map([...met].map(([each, held]) => [each, each === phase ? moved : held]));
+  const phases = constantFrom(...met);
+  const moved = phases.chain(([phase, held]) =>
+    constantFrom(...heldIn(held)).chain(([count, value]) =>
+      integer({ min: 0, max: value + 2 }).map((other) =>
+        replaced(phase, { ...held, [count]: other >= value ? other + 1 : other }),
+      ),
+    ),
+  );
+  const toggled = phases.map(([phase, held]) => replaced(phase, reactToggled(held)));
+  const fresh = `${[...met.keys()].join("")}+`;
+  const added = counts.map((held): Measured => new Map([...met, [fresh, held]]));
+  const dropped = phases.map(
+    ([phase]): Measured => new Map([...met].filter(([each]) => each !== phase)),
+  );
+  return oneof(moved, toggled, added, ...(met.size > 1 ? [dropped] : []));
+};
+
+const entryOffCeilings = entryOf.chain((entry) => tuple(constantFrom(entry), offCeilings(entry)));
 
 function ceilingAt(entry: Entry, phase: string, count: Count): Ceiling | undefined {
   return entry.phases.get(phase)?.[count];
@@ -255,18 +286,9 @@ describe("the check", () => {
 
   test("passes only when every count equals its ceiling", () => {
     check(
-      property(entryAndMeasure, ([entry, measured]) => {
-        // A precondition rather than a return: fast-check fails a property whose
-        // inputs never meet it, where a return passes having checked nothing.
-        pre(lowered(sealed(entry), measured, BROWSER).changes.length === 0);
-        expect([...measured.keys()].toSorted()).toEqual([...entry.phases.keys()].toSorted());
-        for (const [phase, held] of measured) {
-          for (const count of COUNTS) {
-            const value = held[count];
-            const ceiling = ceilingAt(entry, phase, count);
-            expect(value).toBe(ceiling === undefined ? undefined : ceilingOf(ceiling));
-          }
-        }
+      property(entryOffCeilings, ([entry, measured]) => {
+        const { changes } = lowered(sealed(entry), measured, BROWSER);
+        expect(changes.filter(({ kind }) => kind !== "raise kept")).not.toEqual([]);
       }),
     );
   });

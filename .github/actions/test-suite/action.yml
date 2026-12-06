@@ -88,10 +88,10 @@ runs:
         flags=(--coverage --reporter=junit --reporter-outfile="$report")
 
         # The property budget, for the run nobody is waiting on. Fifty times the
-        # runs each property asked for, and two minutes as the most any one of
-        # them may spend reaching that — the factor alone turns one slow
+        # runs each property asked for, and no new run of any one of them
+        # started after two minutes — the factor alone turns one slow
         # property into a job that never ends, and the pair says "as many runs
-        # as fit in two minutes" instead. Both are read by `property.ts` at the
+        # as start inside two minutes" instead. Both are read by `property.ts` at the
         # root of this package, which is where what they mean is written; this
         # is the one place they are spelled out rather than imported, because
         # this end is bash.
