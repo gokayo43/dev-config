@@ -523,7 +523,7 @@ The two carriers differ in what they can see, and both differences are graded in
 - `no-restricted-imports` refuses a namespace import and a renamed one, a
   default import where the list names `default`, and a re-export through a
   barrel. It refuses a type-only import as well, which it gives no way to
-  allow: none of `beforeEach`, Playwright's `test` and fast-check's `assert`
+  allow: none of `beforeEach`, Playwright's `test`, and fast-check's `assert`
   and `pre` has a use as a type, so that costs nothing here — and
   the day a name on that list does, it is the carrier that has to change. What
   it does not see is a dynamic `await import`, which the plugin rules do.
