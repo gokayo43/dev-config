@@ -93,12 +93,22 @@ function budgetIn(name: string): number | undefined {
  * that limit is the one in force, since the point of it is to bound what this
  * process spends rather than to honour what each test hoped to.
  */
-function budgeted<Ts>(params: Parameters<Ts> | undefined): Parameters<Ts> {
+function budgeted<Ts>(params: Parameters<Ts>, cases: readonly Ts[]): Parameters<Ts> {
   const limit = budgetIn(TIME_LIMIT);
-  const runs = params?.numRuns ?? readConfigureGlobal().numRuns ?? DEFAULT_RUNS;
+  const runs =
+    (params.numRuns ?? readConfigureGlobal().numRuns ?? DEFAULT_RUNS) *
+    (budgetIn(RUNS_FACTOR) ?? 1);
+  const examples = params.examples ?? [];
   return {
     ...params,
-    numRuns: runs * (budgetIn(RUNS_FACTOR) ?? 1),
+    // fast-check runs `examples` before any generated input and counts them
+    // toward `numRuns`, so an example past `numRuns` never runs (4.10.2).
+    ...(cases.length === 0
+      ? { numRuns: runs }
+      : {
+          examples: [...cases, ...examples],
+          numRuns: cases.length + Math.max(runs, examples.length),
+        }),
     ...(limit === undefined
       ? {}
       : { interruptAfterTimeLimit: limit, markInterruptAsFailure: false }),
@@ -136,6 +146,34 @@ function settled<Ts>(
   );
 }
 
+/** The states a property's law depends on, each with one input constructed to enter it. */
+export interface Reach<Ts extends readonly unknown[]> {
+  readonly enters: (...input: Ts) => readonly string[];
+  readonly cases: Readonly<Record<string, Ts>>;
+}
+
+export type Checked<Ts> = Parameters<Ts> & {
+  readonly reach?: [Ts] extends [readonly unknown[]] ? Reach<NoInfer<Ts>> : never;
+};
+
+function reached<Ts extends readonly unknown[]>({ enters, cases }: Reach<Ts>): Ts[] {
+  const filed = Object.entries(cases);
+  if (filed.length === 0) {
+    throw new Error(
+      "`reach` has no case. Give it one constructed input per state the law depends on, or drop `reach`",
+    );
+  }
+  for (const [state, input] of filed) {
+    const entered = enters(...input);
+    if (!entered.includes(state)) {
+      throw new Error(
+        `the case filed under "${state}" does not enter it: \`enters\` answers ${entered.length === 0 ? "no state" : entered.map((each) => `"${each}"`).join(", ")} for it. Build the case so that it enters "${state}", or file it under a state it does enter.`,
+      );
+    }
+  }
+  return filed.map(([, input]) => input);
+}
+
 /**
  * `fc.assert` with the run's budget applied — the same three signatures, so
  * that adopting this is a change of import and nothing else, and so that an
@@ -143,18 +181,14 @@ function settled<Ts>(
  * answering `void` there would let a suite finish before the property had run,
  * which is the assertion-free pass the test-suite gate refuses.
  */
-export function check<Ts>(property: IAsyncProperty<Ts>, params?: Parameters<Ts>): Promise<void>;
-export function check<Ts>(property: IProperty<Ts>, params?: Parameters<Ts>): void;
-export function check<Ts>(
-  property: IRawProperty<Ts>,
-  params?: Parameters<Ts>,
-): Promise<void> | void;
-export function check<Ts>(
-  property: IRawProperty<Ts>,
-  params?: Parameters<Ts>,
-): Promise<void> | void {
+export function check<Ts>(property: IAsyncProperty<Ts>, params?: Checked<Ts>): Promise<void>;
+export function check<Ts>(property: IProperty<Ts>, params?: Checked<Ts>): void;
+export function check<Ts>(property: IRawProperty<Ts>, params?: Checked<Ts>): Promise<void> | void;
+export function check<Ts>(property: IRawProperty<Ts>, params?: Checked<Ts>): Promise<void> | void {
+  const { reach, ...own } = params ?? {};
+  const cases = reach === undefined ? [] : reached(reach);
   const limit = budgetIn(TIME_LIMIT);
-  const details = ran(property, budgeted(params));
+  const details = ran(property, budgeted(own, cases));
   // `check` answers a promise for an async property and a value for a sync one,
   // exactly as `assert` does, and the caller's own signature above is what says
   // which. The async report is awaited rather than the sync one because

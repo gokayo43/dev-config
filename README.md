@@ -477,7 +477,7 @@ switched on and answering for nothing.
 
 ### The imports a pick has already answered
 
-Six of the stack's picks are decisions about which import to reach for, and
+Seven of the stack's picks are decisions about which import to reach for, and
 this is where they stop being a thing to remember. Each diagnostic names **what
 the import lost to**, because it is the only place the loser of that decision is
 standing:
@@ -488,6 +488,7 @@ standing:
 | `beforeEach`, `afterEach`                              | `bun:test`              | everywhere            | a call the case makes itself, and `await using`                     | `no-restricted-imports`           |
 | `test`                                                 | `@playwright/test`      | everywhere            | the invariant sweep's `test`, which sweeps each page in its context | `no-restricted-imports`           |
 | `assert`, the default export                           | `fast-check`            | everywhere            | the property budget's `check`, which the run can turn up            | `no-restricted-imports`           |
+| `pre`                                                  | `fast-check`            | everywhere            | the legal input built in the generator, and a `reach` case          | `no-restricted-imports`           |
 | `useEffect`, `useLayoutEffect`, `useSyncExternalStore` | `react`                 | outside `**/hooks/**` | a named hook whose name says what it subscribes to                  | `anti-slop/no-unnamed-effects`    |
 | `useQuery`, `useInfiniteQuery`                         | `@tanstack/react-query` | under `**/routes/**`  | the loader's `ensureQueryData` and `useSuspenseQuery`               | `anti-slop/no-raw-query-hooks`    |
 
@@ -523,7 +524,7 @@ The two carriers differ in what they can see, and both differences are graded in
   default import where the list names `default`, and a re-export through a
   barrel. It refuses a type-only import as well, which it gives no way to
   allow: none of `beforeEach`, Playwright's `test` and fast-check's `assert`
-  has a use as a type, so that costs nothing here — and
+  and `pre` has a use as a type, so that costs nothing here — and
   the day a name on that list does, it is the carrier that has to change. What
   it does not see is a dynamic `await import`, which the plugin rules do.
 

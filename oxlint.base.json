@@ -115,6 +115,11 @@
         "name": "fast-check",
         "importNames": ["assert", "default"],
         "message": "Import `check` from @gokayo43/dev-config/property — it multiplies every property's run count by PROPERTY_RUNS_FACTOR, which is what lets one run search a hundred times as far as another. The default export is refused with it because `fc.assert` reaches the same call: import the generators by name."
+      },
+      {
+        "name": "fast-check",
+        "importNames": ["pre"],
+        "message": "`pre` throws away every generated input that misses its condition, so the property searches only what the generator happens to hit. Build the legal input in the generator, never with an early `return`, which passes having checked nothing. Where a state matters, give `check` from @gokayo43/dev-config/property a constructed case under `reach`."
       }
     ],
     "unicorn/prefer-node-protocol": "error",

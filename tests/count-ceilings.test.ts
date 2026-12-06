@@ -11,7 +11,6 @@ import {
   nat,
   oneof,
   option,
-  pre,
   property,
   record as shaped,
   string,
@@ -180,6 +179,36 @@ const nextMeasure = (entry: Entry) =>
 
 const entryAndMeasure = entryOf.chain((entry) => tuple(constantFrom(entry), nextMeasure(entry)));
 
+const offCeilings = (entry: Entry) => {
+  const met = meeting(entry);
+  const replaced = (phase: string, moved: Counts): Measured =>
+    new Map([...met].map(([each, held]) => [each, each === phase ? moved : held]));
+  const phases = constantFrom(...met);
+  const moved = phases.chain(([phase, held]) =>
+    constantFrom(
+      ...COUNTS.flatMap((count): [Count, number][] => {
+        const value = held[count];
+        return value === undefined ? [] : [[count, value]];
+      }),
+    ).chain(([count, value]) =>
+      integer({ min: 0, max: value + 2 }).map((other) =>
+        replaced(phase, { ...held, [count]: other >= value ? other + 1 : other }),
+      ),
+    ),
+  );
+  const toggled = phases.map(([phase, { reactCommits, ...rest }]) =>
+    replaced(phase, reactCommits === undefined ? { reactCommits: 0, ...rest } : rest),
+  );
+  const fresh = `${[...met.keys()].join("")}+`;
+  const added = counts.map((held): Measured => new Map([...met, [fresh, held]]));
+  const dropped = phases.map(
+    ([phase]): Measured => new Map([...met].filter(([each]) => each !== phase)),
+  );
+  return oneof(moved, toggled, added, ...(met.size > 1 ? [dropped] : []));
+};
+
+const entryOffCeilings = entryOf.chain((entry) => tuple(constantFrom(entry), offCeilings(entry)));
+
 function ceilingAt(entry: Entry, phase: string, count: Count): Ceiling | undefined {
   return entry.phases.get(phase)?.[count];
 }
@@ -255,18 +284,9 @@ describe("the check", () => {
 
   test("passes only when every count equals its ceiling", () => {
     check(
-      property(entryAndMeasure, ([entry, measured]) => {
-        // A precondition rather than a return: fast-check fails a property whose
-        // inputs never meet it, where a return passes having checked nothing.
-        pre(lowered(sealed(entry), measured, BROWSER).changes.length === 0);
-        expect([...measured.keys()].toSorted()).toEqual([...entry.phases.keys()].toSorted());
-        for (const [phase, held] of measured) {
-          for (const count of COUNTS) {
-            const value = held[count];
-            const ceiling = ceilingAt(entry, phase, count);
-            expect(value).toBe(ceiling === undefined ? undefined : ceilingOf(ceiling));
-          }
-        }
+      property(entryOffCeilings, ([entry, measured]) => {
+        const { changes } = lowered(sealed(entry), measured, BROWSER);
+        expect(changes.filter(({ kind }) => kind !== "raise kept")).not.toEqual([]);
       }),
     );
   });

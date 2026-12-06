@@ -35,6 +35,13 @@ const BUDGET =
   "another. The default export is refused with it because `fc.assert` reaches the same call: " +
   "import the generators by name.";
 
+/** What the same module's `pre` draws, which is advice of its own. */
+const CONSTRUCT =
+  "`pre` throws away every generated input that misses its condition, so the property searches " +
+  "only what the generator happens to hit. Build the legal input in the generator, never with an " +
+  "early `return`, which passes having checked nothing. Where a state matters, give `check` from " +
+  "@gokayo43/dev-config/property a constructed case under `reach`.";
+
 /** And what each plugin rule says, which is the rule's own. */
 const MEMOISATION =
   "The React Compiler owns memoisation: delete the wrapper and use the value directly.";
@@ -287,6 +294,12 @@ export const used = [integer, property];
 `,
   "src/domain/legacy-runner.ts": `import { assert } from "fast-check";
 export const used = assert;
+`,
+  "src/domain/narrowed.property.test.ts": `import { integer, pre, property } from "fast-check";
+export const used = [integer, pre, property];
+`,
+  "src/domain/narrowing.ts": `import { pre } from "fast-check";
+export const used = pre;
 `,
 };
 
@@ -582,6 +595,14 @@ describe("how far a property searches", () => {
   test("and it holds outside a test file, where a wrapper would otherwise sit", () => {
     expect(refusedIn("src/domain/legacy-runner.ts")).toEqual(["assert"]);
   });
+
+  test.each(["src/domain/narrowed.property.test.ts", "src/domain/narrowing.ts"])(
+    "and %s may not narrow the search with `pre`, which draws advice of its own",
+    (path) => {
+      expect(refusedIn(path)).toEqual(["pre"]);
+      expect(adviceIn(path)).toEqual([CONSTRUCT]);
+    },
+  );
 });
 
 describe("a type assertion", () => {

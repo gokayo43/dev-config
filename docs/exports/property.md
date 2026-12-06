@@ -1,7 +1,8 @@
 # The property budget
 
 `@gokayo43/dev-config/property` exports `check`, which is `fc.assert` with
-one thing added: the run decides how far every property searches.
+two things added: the run decides how far every property searches, and a
+property can prove it reaches the states its law depends on.
 
 ```ts
 import { check } from "@gokayo43/dev-config/property";
@@ -72,7 +73,59 @@ counterexample are what reproduce it, and a wrapper standing between a failing
 property and the line that replays it would be worth more than the dial it
 added.
 
-## The lint entry
+## Proof of reach
+
+A law that depends on a state proves nothing on the runs that never enter it,
+and random generation alone can miss a state on every seed. So a property
+names those states and hands `check` one constructed input for each, under
+`reach`, beside fast-check's own parameters:
+
+```ts
+check(
+  property(histories, (history) => {
+    /* the law */
+  }),
+  {
+    reach: {
+      enters: (history) => statesOf(history),
+      cases: {
+        "a refused receipt": [refusedReceipt],
+        "a cleared rate": [clearedRate],
+      },
+    },
+  },
+);
+```
+
+- `cases` maps a state's name to one input, shaped as the tuple fast-check's
+  `examples` takes for that property. `enters` takes the property's own
+  arguments and answers, synchronously, the names of the states they enter. A
+  case or an `enters` of the wrong shape fails the typecheck.
+- Before the property runs once, `check` puts each case to `enters`. A case
+  that does not enter the state it is filed under throws, naming the state and
+  what the case did enter. A `reach` with no case throws.
+- Every case then runs through the law on every call, whatever `numRuns`,
+  `PROPERTY_RUNS_FACTOR` or the caller's own `examples` are. fast-check runs
+  `examples` first and counts them toward `numRuns`, so `check` adds the cases
+  in front of the caller's examples and raises `numRuns` by the number of
+  cases, and by enough that every one of the caller's examples runs too. The
+  count of generated inputs is never lower than the same call makes without
+  `reach`.
+- Two existing contracts can still cut a run short: `PROPERTY_TIME_LIMIT_MS`
+  may stop it before a case runs, and a replay with `path` walks fast-check's
+  stream to the path.
+- A case the law fails on fails the property with fast-check's own report, and
+  an async property still hands back the promise.
+
+Reach is proven from the cases alone, never from what generation happened to
+produce: a state that random inputs enter on some seeds and not on others would
+fail the proof on a change that did not touch it. `enters` is trusted as
+written, so one that names every state proves nothing.
+
+Without `reach`, `check` hands fast-check the caller's parameters with only the
+budget applied.
+
+## The lint entries
 
 `oxlint.base.json` refuses `assert` and the default export from `fast-check`:
 
@@ -87,6 +140,20 @@ The default export is on the list because `import fc from "fast-check"` is how
 the fleet writes it, and `fc.assert` reaches the call without ever naming it —
 an entry listing only `assert` would have been a ban on one file in thirteen.
 The generators are untouched and come in by name; only the call is refused.
+
+It refuses `pre` from `fast-check` as well, in every file, with advice of its
+own:
+
+```
+`pre` throws away every generated input that misses its condition, so the
+property searches only what the generator happens to hit. Build the legal input
+in the generator, never with an early `return`, which passes having checked
+nothing. Where a state matters, give `check` from @gokayo43/dev-config/property
+a constructed case under `reach`.
+```
+
+`fc.pre` off a default or namespace import is already refused by the entry
+above.
 
 `fast-check` also exports its own `check`, which runs a property and answers
 details instead of throwing. This is not that one: this is `assert`, budgeted.

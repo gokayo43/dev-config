@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import { asyncProperty, integer, property } from "fast-check";
+
 import { plainly } from "../.github/actions/_lib/gate.ts";
-import { RUNS_FACTOR, TIME_LIMIT } from "../property.ts";
+import { check, type Checked, type Reach, RUNS_FACTOR, TIME_LIMIT } from "../property.ts";
 import { materialise, SPAWNED_CASE_MS } from "./tree.ts";
 
 /**
@@ -256,5 +258,122 @@ describe("the two names the budget travels under", () => {
     const action = await Bun.file(join(REPO, ".github/actions/test-suite/action.yml")).text();
     expect(action).toContain(`${RUNS_FACTOR}=`);
     expect(action).toContain(`${TIME_LIMIT}=`);
+  });
+});
+
+/** Three states no input the generator below makes can enter, each with the one case that does. */
+const BELOW_ZERO: Reach<[number]> = {
+  enters: (value) => (value < 0 ? [`below zero by ${-value}`] : ["in range"]),
+  cases: { "below zero by 1": [-1], "below zero by 2": [-2], "below zero by 3": [-3] },
+};
+
+function seenUnder(params: Checked<[number]>): number[] {
+  const seen: number[] = [];
+  check(
+    property(integer({ min: 0, max: 10 }), (value) => {
+      seen.push(value);
+    }),
+    params,
+  );
+  return seen;
+}
+
+function belowZero(seen: readonly number[]): number[] {
+  return seen.filter((value) => value < 0).toSorted((a, b) => b - a);
+}
+
+function reaching(withReach: boolean): string {
+  return `import { test } from "bun:test";
+import { integer, property } from "fast-check";
+import { check } from "${REPO}/property.ts";
+
+test("reaches", () => {
+  const seen: number[] = [];
+  check(
+    property(integer({ min: 0, max: 10 }), (value) => {
+      seen.push(value);
+    }),
+    {
+      numRuns: 5,
+      ${withReach ? `reach: { enters: (value) => [String(value)], cases: { "-1": [-1], "-2": [-2] } },` : ""}
+    },
+  );
+  console.log(\`${COUNTED}\${seen.filter((value) => value >= 0).length} cases=\${seen.filter((value) => value < 0).toSorted().join(",")}\`);
+});
+`;
+}
+
+describe("a property's reach", () => {
+  test("runs every case through the law, which cases only put to `enters` would not", () => {
+    expect(belowZero(seenUnder({ reach: BELOW_ZERO }))).toEqual([-1, -2, -3]);
+  });
+
+  test("runs the caller's own examples beside the cases, all of them, rather than in their place", () => {
+    const seen = seenUnder({ numRuns: 1, examples: [[-4], [-5]], reach: BELOW_ZERO });
+    expect(belowZero(seen)).toEqual([-1, -2, -3, -4, -5]);
+  });
+
+  test("adds the cases to the run count rather than eating it", () => {
+    const seen = seenUnder({ numRuns: 1, reach: BELOW_ZERO });
+    expect(belowZero(seen)).toEqual([-1, -2, -3]);
+    expect(seen.filter((value) => value >= 0).length).toBeGreaterThanOrEqual(1);
+  });
+
+  test("refuses a case that does not enter its state, before the law has run once", () => {
+    const seen: number[] = [];
+    expect(() =>
+      check(
+        property(integer(), (value) => {
+          seen.push(value);
+        }),
+        { reach: { ...BELOW_ZERO, cases: { "below zero by 1": [-2] } } },
+      ),
+    ).toThrow(
+      'the case filed under "below zero by 1" does not enter it: `enters` answers "below zero by 2" for it.',
+    );
+    expect(seen).toEqual([]);
+  });
+
+  test("refuses a reach with no case", () => {
+    expect(() => seenUnder({ reach: { ...BELOW_ZERO, cases: {} } })).toThrow("`reach` has no case");
+  });
+
+  test("holds a case and `enters` to the property's own arguments", () => {
+    const law = property(integer(), (value) => {
+      expect(Number.isInteger(value)).toBe(true);
+    });
+    expect(() =>
+      check(law, {
+        // @ts-expect-error -- a case is the property's own argument tuple, and this one is a string
+        reach: { enters: () => ["a word"], cases: { "a word": ["a word"] } },
+      }),
+    ).toThrow("Counterexample");
+    expect(() =>
+      check(law, {
+        // @ts-expect-error -- `enters` takes the property's own arguments, and this one takes a string
+        reach: { enters: (value: string) => [value], cases: { one: [1] } },
+      }),
+    ).toThrow('the case filed under "one" does not enter it');
+  });
+
+  // The factor is read from the environment, so this is the one reach case
+  // driven in a process of its own, as the budget's cases above are.
+  test("runs every case under a factor, and generates no fewer inputs than without reach", async () => {
+    const reached = await run(reaching(true), { [RUNS_FACTOR]: "3" });
+    const bare = await run(reaching(false), { [RUNS_FACTOR]: "3" });
+    expect(reached.output).toContain("cases=-1,-2");
+    expect(bare.counted).toBe(15);
+    expect(reached.counted).toBeGreaterThanOrEqual(bare.counted);
+  });
+
+  test("hands an async property's failing case back as a rejected promise with fast-check's report", async () => {
+    const failed = check(
+      asyncProperty(integer({ min: 0, max: 10 }), async (value) => {
+        await Promise.resolve();
+        expect(value).toBeGreaterThanOrEqual(0);
+      }),
+      { reach: BELOW_ZERO },
+    );
+    await expect(failed).rejects.toThrow("Counterexample: [-1]");
   });
 });
