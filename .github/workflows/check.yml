@@ -46,12 +46,13 @@ on:
           README's "The nightly run" is the whole wiring.
         type: boolean
         default: false
-      static-timeout:
+      static-timeout-minutes:
         description: >-
           How many minutes the static job gets on a run somebody waits for, a whole
           number from 15 to 60, the nightly's hour; for a suite whose ordinary run does
           not fit in fifteen on a loaded runner. Under `nightly` the job gets the hour
-          whatever this says.
+          whatever this says, and a value outside the range is refused on every run,
+          the nightly's included.
         type: number
         default: 15
       database:
@@ -292,18 +293,18 @@ jobs:
     # than failing. That, and what a shared persistent machine changes about
     # service ports and the workspace: README, "Where it runs".
     runs-on: [self-hosted, linux]
-    # An hour under the nightly, against fifteen minutes for the run somebody
-    # is waiting on. The property budget is what needs it: two minutes per
-    # property is a suite of them costing far more than the whole of an
-    # ordinary run, and a bound left at fifteen would cancel the long search
-    # rather than shorten it. It still has to end well before this box's 04:00
+    # An hour under the nightly, against `static-timeout-minutes`, fifteen by
+    # default, for the run somebody is waiting on. The property budget is
+    # what needs it: two minutes per property is a suite of them costing far
+    # more than the whole of an ordinary run, and a bound left at fifteen would
+    # cancel the long search rather than shorten it. It still has to end well before this box's 04:00
     # reboot window, which is why the schedule README documents is 02:00.
     #
-    # `static-timeout` is read only inside 15 to 60, so no value a caller
-    # passes can bound the job at zero or past the hour: this is evaluated
-    # before any step runs, and the guard step below, which refuses a value
-    # outside that range, cannot refuse it before it has bounded its own job.
-    timeout-minutes: ${{ inputs.nightly && 60 || inputs['static-timeout'] >= 15 && inputs['static-timeout'] <= 60 && inputs['static-timeout'] || 15 }}
+    # The range of `static-timeout-minutes` is the guard step's below, not this
+    # line's: this is fixed before any step runs, so a value outside the range
+    # bounds the job only for the seconds until that step, the first after the
+    # checkout, refuses it.
+    timeout-minutes: ${{ inputs.nightly && 60 || inputs['static-timeout-minutes'] }}
 
     # `--affected` is turbo's, and it is a CLI flag with no environment form — so
     # a workflow that runs a repo's root scripts by name has nowhere to say it
@@ -358,9 +359,9 @@ jobs:
       # that step makes, the build cache, which is kept around a build only
       # `build: true` runs, and `affected`, which needs a turbo to hand the flag
       # to — the one condition here that is a fact about the tree rather than
-      # about the inputs, which is why the step runs after the checkout. One
-      # is graded on its value alone: `static-timeout`, whose range the job's
-      # bound above reads.
+      # about the inputs, which is why the step runs after the checkout. Some
+      # are graded on their own value instead: `database` on the three words it
+      # takes, and `static-timeout-minutes` on its range.
       #
       # The step has no `if:`. It had one, restating every condition its body
       # tests, and two statements of one rule is two places for it to be wrong:
@@ -391,7 +392,7 @@ jobs:
           BUILD: ${{ inputs.build }}
           BUILD_CACHE: ${{ inputs['build-cache'] }}
           AFFECTED: ${{ inputs.affected }}
-          STATIC_TIMEOUT: ${{ inputs['static-timeout'] }}
+          STATIC_TIMEOUT_MINUTES: ${{ inputs['static-timeout-minutes'] }}
         run: |
           set -euo pipefail
           wrong=0
@@ -427,19 +428,18 @@ jobs:
               refuse "database reads \"$DATABASE\" — it is postgres (this workflow's own database job), external (a workflow wrapping this one runs the database gates in that job's place) or none (the repo has no schema)"
               ;;
           esac
-          # Re-asked here, because any one of the conditions above can be what
-          # selected this step: without it a repo running the database job and no
-          # mutation lane would be told its database inputs need a job it already
-          # asked for.
+          # Asked only off the database job: a repo running that job has asked
+          # for the inputs aimed at it, and without this condition it would be
+          # told they need a job it already asked for.
           #
           # `external` refuses these exactly as `none` does, and for the reason
           # the guards exist: the job they configure does not run here either
           # way. The wrapper that took that job over declares its own, and an
           # input passed to this workflow instead would be read by nothing.
           if [ "$DATABASE" != postgres ]; then
-            # The one graded on its value rather than on emptiness, because it is
-            # the one boolean here: `false` is what a caller who asked for
-            # nothing sends, and `-n` is true of it.
+            # Graded on its value rather than on emptiness, as every boolean in
+            # this step is: `false` is what a caller who asked for nothing sends,
+            # and `-n` is true of it.
             if [ "$UPGRADE_GATE" = true ]; then
               refuse "upgrade-gate: true needs database: postgres — the upgrade path is replayed by the database job"
             fi
@@ -480,11 +480,10 @@ jobs:
           if [ "$BUILD" != true ] && [ -n "$BUILD_CACHE" ]; then
             refuse "build-cache needs build: true; the paths it names are kept around the build that input runs"
           fi
-          # Refused rather than read: the bound above falls back to fifteen on
-          # a value outside the range, which would run the job on a bound the
-          # caller did not ask for and say nothing about it.
-          if ! [[ $STATIC_TIMEOUT =~ ^[0-9]+$ ]] || ((10#$STATIC_TIMEOUT < 15 || 10#$STATIC_TIMEOUT > 60)); then
-            refuse "static-timeout reads \"$STATIC_TIMEOUT\" — it is the static job's bound in whole minutes, from 15, the bound a caller who passes nothing gets, to 60, the nightly's hour"
+          # The range the job's bound takes, stated here alone: a value outside
+          # it, nightly or not, is refused rather than run.
+          if ! [[ $STATIC_TIMEOUT_MINUTES =~ ^[0-9]+$ ]] || ((10#$STATIC_TIMEOUT_MINUTES < 15 || 10#$STATIC_TIMEOUT_MINUTES > 60)); then
+            refuse "static-timeout-minutes reads \"$STATIC_TIMEOUT_MINUTES\" — it takes a whole number of minutes from 15 to 60"
           fi
           if [ "$AFFECTED" = true ] && [ ! -f turbo.json ]; then
             refuse "affected: true needs a turbo.json at the repository root — --affected is turbo's flag, and without turbo it is an argument this repo's build and typecheck scripts would be handed and refuse"
@@ -568,8 +567,8 @@ jobs:
       # The bound is here rather than inside the action because a composite
       # action's own steps take no timeout-minutes; this is the only place a
       # caller can put one. Ten, short enough that a lane stuck on one mutant
-      # does not eat the job's fifteen and take the evidence of every step
-      # before it down with it. The lane ends its own run at nine
+      # does not eat the job's bound, fifteen minutes by default, and take
+      # the evidence of every step before it down with it. The lane ends its own run at nine
       # (`RUN_DEADLINE_MS`) and says how far it got, so these ten are what
       # catches the lane itself hanging. A mutant costs a test run, and one
       # that hangs costs a whole case limit, a minute by default. A run

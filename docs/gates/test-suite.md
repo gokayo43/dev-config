@@ -177,7 +177,7 @@ a full run at a load of 40 on 16 cores (measured in this repo's own suite,
 2026-11-19). A minute is the ceiling `wmstcs`'s wrapper and `nfp-elysia`'s
 script each chose for their own suites under that load. A test needing up to 1.8
 seconds of CPU still passes at a 3% share, and a hung test costs one minute of
-the job's fifteen.
+the job's bound, fifteen unless the caller passes `static-timeout-minutes`.
 
 There is no input for the number. A repo that wants another limit states it in
 one of three places:
@@ -200,12 +200,13 @@ command states, or on bun's five seconds where it states none.
 One state is accepted rather than bounded. bun charges the whole limit to every
 test whose `beforeEach` hangs, so a hook hung before every test of a large file
 costs a minute per test, and about a dozen such tests run the job out of its
-fifteen minutes. A hung `beforeAll` costs the minute once. When the job runs
-out, it ends cancelled with no junit report, and the step's log names each test
+bound, fifteen minutes by default. A hung `beforeAll` costs the minute once.
+When the job runs out, it ends cancelled with no junit report, and the step's log names each test
 that had timed out by then: a `(fail)` line with the test's name and about
 60000ms, followed by `^ a beforeEach/afterEach hook timed out for this test.`
-The job's limit is `check.yml`'s, which dev-config#175 holds, and this step puts
-no bound of its own around the suite.
+The job's limit is `check.yml`'s, fifteen minutes or the caller's
+`static-timeout-minutes`, and this step puts no bound of its own around the
+suite.
 
 ## The budget a nightly gets
 
