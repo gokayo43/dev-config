@@ -46,6 +46,14 @@ on:
           README's "The nightly run" is the whole wiring.
         type: boolean
         default: false
+      static-timeout:
+        description: >-
+          How many minutes the static job gets on a run somebody waits for, a whole
+          number from 15 to 60, the nightly's hour; for a suite whose ordinary run does
+          not fit in fifteen on a loaded runner. Under `nightly` the job gets the hour
+          whatever this says.
+        type: number
+        default: 15
       database:
         description: >-
           Which database gates run. `postgres` replays the migrations onto an empty
@@ -290,7 +298,12 @@ jobs:
     # ordinary run, and a bound left at fifteen would cancel the long search
     # rather than shorten it. It still has to end well before this box's 04:00
     # reboot window, which is why the schedule README documents is 02:00.
-    timeout-minutes: ${{ inputs.nightly && 60 || 15 }}
+    #
+    # `static-timeout` is read only inside 15 to 60, so no value a caller
+    # passes can bound the job at zero or past the hour: this is evaluated
+    # before any step runs, and the guard step below, which refuses a value
+    # outside that range, cannot refuse it before it has bounded its own job.
+    timeout-minutes: ${{ inputs.nightly && 60 || inputs['static-timeout'] >= 15 && inputs['static-timeout'] <= 60 && inputs['static-timeout'] || 15 }}
 
     # `--affected` is turbo's, and it is a CLI flag with no environment form — so
     # a workflow that runs a repo's root scripts by name has nowhere to say it
@@ -345,7 +358,9 @@ jobs:
       # that step makes, the build cache, which is kept around a build only
       # `build: true` runs, and `affected`, which needs a turbo to hand the flag
       # to — the one condition here that is a fact about the tree rather than
-      # about the inputs, which is why the step runs after the checkout.
+      # about the inputs, which is why the step runs after the checkout. One
+      # is graded on its value alone: `static-timeout`, whose range the job's
+      # bound above reads.
       #
       # The step has no `if:`. It had one, restating every condition its body
       # tests, and two statements of one rule is two places for it to be wrong:
@@ -376,6 +391,7 @@ jobs:
           BUILD: ${{ inputs.build }}
           BUILD_CACHE: ${{ inputs['build-cache'] }}
           AFFECTED: ${{ inputs.affected }}
+          STATIC_TIMEOUT: ${{ inputs['static-timeout'] }}
         run: |
           set -euo pipefail
           wrong=0
@@ -463,6 +479,12 @@ jobs:
           needs_lane mutation-case-timeout "$MUTATION_CASE_TIMEOUT" "the cases it bounds are run by that step"
           if [ "$BUILD" != true ] && [ -n "$BUILD_CACHE" ]; then
             refuse "build-cache needs build: true; the paths it names are kept around the build that input runs"
+          fi
+          # Refused rather than read: the bound above falls back to fifteen on
+          # a value outside the range, which would run the job on a bound the
+          # caller did not ask for and say nothing about it.
+          if ! [[ $STATIC_TIMEOUT =~ ^[0-9]+$ ]] || ((10#$STATIC_TIMEOUT < 15 || 10#$STATIC_TIMEOUT > 60)); then
+            refuse "static-timeout reads \"$STATIC_TIMEOUT\" — it is the static job's bound in whole minutes, from 15, the bound a caller who passes nothing gets, to 60, the nightly's hour"
           fi
           if [ "$AFFECTED" = true ] && [ ! -f turbo.json ]; then
             refuse "affected: true needs a turbo.json at the repository root — --affected is turbo's flag, and without turbo it is an argument this repo's build and typecheck scripts would be handed and refuse"

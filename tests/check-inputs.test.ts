@@ -77,6 +77,7 @@ const NOTHING_SET = {
   BUILD: "false",
   BUILD_CACHE: "",
   AFFECTED: "false",
+  STATIC_TIMEOUT: "15",
 };
 
 /** The rows of README's input table, by the input each names. */
@@ -402,6 +403,43 @@ describe("what a caller may pass, and what the jobs do with it", () => {
         PROBE_COMMAND: "bun run scripts/probe.ts",
         PROBE_TIMEOUT: "300",
       }),
+    ).toMatchObject({ status: 0 });
+  });
+});
+
+describe("the static job's bound", () => {
+  // A golden, because nothing here evaluates a GitHub expression, and the job's
+  // bound is fixed before any step runs, so the guard below cannot stand in for
+  // it. The wrong implementation is `|| inputs['static-timeout'] || 15`, which
+  // bounds the job at whatever a caller passed, past the nightly's hour or at a
+  // value GitHub reads as no bound at all, before the guard can refuse it.
+  test("is the hour under nightly, else the caller's number inside 15 to 60, else fifteen", () => {
+    expect(STATIC["timeout-minutes"]).toBe(
+      "${{ inputs.nightly && 60 || inputs['static-timeout'] >= 15 && inputs['static-timeout'] <= 60 && inputs['static-timeout'] || 15 }}",
+    );
+  });
+
+  // A caller who passes nothing has to get the fifteen every caller had before.
+  test("is declared as a number defaulting to fifteen", () => {
+    expect(record(INPUTS["static-timeout"])).toMatchObject({ type: "number", default: 15 });
+  });
+
+  // Wrong implementation: no guard, so a value outside the range runs the job
+  // on fifteen while the caller believes it asked for something else.
+  test.each(["0", "14", "61", "20.5"])("a value of %s is refused", async (value) => {
+    const { status, output } = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      STATIC_TIMEOUT: value,
+    });
+    expect(output).toContain(`::error::static-timeout reads "${value}"`);
+    expect(status).not.toBe(0);
+  });
+
+  // ...and its other half: a guard that refused the edges would refuse the
+  // default every caller sends and the hour the range is written to reach.
+  test.each(["15", "30", "60"])("a value of %s passes", async (value) => {
+    expect(
+      await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, STATIC_TIMEOUT: value }),
     ).toMatchObject({ status: 0 });
   });
 });
