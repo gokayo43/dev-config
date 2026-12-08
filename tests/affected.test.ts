@@ -114,6 +114,7 @@ const NOTHING_SET = {
   MUTATION_LANE: "false",
   MUTATION_FLOOR: "",
   AFFECTED: "false",
+  STATIC_TIMEOUT_MINUTES: "15",
 };
 
 interface Ran {
@@ -432,6 +433,56 @@ describe("which packages a run is held to", () => {
       }),
     ).toMatchObject({ status: 0 });
   });
+});
+
+describe("the static job's bound", () => {
+  /** The guard step's own `env:`, found by the script it carries. */
+  const GUARD_ENV = record(record(STEPS.find((step) => scriptOf(step) === VALIDATION))["env"]);
+
+  // A caller that passes nothing is served as before this input existed: the
+  // declared default is the fifteen the bound used to state outright.
+  test("the input is a number, fifteen by default", () => {
+    expect(record(INPUTS["static-timeout-minutes"])).toMatchObject({ type: "number", default: 15 });
+    expect(DOCUMENTED.has("static-timeout-minutes")).toBe(true);
+  });
+
+  // A golden for the reason the expressions above are: nothing here evaluates
+  // one. The wrong implementations are the bound that ignores the input and the
+  // one that lets the input beat the nightly's hour.
+  test("the nightly gets the hour whatever the input says, every other run the input", () => {
+    expect(STATIC["timeout-minutes"]).toBe(
+      "${{ inputs.nightly && 60 || inputs['static-timeout-minutes'] }}",
+    );
+  });
+
+  // The range is stated by the guard alone, so the guard has to be handed the
+  // value: a step that never reads it refuses nothing.
+  test("the guard reads the input", () => {
+    expect(GUARD_ENV["STATIC_TIMEOUT_MINUTES"]).toBe("${{ inputs['static-timeout-minutes'] }}");
+  });
+
+  test.each(["15", "30", "60", "045"])("%j minutes passes the guard", async (value) => {
+    expect(
+      await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, STATIC_TIMEOUT_MINUTES: value }),
+    ).toMatchObject({ status: 0 });
+  });
+
+  // `timeout-minutes` is fixed before any step runs, so a value outside the
+  // range bounds the job until this step refuses it; the refusal is the whole
+  // of the range.
+  test.each(["14", "61", "0", "-30", "30.5", "1e2", "thirty", ""])(
+    "%j minutes is refused",
+    async (value) => {
+      const { status, output } = await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        STATIC_TIMEOUT_MINUTES: value,
+      });
+      expect(output).toContain(
+        `::error::static-timeout-minutes reads "${value}" — it takes a whole number of minutes from 15 to 60`,
+      );
+      expect(status).not.toBe(0);
+    },
+  );
 });
 
 describe("the lanes that take the flag", () => {

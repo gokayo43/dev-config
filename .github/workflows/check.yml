@@ -35,6 +35,15 @@ on:
           README's "The nightly run" is the whole wiring.
         type: boolean
         default: false
+      static-timeout-minutes:
+        description: >-
+          How many minutes the static job gets on a run somebody waits for, a whole
+          number from 15 to 60, the nightly's hour; for a suite whose ordinary run does
+          not fit in fifteen on a loaded runner. Under `nightly` the job gets the hour
+          whatever this says, and a value outside the range is refused on every run,
+          the nightly's included.
+        type: number
+        default: 15
       database:
         description: >-
           Which database gates run. `postgres` replays the migrations onto an empty
@@ -244,13 +253,18 @@ jobs:
     # than failing. That, and what a shared persistent machine changes about
     # service ports and the workspace: README, "Where it runs".
     runs-on: [self-hosted, linux]
-    # An hour under the nightly, against fifteen minutes for the run somebody
-    # is waiting on. The property budget is what needs it: two minutes per
-    # property is a suite of them costing far more than the whole of an
-    # ordinary run, and a bound left at fifteen would cancel the long search
-    # rather than shorten it. It still has to end well before this box's 04:00
+    # An hour under the nightly, against `static-timeout-minutes`, fifteen by
+    # default, for the run somebody is waiting on. The property budget is
+    # what needs it: two minutes per property is a suite of them costing far
+    # more than the whole of an ordinary run, and a bound left at fifteen would
+    # cancel the long search rather than shorten it. It still has to end well before this box's 04:00
     # reboot window, which is why the schedule README documents is 02:00.
-    timeout-minutes: ${{ inputs.nightly && 60 || 15 }}
+    #
+    # The range of `static-timeout-minutes` is the guard step's below, not this
+    # line's: this is fixed before any step runs, so a value outside the range
+    # bounds the job only for the seconds until that step, the first after the
+    # checkout, refuses it.
+    timeout-minutes: ${{ inputs.nightly && 60 || inputs['static-timeout-minutes'] }}
 
     # `--affected` is turbo's, and it is a CLI flag with no environment form — so
     # a workflow that runs a repo's root scripts by name has nowhere to say it
@@ -304,7 +318,8 @@ jobs:
       # lane's floor, which bounds a score only that step measures, and
       # `affected`, which needs a turbo to hand the flag to — the one condition
       # here that is a fact about the tree rather than about the inputs, which
-      # is why the step runs after the checkout.
+      # is why the step runs after the checkout. `static-timeout-minutes` is
+      # graded on its own value instead, on its range.
       #
       # The step has no `if:`. It had one, restating every condition its body
       # tests, and two statements of one rule is two places for it to be wrong:
@@ -333,6 +348,7 @@ jobs:
           MUTATION_LANE: ${{ inputs['mutation-lane'] }}
           MUTATION_FLOOR: ${{ inputs['mutation-floor'] }}
           AFFECTED: ${{ inputs.affected }}
+          STATIC_TIMEOUT_MINUTES: ${{ inputs['static-timeout-minutes'] }}
         run: |
           set -euo pipefail
           wrong=0
@@ -411,6 +427,11 @@ jobs:
           fi
           if [ "$MUTATION_LANE" != true ] && [ -n "$MUTATION_FLOOR" ]; then
             refuse "mutation-floor needs mutation-lane: true — the score it bounds is measured by that step"
+          fi
+          # The range the job's bound takes, stated here alone: a value outside
+          # it, nightly or not, is refused rather than run.
+          if ! [[ $STATIC_TIMEOUT_MINUTES =~ ^[0-9]+$ ]] || ((10#$STATIC_TIMEOUT_MINUTES < 15 || 10#$STATIC_TIMEOUT_MINUTES > 60)); then
+            refuse "static-timeout-minutes reads \"$STATIC_TIMEOUT_MINUTES\" — it takes a whole number of minutes from 15 to 60"
           fi
           if [ "$AFFECTED" = true ] && [ ! -f turbo.json ]; then
             refuse "affected: true needs a turbo.json at the repository root — --affected is turbo's flag, and without turbo it is an argument this repo's build and typecheck scripts would be handed and refuse"
@@ -491,8 +512,8 @@ jobs:
       # mutant: the fixture suite's runs are a couple of seconds for ten mutants
       # on a file, so ten minutes is thousands of mutants — far more than a pull
       # request's own domain lines produce, and short enough that a runner stuck
-      # on one mutant does not eat the job's fifteen and take the evidence of
-      # every step before it down with it.
+      # on one mutant does not eat the job's bound, fifteen minutes by default,
+      # and take the evidence of every step before it down with it.
       - if: inputs['mutation-lane']
         timeout-minutes: 10
         uses: gokayo43/dev-config/.github/actions/mutation-lane@83ed183cc948eb47050b4f235edd94a35d897603 # v0.69.0
