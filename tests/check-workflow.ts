@@ -10,9 +10,12 @@ const CHECK = new URL("../.github/workflows/check.yml", import.meta.url).pathnam
 
 const DOCUMENT = record(Bun.YAML.parse(await Bun.file(CHECK).text()));
 
-export const STATIC = record(record(DOCUMENT["jobs"])["static"]);
+/** Every job, by its id, for the rules that hold of each of them. */
+export const JOBS = record(DOCUMENT["jobs"]);
 
-export const DATABASE_JOB = record(record(DOCUMENT["jobs"])["database"]);
+export const STATIC = record(JOBS["static"]);
+
+export const DATABASE_JOB = record(JOBS["database"]);
 
 /** What a caller may pass, as this workflow declares it. */
 export const INPUTS = record(record(record(DOCUMENT["on"])["workflow_call"])["inputs"]);

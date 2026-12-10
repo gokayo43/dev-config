@@ -55,6 +55,22 @@ on:
           the nightly's included.
         type: number
         default: 15
+      runner:
+        description: >-
+          The one runner label every job here runs on, for an x64 Linux runner: the
+          gates download x64 Linux builds of their tools. Empty runs every job on the
+          two labels the fleet's own runners carry, `self-hosted` and `linux`. What a
+          fresh machine per job changes: README, "Where it runs".
+        type: string
+        default: ""
+      setup-command:
+        description: >-
+          Shell code the static job runs just before it installs the repo's
+          dependencies, for a runner that starts as an empty machine: it installs
+          what the suite needs from the machine, such as an apt package. Bounded at
+          five minutes, and it must be safe to run twice. Needs `runner`.
+        type: string
+        default: ""
       database:
         description: >-
           Which database gates run. `postgres` replays the migrations onto an empty
@@ -289,10 +305,13 @@ env:
 
 jobs:
   static:
-    # A caller with no runner carrying both labels queues here forever rather
-    # than failing. That, and what a shared persistent machine changes about
-    # service ports and the workspace: README, "Where it runs".
-    runs-on: [self-hosted, linux]
+    # Every job of this file reads `runner` in this one expression, so no run
+    # puts one job on the caller's runner and another on the fleet's. A label no
+    # runner carries queues the job until GitHub cancels it after 24 hours.
+    # What a shared persistent machine changes about service ports and the
+    # workspace, and what a fresh machine per job gives up: README, "Where it
+    # runs".
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     # An hour under the nightly, against `static-timeout-minutes`, fifteen by
     # default, for the run somebody is waiting on. The property budget is
     # what needs it: two minutes per property is a suite of them costing far
@@ -357,7 +376,8 @@ jobs:
       # once about the job and once about the input it rides on. Then the
       # mutation lane's floor and tests, which bound a score and name a run only
       # that step makes, the build cache, which is kept around a build only
-      # `build: true` runs, and `affected`, which needs a turbo to hand the flag
+      # `build: true` runs, the setup command, which is for a runner the caller
+      # named, and `affected`, which needs a turbo to hand the flag
       # to — the one condition here that is a fact about the tree rather than
       # about the inputs, which is why the step runs after the checkout. Some
       # are graded on their own value instead: `database` on the three words it
@@ -393,6 +413,8 @@ jobs:
           BUILD_CACHE: ${{ inputs['build-cache'] }}
           AFFECTED: ${{ inputs.affected }}
           STATIC_TIMEOUT_MINUTES: ${{ inputs['static-timeout-minutes'] }}
+          RUNNER: ${{ inputs.runner }}
+          SETUP_COMMAND: ${{ inputs['setup-command'] }}
         run: |
           set -euo pipefail
           wrong=0
@@ -480,6 +502,9 @@ jobs:
           if [ "$BUILD" != true ] && [ -n "$BUILD_CACHE" ]; then
             refuse "build-cache needs build: true; the paths it names are kept around the build that input runs"
           fi
+          if [ -z "$RUNNER" ] && [ -n "$SETUP_COMMAND" ]; then
+            refuse "setup-command needs runner — the fleet's own runners are shared and persistent, their operator provisions them, and a job has no sudo there"
+          fi
           # The range the job's bound takes, stated here alone: a value outside
           # it, nightly or not, is refused rather than run.
           if ! [[ $STATIC_TIMEOUT_MINUTES =~ ^[0-9]+$ ]] || ((10#$STATIC_TIMEOUT_MINUTES < 15 || 10#$STATIC_TIMEOUT_MINUTES > 60)); then
@@ -522,6 +547,21 @@ jobs:
 
       - if: inputs.compose
         uses: gokayo43/dev-config/.github/actions/compose-lint@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+
+      # After every gate that reads the tree without running it, so those run
+      # before any command the caller wrote, and before the install, so an
+      # install that needs a system library finds it. Its env holds the command
+      # alone, which buys no secrecy: the install runs the caller's postinstall
+      # with the deploy key's path in reach, and on a runner with sudo any step
+      # reaches the job's secrets. What it writes to GITHUB_PATH or GITHUB_ENV
+      # reaches every gate after it, a power the caller's postinstall and build
+      # already hold.
+      - name: The caller's machine setup
+        if: inputs['setup-command'] != ''
+        timeout-minutes: 5
+        env:
+          SETUP_COMMAND: ${{ inputs['setup-command'] }}
+        run: bash -eo pipefail -c "$SETUP_COMMAND"
 
       - uses: gokayo43/dev-config/.github/actions/install@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
         with:
@@ -585,7 +625,10 @@ jobs:
 
   database:
     if: inputs.database == 'postgres'
-    runs-on: [self-hosted, linux]
+    # The static job's expression, for its reason. The setup step stays out of
+    # this job: no caller's migrator or boot has needed a machine package yet,
+    # and a second copy would add its install time to every run.
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     # Half an hour under the nightly: the fuzzer's long budget is ten minutes
     # of it, and everything before the fuzzer costs what it always costs.
     timeout-minutes: ${{ inputs.nightly && 30 || 15 }}

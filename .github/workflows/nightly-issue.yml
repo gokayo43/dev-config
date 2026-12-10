@@ -33,6 +33,13 @@ on:
           run that never finished, says nothing at all.
         type: string
         required: true
+      runner:
+        description: >-
+          The one runner label this job runs on: pass check.yml's `runner`, so the
+          filing runs where the check did. Empty runs it on the two labels the
+          fleet's own runners carry, `self-hosted` and `linux`.
+        type: string
+        default: ""
 
 # Declared here rather than left to the caller's grant alone, so that a repo
 # wiring this up without widening its token is told which permission is missing
@@ -45,7 +52,9 @@ permissions:
 
 jobs:
   file:
-    runs-on: [self-hosted, linux]
+    # check.yml's expression, so a caller that hands both files one `runner`
+    # runs the check and its filing on the same kind of machine.
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     timeout-minutes: 10
 
     steps:

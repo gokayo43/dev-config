@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { type ConfigObject, isList, record } from "../.github/actions/_lib/gate.ts";
 import { TYPECHECK_LANE } from "../.github/actions/repo-contract/typecheck.ts";
-import { DATABASE_JOB, INPUTS, ran, scriptOf, STATIC, textAt } from "./check-workflow.ts";
+import { DATABASE_JOB, INPUTS, JOBS, ran, scriptOf, STATIC, textAt } from "./check-workflow.ts";
 import type { Tree } from "./tree.ts";
 
 /**
@@ -78,6 +78,8 @@ const NOTHING_SET = {
   BUILD_CACHE: "",
   AFFECTED: "false",
   STATIC_TIMEOUT_MINUTES: "15",
+  RUNNER: "",
+  SETUP_COMMAND: "",
 };
 
 /** The rows of README's input table, by the input each names. */
@@ -442,6 +444,128 @@ describe("the static job's bound", () => {
     expect(
       await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, STATIC_TIMEOUT_MINUTES: value }),
     ).toMatchObject({ status: 0 });
+  });
+});
+
+/** nightly-issue.yml, whose one job reads `runner` as check.yml's jobs do. */
+const NIGHTLY = record(
+  Bun.YAML.parse(
+    await Bun.file(new URL("../.github/workflows/nightly-issue.yml", import.meta.url)).text(),
+  ),
+);
+
+describe("the runner a caller names, and its machine setup", () => {
+  const NIGHTLY_INPUTS = record(record(record(NIGHTLY["on"])["workflow_call"])["inputs"]);
+  const EVERY_JOB = [
+    ...Object.entries(JOBS).map(([id, job]) => [`check.yml's ${id}`, record(job)] as const),
+    ...Object.entries(record(NIGHTLY["jobs"])).map(
+      ([id, job]) => [`nightly-issue.yml's ${id}`, record(job)] as const,
+    ),
+  ];
+
+  /** Every step of every job of check.yml, with the job it sits in and its place there. */
+  const PLACED = Object.entries(JOBS).flatMap(([id, job]) => {
+    const steps = record(job)["steps"];
+    return (isList(steps) ? [...steps] : []).map((step, at) => ({ id, at, step: record(step) }));
+  });
+  const SETUP = PLACED.filter(({ step }) => step["name"] === "The caller's machine setup");
+  const usesAction = (step: ConfigObject, action: string): boolean =>
+    textAt(step, "uses").startsWith(`gokayo43/dev-config/.github/actions/${action}@`);
+
+  // A golden, because nothing here evaluates a GitHub expression. The wrong
+  // implementation is one job left on the literal labels, which puts that job
+  // on the fleet's runners while the rest run on the caller's.
+  test.each(EVERY_JOB)("%s runs on the caller's runner, else the fleet's", (_, job) => {
+    expect(job["runs-on"]).toBe(`\${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}`);
+  });
+
+  // An input that carried a default would put every caller on that label.
+  test.each([
+    ["check.yml's runner", INPUTS["runner"]],
+    ["check.yml's setup-command", INPUTS["setup-command"]],
+    ["nightly-issue.yml's runner", NIGHTLY_INPUTS["runner"]],
+  ])("%s is a string declared empty", (_, input) => {
+    expect(record(input)).toMatchObject({ type: "string", default: "" });
+  });
+
+  // Wrong implementations: the step placed after the install, which then finds
+  // no system library, or ahead of the gates that read the tree without running
+  // it, which would run the caller's command before them; or copied into the
+  // database job.
+  test("the setup step sits once, in the static job, just before the install and after the read-only gates", () => {
+    expect(SETUP.map(({ id }) => id)).toEqual(["static"]);
+    const at = SETUP[0]?.at ?? -1;
+    const statics = PLACED.filter(({ id }) => id === "static");
+    expect(usesAction(statics[at + 1]?.step ?? {}, "install")).toBe(true);
+    for (const gate of [
+      "secret-scan",
+      "repo-contract",
+      "stack-gate",
+      "lint-workflows",
+      "suppression-hygiene",
+      "duplicate-code",
+      "shell-scripts",
+      "compose-lint",
+    ]) {
+      const gateAt = statics.findIndex(({ step }) => usesAction(step, gate));
+      expect([gate, gateAt >= 0 && gateAt < at]).toEqual([gate, true]);
+    }
+  });
+
+  // Skipped when unset, so a caller passing nothing runs nothing new; bounded;
+  // never allowed to fail quietly; handed the command and nothing else, as
+  // data rather than spliced into the script.
+  test("the setup step runs only when asked, bounded, failing loudly, with the command as data", () => {
+    const step = SETUP[0]?.step ?? {};
+    expect(step["if"]).toBe("inputs['setup-command'] != ''");
+    expect(step["timeout-minutes"]).toBe(5);
+    expect(step["continue-on-error"]).toBeUndefined();
+    expect(record(step["env"])).toEqual({ SETUP_COMMAND: "${{ inputs['setup-command'] }}" });
+    expect(scriptOf(step)).not.toContain("${{");
+  });
+
+  // Wrong implementation: a multi-line command run without `-e`, whose failing
+  // install line is hidden by a later line that passes.
+  test("a command that fails on any line fails the step there", async () => {
+    const step = SETUP[0]?.step ?? {};
+    const { status, output } = await ran(
+      scriptOf(step),
+      {},
+      { SETUP_COMMAND: "echo before\nfalse\necho after" },
+    );
+    expect(output).toContain("before");
+    expect(output).not.toContain("after");
+    expect(status).not.toBe(0);
+  });
+
+  // Wrong implementation: no guard, so a command meant for an empty machine
+  // runs on the fleet's shared one, where a job has no sudo and the operator
+  // owns what is installed.
+  test("a setup command with no runner is refused, and passes beside one", async () => {
+    const without = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      SETUP_COMMAND: "sudo apt-get install -y libvips",
+    });
+    expect(without.output).toContain(
+      "::error::setup-command needs runner — the fleet's own runners are shared and persistent, their operator provisions them, and a job has no sudo there",
+    );
+    expect(without.status).not.toBe(0);
+
+    expect(
+      await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        RUNNER: "ubicloud-standard-4",
+        SETUP_COMMAND: "sudo apt-get install -y libvips",
+      }),
+    ).toMatchObject({ status: 0 });
+  });
+
+  test("the guard step is handed both inputs", () => {
+    const guard = STEPS.map(record).find((step) => scriptOf(step) === VALIDATION) ?? {};
+    expect(record(guard["env"])).toMatchObject({
+      RUNNER: "${{ inputs.runner }}",
+      SETUP_COMMAND: "${{ inputs['setup-command'] }}",
+    });
   });
 });
 
