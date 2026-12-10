@@ -66,9 +66,12 @@ on:
       setup-command:
         description: >-
           Shell code the static job runs just before it installs the repo's
-          dependencies, for a runner that starts as an empty machine: it installs
-          what the suite needs from the machine, such as an apt package. Bounded at
-          five minutes, and it must be safe to run twice. Needs `runner`.
+          dependencies, for a runner that starts without what the suite needs from
+          the machine, such as an apt package, which it installs; the gates before it
+          still need Docker and the usual network tools already there. Bounded at
+          five minutes, and it must be safe to run twice. Needs a `runner` other than
+          the fleet's own: refused when `runner` is empty or is `self-hosted`, `linux`
+          or `x64`, in any case.
         type: string
         default: ""
       database:
@@ -316,8 +319,9 @@ jobs:
     # default, for the run somebody is waiting on. The property budget is
     # what needs it: two minutes per property is a suite of them costing far
     # more than the whole of an ordinary run, and a bound left at fifteen would
-    # cancel the long search rather than shorten it. It still has to end well before this box's 04:00
-    # reboot window, which is why the schedule README documents is 02:00.
+    # cancel the long search rather than shorten it. On the fleet's own runners
+    # it still has to end well before their box's 04:00 reboot window, which is
+    # why the schedule README documents is 02:00.
     #
     # The range of `static-timeout-minutes` is the guard step's below, not this
     # line's: this is fixed before any step runs, so a value outside the range
@@ -376,8 +380,8 @@ jobs:
       # once about the job and once about the input it rides on. Then the
       # mutation lane's floor and tests, which bound a score and name a run only
       # that step makes, the build cache, which is kept around a build only
-      # `build: true` runs, the setup command, which is for a runner the caller
-      # named, and `affected`, which needs a turbo to hand the flag
+      # `build: true` runs, the setup command, which is for a runner other than
+      # the fleet's own, and `affected`, which needs a turbo to hand the flag
       # to — the one condition here that is a fact about the tree rather than
       # about the inputs, which is why the step runs after the checkout. Some
       # are graded on their own value instead: `database` on the three words it
@@ -502,8 +506,15 @@ jobs:
           if [ "$BUILD" != true ] && [ -n "$BUILD_CACHE" ]; then
             refuse "build-cache needs build: true; the paths it names are kept around the build that input runs"
           fi
-          if [ -z "$RUNNER" ] && [ -n "$SETUP_COMMAND" ]; then
-            refuse "setup-command needs runner — the fleet's own runners are shared and persistent, their operator provisions them, and a job has no sudo there"
+          # An empty runner and the three labels the fleet's own runners carry
+          # by default all put the job on those runners, and GitHub matches a
+          # label without regard to case.
+          if [ -n "$SETUP_COMMAND" ]; then
+            case ${RUNNER,,} in
+              "" | self-hosted | linux | x64)
+                refuse "setup-command needs a runner other than the fleet's own — runner reads \"$RUNNER\", and empty, self-hosted, linux and x64, in any case, name the fleet's own runners, which are shared and persistent, their operator provisions them, and a job has no sudo there"
+                ;;
+            esac
           fi
           # The range the job's bound takes, stated here alone: a value outside
           # it, nightly or not, is refused rather than run.
@@ -553,9 +564,8 @@ jobs:
       # install that needs a system library finds it. Its env holds the command
       # alone, which buys no secrecy: the install runs the caller's postinstall
       # with the deploy key's path in reach, and on a runner with sudo any step
-      # reaches the job's secrets. What it writes to GITHUB_PATH or GITHUB_ENV
-      # reaches every gate after it, a power the caller's postinstall and build
-      # already hold.
+      # reaches the job's secrets. What it can change for the gates after it:
+      # README, "Where it runs".
       - name: The caller's machine setup
         if: inputs['setup-command'] != ''
         timeout-minutes: 5
