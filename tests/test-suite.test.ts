@@ -361,11 +361,13 @@ async function refusedBwrap(): Promise<string> {
 }
 
 // What the runner lacks is named before the suite starts, rather than read
-// off a suite that failed for a reason it never wrote.
+// off a suite that failed for a reason it never wrote, and so is the input
+// that sets it up on a machine of the caller's own.
 describe("a runner that cannot seal", () => {
   test("with no bubblewrap is told to install it, and the suite never runs", async () => {
     const { status, output, report } = await stepped(CLEAN, "", await withoutBwrap(), "false");
     expect(output).toContain(`${CANNOT_SEAL}, which needs bubblewrap on the runner`);
+    expect(output).toContain("check.yml's seal-setup: true does");
     expect(report).toBeUndefined();
     expect(status).not.toBe(0);
   });
@@ -374,6 +376,7 @@ describe("a runner that cannot seal", () => {
     const { status, output, report } = await stepped(CLEAN, "", await refusedBwrap(), "false");
     expect(output).toContain("bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted");
     expect(output).toContain("bwrap has to be allowed to create a user namespace");
+    expect(output).toContain("check.yml's seal-setup: true writes one");
     expect(report).toBeUndefined();
     expect(status).not.toBe(0);
   });

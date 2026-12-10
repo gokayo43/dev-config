@@ -91,6 +91,8 @@ const NOTHING_SET = {
   STATIC_TIMEOUT_MINUTES: "15",
   RUNNER: "",
   SETUP_COMMAND: "",
+  SEAL_SETUP: "false",
+  TEST_NETWORK: "",
 };
 
 /** The rows of README's input table, by the input each names. */
@@ -595,7 +597,100 @@ describe("the runner a caller names, and its machine setup", () => {
     expect(record(guard["env"])).toMatchObject({
       RUNNER: "${{ inputs.runner }}",
       SETUP_COMMAND: "${{ inputs['setup-command'] }}",
+      SEAL_SETUP: "${{ inputs['seal-setup'] }}",
+      TEST_NETWORK: "${{ inputs['test-network'] }}",
     });
+  });
+
+  /**
+   * Every step that loads the seal's AppArmor profile, found by what it runs
+   * rather than by its name, so a copy under another name or in another job is
+   * counted too. Nothing here runs it: it calls the real sudo, apt-get and
+   * apparmor_parser, and the machine this suite runs on may grant all three.
+   */
+  const SEALS = PLACED.filter(({ step }) => scriptOf(step).includes("apparmor_parser"));
+
+  // Off unless asked: a caller passing nothing runs exactly what it ran before.
+  test("check.yml's seal-setup is a boolean declared false", () => {
+    expect(record(INPUTS["seal-setup"])).toMatchObject({ type: "boolean", default: false });
+  });
+
+  // Wrong implementations: the step after the caller's setup, whose command
+  // then finds no bwrap, or after the install; or a copy in the database job,
+  // which runs no sealed suite.
+  test("the seal's setup is the static job's alone, directly before the caller's setup", () => {
+    expect(SEALS.map(({ id }) => id)).toEqual(["static"]);
+    expect(only(SEALS).at).toBe(only(SETUPS).at - 1);
+  });
+
+  // Skipped unless asked; bounded, since a stuck apt would otherwise spend the
+  // suite's share of the job; under bash's -e and pipefail, which a bare `run:`
+  // does not set; and both apt calls wait for a first-boot upgrade's dpkg lock
+  // rather than fail on it.
+  test("the seal's setup runs only when asked, bounded, failing loudly, waiting for the dpkg lock", () => {
+    const { step } = only(SEALS);
+    expect(step["if"]).toBe("inputs['seal-setup']");
+    expect(step["timeout-minutes"]).toBe(5);
+    expect(step["shell"]).toBe("bash");
+    expect(step["continue-on-error"]).toBeUndefined();
+    const apt = scriptOf(step)
+      .split("\n")
+      .filter((line) => line.includes("apt-get"));
+    expect(apt).toHaveLength(2);
+    for (const line of apt) expect(line).toContain("apt-get -o DPkg::Lock::Timeout=120 ");
+  });
+
+  // Wrong implementations: no guard, so the setup runs sudo on the fleet's
+  // shared runners, which their operator provisions; and the guard reading
+  // `setup-command` alone, which a caller passing only this input walks past.
+  test.each(["", "self-hosted", "Linux", "X64"])(
+    "the seal's setup on the fleet's runners (runner %j) is refused",
+    async (runner) => {
+      const { status, output } = await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        RUNNER: runner,
+        SEAL_SETUP: "true",
+      });
+      expect(output).toContain(
+        `::error::seal-setup: true needs a runner other than the fleet's own — runner reads "${runner}"`,
+      );
+      expect(status).not.toBe(0);
+    },
+  );
+
+  // Wrong implementation: no guard, so a suite that runs unsealed gets a
+  // machine changed for a seal nothing takes.
+  test("the seal's setup beside a test-network reason is refused", async () => {
+    const { status, output } = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      RUNNER: "ubicloud-standard-2",
+      SEAL_SETUP: "true",
+      TEST_NETWORK: "calls the vendor's sandbox",
+    });
+    expect(output).toContain("::error::seal-setup: true needs an empty test-network");
+    expect(status).not.toBe(0);
+  });
+
+  // ...and the other half of both: a guard that refused the input everywhere,
+  // or graded it on emptiness, where `false` is what a caller who asked for
+  // nothing sends.
+  test("the seal's setup on a runner the caller names, with the suite sealed, passes", async () => {
+    expect(
+      await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        RUNNER: "ubicloud-standard-2",
+        SEAL_SETUP: "true",
+      }),
+    ).toMatchObject({ status: 0 });
+  });
+
+  test("no seal setup passes on the fleet's runners beside a test-network reason", async () => {
+    expect(
+      await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        TEST_NETWORK: "calls the vendor's sandbox",
+      }),
+    ).toMatchObject({ status: 0 });
   });
 });
 

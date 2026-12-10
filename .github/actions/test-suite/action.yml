@@ -179,14 +179,14 @@ runs:
           # where the pids the suite holds name other processes.
           seal=(bwrap --unshare-net --unshare-pid --dev-bind / / --proc /proc --die-with-parent --)
           if ! command -v bwrap >/dev/null; then
-            echo "::error::the suite is run sealed in a network namespace, which needs bubblewrap on the runner, and there is no bwrap on PATH — install bubblewrap, or a suite that genuinely reaches a network says so in the test-network input instead"
+            echo "::error::the suite is run sealed in a network namespace, which needs bubblewrap on the runner, and there is no bwrap on PATH — install bubblewrap (on a machine of the caller's own, check.yml's seal-setup: true does), or a suite that genuinely reaches a network says so in the test-network input instead"
             exit 1
           fi
           # The seal itself, over a server that binds loopback and calls itself,
           # so a runner that cannot take it is told before the suite starts.
           if ! refused=$("${seal[@]}" bun -e 'const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("sealed") }); const said = await (await fetch(server.url)).text(); await server.stop(true); if (said !== "sealed") process.exit(1);' 2>&1); then
             printf '%s\n' "$refused"
-            echo "::error::the suite is run sealed in a network namespace, and bubblewrap could not take one on this runner (its output is above) — bwrap has to be allowed to create a user namespace, and where AppArmor restricts unprivileged ones (kernel.apparmor_restrict_unprivileged_userns=1) that takes an AppArmor profile letting bwrap do so; a suite that genuinely reaches a network says so in the test-network input instead"
+            echo "::error::the suite is run sealed in a network namespace, and bubblewrap could not take one on this runner (its output is above) — bwrap has to be allowed to create a user namespace, and where AppArmor restricts unprivileged ones (kernel.apparmor_restrict_unprivileged_userns=1) that takes an AppArmor profile letting bwrap do so (on a machine of the caller's own, check.yml's seal-setup: true writes one); a suite that genuinely reaches a network says so in the test-network input instead"
             exit 1
           fi
         fi
