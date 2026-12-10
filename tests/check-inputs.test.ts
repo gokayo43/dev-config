@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { chmod } from "node:fs/promises";
+import { join } from "node:path";
 
 import { type ConfigObject, isList, record } from "../.github/actions/_lib/gate.ts";
 import { TYPECHECK_LANE } from "../.github/actions/repo-contract/typecheck.ts";
@@ -14,7 +16,7 @@ import {
   STATIC,
   textAt,
 } from "./check-workflow.ts";
-import type { Tree } from "./tree.ts";
+import { scratch, type Tree } from "./tree.ts";
 
 /**
  * The step of check.yml that refuses the inputs a caller cannot have meant:
@@ -549,36 +551,53 @@ describe("the runner a caller names, and its machine setup", () => {
     expect(status).not.toBe(0);
   });
 
-  const COMMAND = "sudo apt-get install -y libvips";
+  /**
+   * The inputs for a machine the caller provisions, each with the variable
+   * the guard reads it from, named by the helper's calls themselves, as
+   * `GUARDED` is. `true` is a value that says the caller set either: a command
+   * for `setup-command`, the word for the boolean `seal-setup`.
+   */
+  const OWN_RUNNER = [
+    ...VALIDATION.matchAll(/^\s*needs_own_runner ("[^"]+"|\S+) "\$\{?([A-Z_]+)/gmu),
+  ].map(([, name, variable]) => [(name ?? "").replaceAll('"', ""), variable ?? ""] as const);
 
-  // Wrong implementations: no guard, so a command meant for an empty machine
+  test("the suite found the inputs the runner rule refuses", () => {
+    expect(OWN_RUNNER).toEqual([
+      ["setup-command", "SETUP_COMMAND"],
+      ["seal-setup: true", "SEAL_SETUP"],
+    ]);
+  });
+
+  // Wrong implementations: no guard, so what is meant for an empty machine
   // runs on the fleet's shared one, where a job has no sudo and the operator
-  // owns what is installed; and a guard that reads only an empty runner, which
-  // a caller naming one of the labels the fleet's runners carry walks past.
-  // GitHub matches labels without regard to case, so the guard does too.
-  test.each(["", "self-hosted", "Linux", "X64"])(
-    "a setup command on the fleet's runners (runner %j) is refused",
-    async (runner) => {
-      const { status, output } = await ran(VALIDATION, MONOREPO, {
-        ...NOTHING_SET,
-        RUNNER: runner,
-        SETUP_COMMAND: COMMAND,
-      });
-      expect(output).toContain(
-        `::error::setup-command needs a runner other than the fleet's own — runner reads "${runner}"`,
-      );
-      expect(status).not.toBe(0);
-    },
-  );
+  // owns what is installed; a guard that reads only an empty runner, which a
+  // caller naming one of the labels the fleet's runners carry walks past; and
+  // a guard that reads one of the inputs alone. GitHub matches labels without
+  // regard to case, so the guard does too.
+  test.each(
+    OWN_RUNNER.flatMap(([name, variable]) =>
+      ["", "self-hosted", "Linux", "X64"].map((runner) => [name, runner, variable] as const),
+    ),
+  )("%s on the fleet's runners (runner %j) is refused", async (name, runner, variable) => {
+    const { status, output } = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      RUNNER: runner,
+      [variable]: "true",
+    });
+    expect(output).toContain(
+      `::error::${name} needs a runner other than the fleet's own — runner reads "${runner}"`,
+    );
+    expect(status).not.toBe(0);
+  });
 
-  // ...and its other half: a guard that refused every setup command would
-  // refuse the caller the input exists for.
-  test("a setup command on a runner the caller names passes", async () => {
+  // ...and its other half: a guard that refused the input everywhere would
+  // refuse the caller it exists for.
+  test.each(OWN_RUNNER)("%s on a runner the caller names passes", async (_, variable) => {
     expect(
       await ran(VALIDATION, MONOREPO, {
         ...NOTHING_SET,
         RUNNER: "ubicloud-standard-4",
-        SETUP_COMMAND: COMMAND,
+        [variable]: "true",
       }),
     ).toMatchObject({ status: 0 });
   });
@@ -592,7 +611,7 @@ describe("the runner a caller names, and its machine setup", () => {
     ).toMatchObject({ status: 0 });
   });
 
-  test("the guard step is handed both inputs", () => {
+  test("the guard step is handed every input the runner rules read", () => {
     const guard = only(STEPS.map(record).filter((step) => scriptOf(step) === VALIDATION));
     expect(record(guard["env"])).toMatchObject({
       RUNNER: "${{ inputs.runner }}",
@@ -605,8 +624,7 @@ describe("the runner a caller names, and its machine setup", () => {
   /**
    * Every step that loads the seal's AppArmor profile, found by what it runs
    * rather than by its name, so a copy under another name or in another job is
-   * counted too. Nothing here runs it: it calls the real sudo, apt-get and
-   * apparmor_parser, and the machine this suite runs on may grant all three.
+   * counted too.
    */
   const SEALS = PLACED.filter(({ step }) => scriptOf(step).includes("apparmor_parser"));
 
@@ -624,39 +642,106 @@ describe("the runner a caller names, and its machine setup", () => {
   });
 
   // Skipped unless asked; bounded, since a stuck apt would otherwise spend the
-  // suite's share of the job; under bash's -e and pipefail, which a bare `run:`
-  // does not set; and both apt calls wait for a first-boot upgrade's dpkg lock
-  // rather than fail on it.
-  test("the seal's setup runs only when asked, bounded, failing loudly, waiting for the dpkg lock", () => {
+  // suite's share of the job; and under bash's -e and pipefail, which a bare
+  // `run:` does not set.
+  test("the seal's setup runs only when asked, bounded, failing loudly", () => {
     const { step } = only(SEALS);
     expect(step["if"]).toBe("inputs['seal-setup']");
     expect(step["timeout-minutes"]).toBe(5);
     expect(step["shell"]).toBe("bash");
     expect(step["continue-on-error"]).toBeUndefined();
-    const apt = scriptOf(step)
-      .split("\n")
-      .filter((line) => line.includes("apt-get"));
-    expect(apt).toHaveLength(2);
-    for (const line of apt) expect(line).toContain("apt-get -o DPkg::Lock::Timeout=120 ");
   });
 
-  // Wrong implementations: no guard, so the setup runs sudo on the fleet's
-  // shared runners, which their operator provisions; and the guard reading
-  // `setup-command` alone, which a caller passing only this input walks past.
-  test.each(["", "self-hosted", "Linux", "X64"])(
-    "the seal's setup on the fleet's runners (runner %j) is refused",
-    async (runner) => {
-      const { status, output } = await ran(VALIDATION, MONOREPO, {
-        ...NOTHING_SET,
-        RUNNER: runner,
-        SEAL_SETUP: "true",
-      });
-      expect(output).toContain(
-        `::error::seal-setup: true needs a runner other than the fleet's own — runner reads "${runner}"`,
-      );
-      expect(status).not.toBe(0);
-    },
-  );
+  /**
+   * The step's script run as `shell: bash` runs it, on a PATH holding nothing
+   * but stand-ins: a `sudo` that logs what it was asked and fails an apt verb
+   * as many times as the case says, with apt's words for a held lock, and a
+   * `sleep` that only logs. The script is first held to name no program by
+   * path, so the real sudo, apt-get and apparmor_parser are out of its reach.
+   */
+  async function sealRun(fails: { update: number; install: number }) {
+    const script = scriptOf(only(SEALS).step);
+    expect(script).not.toMatch(/\/(sudo|apt-get|apparmor_parser|env|sleep|tee)\b/u);
+    const bin = await scratch();
+    const log = join(bin, "calls.log");
+    await Bun.write(
+      join(bin, "sudo"),
+      [
+        "#!/bin/bash",
+        '[ "$1" = -n ] || exit 97',
+        "shift",
+        'echo "$*" >> "$LOG"',
+        'calls=0; [ -f "$LOG.n" ] && read -r calls < "$LOG.n"',
+        'calls=$((calls + 1)); echo "$calls" > "$LOG.n"',
+        '[ "$calls" -le 40 ] || kill -9 "$PPID"',
+        'case " $* " in',
+        '  *" update "*) verb=UPDATE ;;',
+        '  *" install "*) verb=INSTALL ;;',
+        '  *" tee "*) while IFS= read -r _; do :; done; exit 0 ;;',
+        "  *) exit 0 ;;",
+        "esac",
+        'failed=0; [ -f "$LOG.$verb" ] && read -r failed < "$LOG.$verb"',
+        "limit=FAIL_$verb",
+        'if [ "$failed" -lt "${!limit}" ]; then',
+        '  echo $((failed + 1)) > "$LOG.$verb"',
+        '  echo "E: Could not get lock /var/lib/apt/lists/lock" >&2',
+        "  exit 100",
+        "fi",
+        "",
+      ].join("\n"),
+    );
+    await Bun.write(join(bin, "sleep"), '#!/bin/bash\necho "sleep $*" >> "$LOG"\n');
+    await chmod(join(bin, "sudo"), 0o755);
+    await chmod(join(bin, "sleep"), 0o755);
+    const proc = Bun.spawn(["/bin/bash", "-c", `set -eo pipefail\n${script}`], {
+      env: {
+        PATH: bin,
+        LOG: log,
+        FAIL_UPDATE: String(fails.update),
+        FAIL_INSTALL: String(fails.install),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    const status = await proc.exited;
+    const calls = (await Bun.file(log).text()).trimEnd().split("\n");
+    return { status, output: out + err, calls };
+  }
+
+  const count = (calls: readonly string[], word: string): number =>
+    calls.filter((call) => call.split(" ").includes(word)).length;
+
+  // Wrong implementation: each apt call tried once, or behind DPkg::Lock::Timeout
+  // alone, which a held lists or archives lock fails at once (apt 2.8.4). Five
+  // tries ten seconds apart fit the step's five minutes beside the work.
+  test("an apt call that fails four times is waited out, and the profile is loaded after", async () => {
+    const { status, calls } = await sealRun({ update: 4, install: 4 });
+    expect(status).toBe(0);
+    expect(count(calls, "update")).toBe(5);
+    expect(count(calls, "install")).toBe(5);
+    expect(calls.filter((call) => call.startsWith("sleep"))).toEqual(
+      Array.from({ length: 8 }, () => "sleep 10"),
+    );
+    expect(calls.slice(-2)).toEqual([
+      "tee /etc/apparmor.d/bwrap",
+      "apparmor_parser -r /etc/apparmor.d/bwrap",
+    ]);
+  });
+
+  // Wrong implementations: a retry with no bound, which spends the step's five
+  // minutes, and one that swallows the last failure, which runs the rest of
+  // the setup on a machine with no bubblewrap and leaves the probe to fail.
+  test("an apt call that fails a fifth time fails the step with apt's words, before the profile", async () => {
+    const { status, output, calls } = await sealRun({ update: 5, install: 0 });
+    expect(status).not.toBe(0);
+    expect(output).toContain("E: Could not get lock /var/lib/apt/lists/lock");
+    expect(count(calls, "update")).toBe(5);
+    expect(calls.join("\n")).not.toMatch(/install|tee|apparmor_parser/u);
+  });
 
   // Wrong implementation: no guard, so a suite that runs unsealed gets a
   // machine changed for a seal nothing takes.
@@ -669,6 +754,19 @@ describe("the runner a caller names, and its machine setup", () => {
     });
     expect(output).toContain("::error::seal-setup: true needs an empty test-network");
     expect(status).not.toBe(0);
+  });
+
+  // Wrong implementation: the guard reading the raw value, where the
+  // test-suite action trims it first and seals a suite beside spaces alone.
+  test("the seal's setup beside a test-network of spaces alone passes", async () => {
+    expect(
+      await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        RUNNER: "ubicloud-standard-2",
+        SEAL_SETUP: "true",
+        TEST_NETWORK: "   ",
+      }),
+    ).toMatchObject({ status: 0 });
   });
 
   // ...and the other half of both: a guard that refused the input everywhere,

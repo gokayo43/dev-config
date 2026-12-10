@@ -78,8 +78,9 @@ on:
         description: >-
           Sets up the machine for the sealed suite before the caller's setup command:
           installs bubblewrap with apt, writes the AppArmor profile
-          `/etc/apparmor.d/bwrap`, which lets `/usr/bin/bwrap` take a user namespace
-          for every user of the machine, and loads it, all through `sudo -n`. For a
+          `/etc/apparmor.d/bwrap` over any file already there, which lets
+          `/usr/bin/bwrap` take a user namespace for every user of the machine, and
+          loads it, all through `sudo -n`. For a
           fresh Ubuntu 24.04 machine with passwordless sudo, such as a managed
           runner's. Refused when `runner` is empty or is `self-hosted`, `linux` or
           `x64`, in any case, and beside a `test-network` reason, which runs the
@@ -250,7 +251,7 @@ on:
       test-network:
         description: >-
           Why this repo's suite has to reach a real network. Empty — which is every repo
-          until one has an answer here — runs bun test sealed in a network namespace with
+          until one has an answer here — runs the suite sealed in a network namespace with
           nothing but loopback in it, so a live call fails where it is written rather than
           on the week somebody else's host is down.
         type: string
@@ -521,20 +522,26 @@ jobs:
           if [ "$BUILD" != true ] && [ -n "$BUILD_CACHE" ]; then
             refuse "build-cache needs build: true; the paths it names are kept around the build that input runs"
           fi
-          # An empty runner and the three labels the fleet's own runners carry
-          # by default all put the job on those runners, and GitHub matches a
-          # label without regard to case.
-          fleet_runner=false
-          case ${RUNNER,,} in
-            "" | self-hosted | linux | x64) fleet_runner=true ;;
-          esac
-          if [ "$fleet_runner" = true ] && [ -n "$SETUP_COMMAND" ]; then
-            refuse "setup-command needs a runner other than the fleet's own — runner reads \"$RUNNER\", and empty, self-hosted, linux and x64, in any case, name the fleet's own runners, which are shared and persistent, their operator provisions them, and a job has no sudo there"
-          fi
-          if [ "$fleet_runner" = true ] && [ "$SEAL_SETUP" = true ]; then
-            refuse "seal-setup: true needs a runner other than the fleet's own — runner reads \"$RUNNER\", and empty, self-hosted, linux and x64, in any case, name the fleet's own runners, which are shared and persistent, their operator provisions them, and a job has no sudo there"
-          fi
-          if [ "$SEAL_SETUP" = true ] && [ -n "$TEST_NETWORK" ]; then
+          # An input for a machine the caller provisions, refused on the
+          # fleet's own runners: its name and the value that says a caller set
+          # it. An empty runner and the three labels the fleet's own runners
+          # carry by default all put the job on those runners, and GitHub
+          # matches a label without regard to case.
+          needs_own_runner() {
+            if [ -n "$2" ]; then
+              case ${RUNNER,,} in
+                "" | self-hosted | linux | x64)
+                  refuse "$1 needs a runner other than the fleet's own — runner reads \"$RUNNER\", and empty, self-hosted, linux and x64, in any case, name the fleet's own runners, which are shared and persistent, their operator provisions them, and a job has no sudo there"
+                  ;;
+              esac
+            fi
+          }
+          needs_own_runner setup-command "$SETUP_COMMAND"
+          # A boolean, so the word false is a caller who asked for nothing.
+          needs_own_runner "seal-setup: true" "${SEAL_SETUP#false}"
+          # Read as the test-suite action reads it: a value made of spaces is
+          # no reason, and the suite beside it runs sealed.
+          if [ "$SEAL_SETUP" = true ] && [[ $TEST_NETWORK == *[![:space:]]* ]]; then
             refuse "seal-setup: true needs an empty test-network — a test-network reason runs the suite unsealed, so the setup would change the machine for nothing"
           fi
           # The range the job's bound takes, stated here alone: a value outside
@@ -582,17 +589,31 @@ jobs:
 
       # Directly before the caller's setup, so it too runs after the read-only
       # gates and before the install, and the caller's command already finds
-      # bwrap. The lock timeout is for a freshly booted
-      # machine, whose first-boot upgrade can hold the dpkg lock. A profile for
-      # /usr/bin/bwrap rather than kernel.apparmor_restrict_unprivileged_userns=0,
-      # which would lift the restriction for every program on the machine.
+      # bwrap. Each apt call gets five tries ten seconds apart, for an apt job
+      # of the machine's own holding a lock. apt's DPkg::Lock::Timeout waits
+      # for dpkg's lock alone, while update fails at once on a held lists lock
+      # and install on a held archives lock (apt 2.8.4), so the retry is the
+      # one wait for all three. Forty seconds of pauses per call leave most of
+      # the five minutes to the work.
+      # A profile for /usr/bin/bwrap rather than
+      # kernel.apparmor_restrict_unprivileged_userns=0, which would lift the
+      # restriction for every program on the machine.
       - name: The seal's machine setup
         if: inputs['seal-setup']
         timeout-minutes: 5
         shell: bash
         run: |
-          sudo -n apt-get -o DPkg::Lock::Timeout=120 update
-          sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends bubblewrap
+          retried() {
+            local try
+            for try in 1 2 3 4; do
+              "$@" && return
+              echo "::warning::try $try of 5 failed: $*; trying again in 10 seconds"
+              sleep 10
+            done
+            "$@"
+          }
+          retried sudo -n apt-get update
+          retried sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
           sudo -n tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
           abi <abi/4.0>,
           include <tunables/global>
