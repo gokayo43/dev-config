@@ -1452,18 +1452,25 @@ hook with it reports nothing and looks exactly like a broken hook.
 
 The gate is a workflow in this repo — `.github/workflows/check.yml` — and repos
 call it instead of retyping it. A consuming repo's `.github/workflows/ci.yml` is
-the whole of its CI:
+the whole of its CI, and the example of one follows "Where it runs" below.
 
 ### Where it runs
 
-Every job in `check.yml` and in this repo's own `ci.yml` declares
-`runs-on: [self-hosted, linux]`. **A caller needs a runner carrying both labels,
-or its jobs queue until one appears** — there is no timeout on a queued job, so
-the symptom is a run that never starts rather than one that fails. dev-config#88
-is where the move is argued.
+Every job in `check.yml` and `nightly-issue.yml` runs on the one label the
+caller passes as `runner`, and on `[self-hosted, linux]`, the two labels the
+fleet's own runners carry, when it passes none. This repo's own `ci.yml`
+declares those two labels. **A caller needs a runner carrying the label it
+names, or both labels when it names none, or its jobs queue until GitHub cancels
+them after 24 hours**, so the symptom is a run that does not start for a day
+rather than one that fails. dev-config#88 is where the move to the fleet's
+runners is argued. A caller that names a `runner` for `check.yml` passes the
+same one to `nightly-issue.yml`. Any job of the caller's own beside those two
+calls is outside these files, and it runs where the caller's own `runs-on`
+says.
 
-Four things follow from the runner being a shared, persistent machine rather
-than a fresh cloud VM, and they are why the workflows look the way they do:
+Four things follow from the fleet's runner being a shared, persistent machine
+rather than a fresh cloud VM, and they are why the workflows look the way they
+do:
 
 - **Service containers publish on `127.0.0.1` and on a port the daemon picks**
   (`ports: ["127.0.0.1::5432"]`), never on a fixed one. A bare `5432:5432` binds
@@ -1492,6 +1499,42 @@ than a fresh cloud VM, and they are why the workflows look the way they do:
   memory; a run that outgrows it fails on a full disk. `lint-workflows` refuses
   a service without one, reading the declared paths from the image the
   workflow pins, so a new major that moves its data directory is caught there.
+
+**A label a caller names has to name an x64 Linux runner.** The gates' own
+tools are x64 Linux downloads: the secret scanner, the workflow linter, the
+shell linter and the database job's k6. On an ARM runner the first gate fails.
+
+A caller that names its own `runner`, such as a managed service's label that
+starts a fresh machine for every job, gives up what the fleet's runners keep
+between runs, and it is not refused: **Bun's install cache is empty at every
+run**, so every install downloads.
+
+**Naming a runner moves the job's credentials onto that machine**: the
+`git-ssh-key` deploy key and the job's token in `check.yml`, and in
+`nightly-issue.yml` a token that may write the repo's issues. On a runner with
+sudo any step of the job can read them.
+
+**`setup-command` is for a runner that starts empty of what the repo's suite
+needs from the machine.** The gates before it still need Docker and the usual
+network tools on the machine already: the workflow lint asks the runner's Docker
+for the data directories of every service image, and the command runs too late
+to supply them. The static job runs the command with `bash -eo pipefail -c` as
+one step, skipped when it is empty and bounded at five minutes. The step sits after every gate that reads the tree without running
+the repo's code, so those still run before any command the caller wrote, and
+right before the install, so an install that needs a system library finds it. A
+failing command fails the job at that step. A rerun runs it again, and a runner
+the caller names may be a persistent one, so **the command has to be safe to run
+twice**. What it writes to `GITHUB_PATH` and `GITHUB_ENV` is what the install and
+every lane after it run with, which is no more than the repo's own `postinstall`
+and `build` can already do from the same point. It needs a runner of the
+caller's own: it is refused when `runner` is empty or is `self-hosted`, `linux`
+or `x64` in any case, the labels the fleet's own runners carry, which are shared
+and persistent, provisioned by their operator, and give a job no sudo.
+
+The database job does not run `setup-command`: no caller's migrator or boot has
+needed a machine package yet, and a second job running it would add its install
+time to every run. A caller whose migrator or boot needs one is the trigger to
+extend the step to that job.
 
 The Lighthouse example under "Static sites" deliberately stays on
 `ubuntu-latest`: its numbers are the assertion, and a box that is also serving
@@ -1533,6 +1576,8 @@ it runs. Effect says which, per input.
 | `build`                  | `false`  | Runs `bun run build` before the static gate and before the boot gate.                                                                                                                                                                                                                                                                                                                                                                     |
 | `nightly`                | `false`  | The run nobody is waiting on: property tests get fifty times the runs they ask for with a two-minute limit on each, the fuzzer gets ten minutes instead of twenty seconds, and both jobs get a timeout that fits. The caller supplies the schedule, and a second job of its own files what a red one leaves behind — [The nightly run](#the-nightly-run).                                                                                 |
 | `static-timeout-minutes` | `15`     | How many minutes the static job gets on a run somebody waits for, for a suite whose ordinary run does not fit in fifteen on a loaded runner. A whole number from 15 to 60, the nightly's hour; anything else is refused on every run, the nightly's included. Under `nightly: true` the job gets the hour whatever this says.                                                                                                             |
+| `runner`                 | `""`     | The one runner label every job runs on, naming an x64 Linux runner. Empty runs on `[self-hosted, linux]`, the fleet's own runners. What a fresh machine per job gives up, and where the job's credentials go: "Where it runs" above.                                                                                                                                                                                                      |
+| `setup-command`          | `""`     | Shell code the static job runs right before the install, for a runner that starts empty of what the suite needs from the machine, such as `sudo apt-get install -y <package>`. Has to be safe to run twice. Needs a runner of the caller's own: refused when `runner` is empty or is `self-hosted`, `linux` or `x64` in any case.                                                                                                         |
 | `affected`               | `false`  | Runs the `typecheck` lane over the packages a pull request changed, via turbo's `--affected` with `TURBO_SCM_BASE` set to the pull request's base commit. Needs `turbo.json` at the root and is refused without one; ignored on a push, where `main` stays the full run.                                                                                                                                                                  |
 | `database`               | `none`   | `postgres` adds the database job: an empty Postgres, the migrations replayed onto it twice, the app booted against the result, and a k6 ramp over every route it serves. `external` says a workflow wrapping this one runs the database gates in that job's place. `none` is a repo with no schema. Anything but `none` makes `db:migrate` part of the repo contract; anything outside the three is refused.                              |
 | `compose`                | `false`  | Holds `docker-compose.yml` to the deployment shape.                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -1629,7 +1674,10 @@ than on the job, and are asked a second question for the same reason:
 `semantic-fixtures` is refused without `upgrade-gate: true`, since the rows go
 into the replay that input adds, and `probe-timeout` is refused without
 `probe-command`, since on its own it bounds nothing. `mutation-floor` is refused
-without `mutation-lane: true` on the same argument.
+without `mutation-lane: true` on the same argument. `setup-command` is refused
+unless `runner` names a runner of the caller's own, not empty and not
+`self-hosted`, `linux` or `x64` in any case, since it would otherwise run on the
+fleet's own runners.
 
 The call is pinned by commit SHA with the release as the trailing comment — the
 same contract the actions inside it carry, and the reason a change here reaches
@@ -1653,8 +1701,9 @@ question asked of the booted app's answers rather than of its tables.
 can see.
 
 In order, the pinned workflow runs the gitleaks scan, the declarative gates
-(repo contract, stack denylist, suppression hygiene, shellcheck over the repo's
-own scripts, and the compose lint when asked), `bun install` — carrying the key
+(repo contract, stack denylist, workflow lint, suppression hygiene, shellcheck
+over the repo's own scripts, and the compose lint when asked), the caller's
+machine setup when it passed a `setup-command`, `bun install` — carrying the key
 for a private git dependency where the caller passed one — the optional build,
 `format:check`, `lint`, `typecheck`, `knip`, the test suite, the assertion that
 the suite ran, and — where the repo asks for it — the mutation lane over the

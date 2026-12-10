@@ -22,6 +22,12 @@ const DOCUMENT = record(Bun.YAML.parse(await Bun.file(CHECK).text()));
 
 const STATIC = record(record(DOCUMENT["jobs"])["static"]);
 
+const NIGHTLY = record(
+  Bun.YAML.parse(
+    await Bun.file(new URL("../.github/workflows/nightly-issue.yml", import.meta.url)).text(),
+  ),
+);
+
 const STEPS = isList(STATIC["steps"]) ? [...STATIC["steps"]] : [];
 
 const DATABASE_JOB = record(record(DOCUMENT["jobs"])["database"]);
@@ -67,6 +73,9 @@ const VALIDATION = await (async (): Promise<string> => {
   }
   return script;
 })();
+
+/** The guard step's own `env:`, found by the script it carries. */
+const GUARD_ENV = record(record(STEPS.find((step) => scriptOf(step) === VALIDATION))["env"]);
 
 /**
  * The inputs that step refuses by emptiness, named by the calls themselves. The
@@ -115,6 +124,8 @@ const NOTHING_SET = {
   MUTATION_FLOOR: "",
   AFFECTED: "false",
   STATIC_TIMEOUT_MINUTES: "15",
+  RUNNER: "",
+  SETUP_COMMAND: "",
 };
 
 interface Ran {
@@ -436,9 +447,6 @@ describe("which packages a run is held to", () => {
 });
 
 describe("the static job's bound", () => {
-  /** The guard step's own `env:`, found by the script it carries. */
-  const GUARD_ENV = record(record(STEPS.find((step) => scriptOf(step) === VALIDATION))["env"]);
-
   // A caller that passes nothing is served as before this input existed: the
   // declared default is the fifteen the bound used to state outright.
   test("the input is a number, fifteen by default", () => {
@@ -483,6 +491,117 @@ describe("the static job's bound", () => {
       expect(status).not.toBe(0);
     },
   );
+});
+
+describe("the runner a caller names, and the machine setup it hands the static job", () => {
+  const RUNS_ON = '${{ inputs.runner || fromJSON(\'["self-hosted","linux"]\') }}';
+
+  /** Every job of both files, by `<file>: <job>`, so a job added later is in the set. */
+  const JOBS = [
+    ...Object.entries(record(DOCUMENT["jobs"])).map(([name, job]) => [`check.yml: ${name}`, job]),
+    ...Object.entries(record(NIGHTLY["jobs"])).map(([name, job]) => [
+      `nightly-issue.yml: ${name}`,
+      job,
+    ]),
+  ] as const;
+
+  /** A step that runs the command, which the guard only reads. */
+  const isSetup = (step: unknown): boolean =>
+    scriptOf(step) !== VALIDATION && scriptOf(step).includes("$SETUP_COMMAND");
+
+  /** Where a step of the static job sits, found by the action it names. */
+  const indexOfAction = (name: string): number =>
+    STEPS.findIndex((step) => textAt(record(step), "uses").includes(`/actions/${name}@`));
+
+  // Both empty by default: a caller that passes neither gets the two labels
+  // and no new step, as before the inputs existed.
+  test("the inputs are strings, empty by default, each with a row in the README", () => {
+    for (const name of ["runner", "setup-command"]) {
+      expect(record(INPUTS[name])).toMatchObject({ type: "string", default: "" });
+      expect(DOCUMENTED.has(name)).toBe(true);
+    }
+    expect(
+      record(record(record(record(NIGHTLY["on"])["workflow_call"])["inputs"])["runner"]),
+    ).toMatchObject({ type: "string", default: "" });
+  });
+
+  // The wrong implementation is the job left with its literal labels, which
+  // splits one run between the caller's runner and the fleet's.
+  test.each(JOBS)("%s runs on the one input", (_, job) => {
+    expect(record(job)["runs-on"]).toBe(RUNS_ON);
+  });
+
+  test("the setup step is the static job's alone, once", () => {
+    expect(STEPS.filter(isSetup)).toHaveLength(1);
+    for (const [where, job] of JOBS) {
+      if (where === "check.yml: static") continue;
+      const steps = record(job)["steps"];
+      expect([where, (isList(steps) ? steps : []).filter(isSetup).length]).toEqual([where, 0]);
+    }
+  });
+
+  // Skipped unless asked for, bounded, failing the job when it fails, and
+  // handed the command alone, as data rather than spliced into the script.
+  test("the setup step runs the command as data, bounded, and only when asked", () => {
+    const step = record(STEPS.find(isSetup));
+    expect(step["if"]).toBe("inputs['setup-command'] != ''");
+    expect(step["timeout-minutes"]).toBe(5);
+    expect(step["continue-on-error"]).toBeUndefined();
+    expect(record(step["env"])).toEqual({ SETUP_COMMAND: "${{ inputs['setup-command'] }}" });
+    expect(step["run"]).toBe('bash -eo pipefail -c "$SETUP_COMMAND"');
+  });
+
+  // The two wrong placements: after the install, where a system library it
+  // needed was missing, and ahead of a gate that reads the tree without running
+  // the caller's code, which then runs after a command the caller wrote.
+  test("the setup step sits right before the install, after every read-only gate", () => {
+    const setup = STEPS.findIndex(isSetup);
+    expect(indexOfAction("install")).toBe(setup + 1);
+    for (const gate of [
+      "secret-scan",
+      "repo-contract",
+      "stack-gate",
+      "lint-workflows",
+      "suppression-hygiene",
+      "shell-scripts",
+      "compose-lint",
+    ]) {
+      const at = indexOfAction(gate);
+      expect([gate, at >= 0 && at < setup]).toEqual([gate, true]);
+    }
+  });
+
+  test("the guard reads both inputs", () => {
+    expect(GUARD_ENV["RUNNER"]).toBe("${{ inputs.runner }}");
+    expect(GUARD_ENV["SETUP_COMMAND"]).toBe("${{ inputs['setup-command'] }}");
+  });
+
+  // The fleet's runners carry `self-hosted`, `Linux` and `X64`, and GitHub
+  // matches a label without regard to case, so each of them, spelled any way,
+  // names those runners as surely as an empty input does.
+  test.each(["", "self-hosted", "Linux", "X64"])(
+    "a setup command beside runner %j, the fleet's own runners, is refused",
+    async (runner) => {
+      const { status, output } = await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        RUNNER: runner,
+        SETUP_COMMAND: "sudo apt-get install -y libvips",
+      });
+      expect(output).toContain(
+        `::error::setup-command needs a runner of the caller's own — runner reads "${runner}", and empty, self-hosted, linux or x64, in any case, names the fleet's own runners, which are shared and persistent, provisioned by their operator, and give a job no sudo`,
+      );
+      expect(status).not.toBe(0);
+    },
+  );
+
+  test.each([
+    { RUNNER: "ubicloud-standard-4", SETUP_COMMAND: "sudo apt-get install -y libvips" },
+    { RUNNER: "ubicloud-standard-4", SETUP_COMMAND: "" },
+  ])("a named runner passes the guard, with a setup command or without", async (inputs) => {
+    expect(await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, ...inputs })).toMatchObject({
+      status: 0,
+    });
+  });
 });
 
 describe("the lanes that take the flag", () => {

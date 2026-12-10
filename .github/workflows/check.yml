@@ -44,6 +44,25 @@ on:
           the nightly's included.
         type: number
         default: 15
+      runner:
+        description: >-
+          The one runner label every job of this workflow runs on, naming an x64 Linux
+          runner: the gates download x64 Linux builds of their tools. Empty runs on the
+          two labels the fleet's own runners carry, `self-hosted` and `linux`.
+          README's "Where it runs" says what a runner that starts empty for every job
+          gives up.
+        type: string
+        default: ""
+      setup-command:
+        description: >-
+          Shell code the static job runs right before it installs the repo's
+          dependencies, for a runner that starts empty of what the suite needs from
+          the machine, such as an apt package. A rerun runs it again, so it has to be
+          safe to run twice. Needs a runner of the caller's own: refused when `runner`
+          is empty or is `self-hosted`, `linux` or `x64` in any case, the labels the
+          fleet's own runners carry.
+        type: string
+        default: ""
       database:
         description: >-
           Which database gates run. `postgres` replays the migrations onto an empty
@@ -249,10 +268,12 @@ env:
 
 jobs:
   static:
-    # A caller with no runner carrying both labels queues here forever rather
-    # than failing. That, and what a shared persistent machine changes about
-    # service ports and the workspace: README, "Where it runs".
-    runs-on: [self-hosted, linux]
+    # Empty `runner` is the two labels the fleet's own runners carry, and the
+    # database job reads the same input. A label no runner carries queues the
+    # job until GitHub cancels it after a day rather than failing it. That, what
+    # a shared persistent machine changes about service ports and the workspace,
+    # and what a fresh machine per job gives up: README, "Where it runs".
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     # An hour under the nightly, against `static-timeout-minutes`, fifteen by
     # default, for the run somebody is waiting on. The property budget is
     # what needs it: two minutes per property is a suite of them costing far
@@ -315,7 +336,8 @@ jobs:
       # other — `semantic-fixtures` needs the replay `upgrade-gate` adds, and
       # `probe-timeout` bounds a `probe-command` — so each is asked twice,
       # once about the job and once about the input it rides on. Then the mutation
-      # lane's floor, which bounds a score only that step measures, and
+      # lane's floor, which bounds a score only that step measures,
+      # `setup-command`, which needs a runner of the caller's own, and
       # `affected`, which needs a turbo to hand the flag to — the one condition
       # here that is a fact about the tree rather than about the inputs, which
       # is why the step runs after the checkout. `static-timeout-minutes` is
@@ -349,6 +371,8 @@ jobs:
           MUTATION_FLOOR: ${{ inputs['mutation-floor'] }}
           AFFECTED: ${{ inputs.affected }}
           STATIC_TIMEOUT_MINUTES: ${{ inputs['static-timeout-minutes'] }}
+          RUNNER: ${{ inputs.runner }}
+          SETUP_COMMAND: ${{ inputs['setup-command'] }}
         run: |
           set -euo pipefail
           wrong=0
@@ -428,6 +452,15 @@ jobs:
           if [ "$MUTATION_LANE" != true ] && [ -n "$MUTATION_FLOOR" ]; then
             refuse "mutation-floor needs mutation-lane: true — the score it bounds is measured by that step"
           fi
+          # Empty and the three labels the fleet's runners carry, lowered,
+          # because GitHub matches a label without regard to case.
+          case ${RUNNER,,} in
+            "" | self-hosted | linux | x64)
+              if [ -n "$SETUP_COMMAND" ]; then
+                refuse "setup-command needs a runner of the caller's own — runner reads \"$RUNNER\", and empty, self-hosted, linux or x64, in any case, names the fleet's own runners, which are shared and persistent, provisioned by their operator, and give a job no sudo"
+              fi
+              ;;
+          esac
           # The range the job's bound takes, stated here alone: a value outside
           # it, nightly or not, is refused rather than run.
           if ! [[ $STATIC_TIMEOUT_MINUTES =~ ^[0-9]+$ ]] || ((10#$STATIC_TIMEOUT_MINUTES < 15 || 10#$STATIC_TIMEOUT_MINUTES > 60)); then
@@ -466,6 +499,18 @@ jobs:
 
       - if: inputs.compose
         uses: gokayo43/dev-config/.github/actions/compose-lint@83ed183cc948eb47050b4f235edd94a35d897603 # v0.69.0
+
+      # After every gate that reads the tree without running the caller's code,
+      # so those still run before any command the caller wrote, and right before
+      # the install, so an install that needs a system library finds it. The
+      # command reaches the shell as data, the way db-gate hands start-command
+      # to one.
+      - name: The caller's machine setup
+        if: inputs['setup-command'] != ''
+        timeout-minutes: 5
+        env:
+          SETUP_COMMAND: ${{ inputs['setup-command'] }}
+        run: bash -eo pipefail -c "$SETUP_COMMAND"
 
       - uses: gokayo43/dev-config/.github/actions/install@83ed183cc948eb47050b4f235edd94a35d897603 # v0.69.0
         with:
@@ -522,7 +567,7 @@ jobs:
 
   database:
     if: inputs.database == 'postgres'
-    runs-on: [self-hosted, linux]
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     # Half an hour under the nightly: the fuzzer's long budget is ten minutes
     # of it, and everything before the fuzzer costs what it always costs.
     timeout-minutes: ${{ inputs.nightly && 30 || 15 }}
