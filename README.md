@@ -1962,6 +1962,29 @@ the same point. The database job does not run it: no caller's migrator or boot
 has needed a machine package yet. The first one that does is the trigger to run
 it there too.
 
+The seal an empty `test-network` runs the suite in is one of those needs
+([test-suite](docs/gates/test-suite.md#what-a-runner-needs)). A fresh managed
+machine of Ubuntu 24.04 has neither bubblewrap nor an AppArmor profile that lets
+it create a user namespace, and `kernel.apparmor_restrict_unprivileged_userns`
+reads `1` there, so the suite step fails at the seal's probe. A caller on such a machine
+passes these lines, after which the probe passes and a connection from inside
+the seal to an outside address is refused:
+
+```yaml
+setup-command: |
+  sudo -n apt-get update
+  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
+  sudo -n tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+  abi <abi/4.0>,
+  include <tunables/global>
+  profile bwrap /usr/bin/bwrap flags=(unconfined) {
+    userns,
+    include if exists <local/bwrap>
+  }
+  PROFILE
+  sudo -n apparmor_parser -r /etc/apparmor.d/bwrap
+```
+
 A runner that is a fresh machine per job gives up two things the fleet's
 persistent runners keep, and neither is refused:
 
