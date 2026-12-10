@@ -1,7 +1,7 @@
 /**
  * The repo's CI workflow as one subject: where it lives, the call into the
- * shared check.yml it makes and what that call asks for, the queue its runs
- * share, and the three values its `database` input takes. `repo-contract.ts`
+ * shared check.yml it makes and what that call asks for, the cancelling of
+ * runs a newer push replaced, and the three values its `database` input takes. `repo-contract.ts`
  * reads the file once and hands it to `checkCall` and `checkConcurrency`;
  * `live.ts` and `browser-suite.ts` name the same file in problems of their
  * own, and `live.ts` grades what the call asks for. The rules about the file
@@ -113,8 +113,8 @@ function expressionsIn(group: string): string {
 
 /**
  * The top-level `concurrency` block every repo's workflow owes, `ci-call` or
- * not: its runs queue on one self-hosted runner however the CI is written. The
- * exemption waives the shape of the call, not the repo's queue, so a workflow
+ * not: a run a newer push replaced holds a runner however the CI is written. The
+ * exemption waives the shape of the call, not this rule, so a workflow
  * that is missing or will not parse is reported here, the rule no exemption
  * reaches.
  */
@@ -132,7 +132,7 @@ export function checkConcurrency(workflow: ConfigFile): Problem[] {
     problems.push({
       file: CI_WORKFLOW,
       message:
-        "the top-level `concurrency` block has to set `cancel-in-progress: true` — every CI run of a repo queues on its one self-hosted runner, and a run a newer push has replaced holds that runner until it finishes unless it is cancelled",
+        "the top-level `concurrency` block has to set `cancel-in-progress: true` — a run a newer push has replaced holds a runner until it finishes unless it is cancelled, grading a commit the branch no longer ends on",
     });
   }
   const named = typeof group === "string" ? expressionsIn(group) : "";

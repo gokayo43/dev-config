@@ -255,7 +255,7 @@ describe("repo contract", () => {
 
 describe("the CI workflow cancels a run a newer push replaced", () => {
   const CANCEL =
-    "`cancel-in-progress: true` — every CI run of a repo queues on its one self-hosted runner";
+    "`cancel-in-progress: true` — a run a newer push has replaced holds a runner until it finishes";
   const GROUP =
     "has to name both `github.ref` and `github.event_name`, each inside `${{ }}`, as `ci-${{ github.ref }}-${{ github.event_name }}` does — the ref keeps a push from cancelling another branch's run, and the event keeps a push from cancelling a nightly and a nightly from cancelling a push";
 
@@ -293,8 +293,8 @@ describe("the CI workflow cancels a run a newer push replaced", () => {
     expect(await contract(withConcurrency(block))).toEqual([containing(GROUP)]);
   });
 
-  // The exemption waives the shape of the call, not the repo's queue, so a
-  // workflow the queue rule cannot read is reported under it, once. The wrong
+  // The exemption waives the shape of the call, not this rule, so a workflow
+  // the concurrency rule cannot read is reported under it, once. The wrong
   // implementation leaves a missing or unreadable file to the call, whose
   // problems the exemption drops, and an exempt repo is told nothing.
   test.each([
@@ -307,7 +307,7 @@ describe("the CI workflow cancels a run a newer push replaced", () => {
   });
 
   // `ci-call` waives the shape of the call into check.yml, and a repo whose CI
-  // is its own jobs still queues on its one runner. The wrong implementation
+  // is its own jobs still holds a runner with each run a newer push replaced. The wrong implementation
   // puts the rule among the call's problems, which the exemption drops.
   test("ci-call does not waive it", async () => {
     expect(await contract(withConcurrency(""), { exemptions: ["ci-call"] })).toEqual([

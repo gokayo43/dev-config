@@ -1921,18 +1921,58 @@ hook with it reports nothing and looks exactly like a broken hook.
 
 The gate is a workflow in this repo — `.github/workflows/check.yml` — and repos
 call it instead of retyping it. A consuming repo's `.github/workflows/ci.yml` is
-the whole of its CI:
+the whole of its CI, as the example after "Where it runs" shows.
 
 ### Where it runs
 
-Every job in `check.yml` and in this repo's own `ci.yml` declares
-`runs-on: [self-hosted, linux]`. **A caller needs a runner carrying both labels,
-or its jobs queue until one appears** — there is no timeout on a queued job, so
-the symptom is a run that never starts rather than one that fails. dev-config#88
-is where the move is argued.
+Every job in `check.yml` and in `nightly-issue.yml` runs on the runner its
+caller names in the `runner` input, one label for every job of the file, and on
+the fleet's own runners, the two labels `self-hosted` and `linux`, when the
+caller names none. This repo's own `ci.yml` runs on `[self-hosted, linux]`. **A
+caller needs a runner carrying the label it names, or both labels when it names
+none, or its jobs queue until GitHub cancels them after 24 hours**, so the
+symptom is a run that does not start for a day rather than one that fails.
+dev-config#88 is where the move is argued.
 
-Five things follow from the runner being a shared, persistent machine rather
-than a fresh cloud VM, and they are why the workflows look the way they do:
+A caller that names its own runner names an x64 Linux one. The gates download
+x64 Linux builds of their tools (the secret scanner, the workflow linter, the
+shell linter), so on an ARM label the first gate fails.
+
+Naming a runner moves the job's credentials onto that machine: the
+`git-ssh-key` deploy key, the job's token, which sits in the install step's
+environment while `bun install` runs, and in `nightly-issue.yml` a token that
+may write issues. On a runner with sudo, any step can read them.
+
+A caller whose runner starts without what its own suite needs from the machine,
+such as a managed service's fresh VM per job, hands the static job
+`setup-command`: shell code run under `bash -e -o pipefail` just before the
+install, after every gate that reads the tree without running it, bounded at
+five minutes, and failing the job where it fails. The gates before it cannot be
+repaired by it: they need Docker (the workflow lint asks the runner's Docker for
+each service image's volume paths) and the usual network tools already on the
+machine. It is refused when `runner` is empty or is `self-hosted`, `linux` or
+`x64`, in any case, since those name the fleet's own runners, which are shared
+and persistent, their operator provisions them, and a job has no sudo there. A
+rerun runs it again, and a runner the caller names may be persistent, so the
+command has to be safe to run twice. What it writes to `GITHUB_PATH` and
+`GITHUB_ENV` reaches the install and every gate after it, so what it puts first
+on `PATH` is what the format, lint, typecheck, knip, suite and mutation lanes
+run; the repo's root `postinstall` and its `build` already hold that power at
+the same point. The database job does not run it: no caller's migrator or boot
+has needed a machine package yet. The first one that does is the trigger to run
+it there too.
+
+A runner that is a fresh machine per job gives up two things the fleet's
+persistent runners keep, and neither is refused:
+
+- **The build cache is cold on every run**, since the store below lives on the
+  runner's own disk.
+- **Bun's install cache is empty on every run**, so every install downloads
+  every package.
+
+Five things follow from the fleet's runner being a shared, persistent machine
+rather than a fresh cloud VM, and they are why the workflows look the way they
+do:
 
 - **Service containers publish on `127.0.0.1` and on a port the daemon picks**
   (`ports: ["127.0.0.1::5432"]`), never on a fixed one. A bare `5432:5432` binds
@@ -1965,7 +2005,8 @@ than a fresh cloud VM, and they are why the workflows look the way they do:
   the paths `build-cache` names in the runner's tool cache (`RUNNER_TOOL_CACHE`),
   one store per runner, so a runner's first run builds cold and the runs after
   it build warm, and two runners each warm their own. A store that is missing
-  or cannot be read is a cold build with a warning, never a failure.
+  is a cold build with one plain log line saying no cache was found, and one
+  that cannot be read is a cold build with a warning; neither fails the build.
 
 The Lighthouse example under "Static sites" deliberately stays on
 `ubuntu-latest`: its numbers are the assertion, and a box that is also serving
@@ -2008,6 +2049,8 @@ it runs. Effect says which, per input.
 | `build-cache`                | `""`     | Paths the build tool caches in, one per line, relative to the repository root, such as `.next/cache` for Next. Restored from the runner's tool cache before the build and saved after one that passed, keyed on `bun.lock`, one key per repository per runner. A store failure warns and builds cold. Refused: an absolute path, a `..` segment, the root itself, a path named twice or inside another, no `bun.lock`, no `build: true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `nightly`                    | `false`  | The run nobody is waiting on: property tests get fifty times the runs they ask for, with no new run of any one property started after two minutes, the fuzzer gets ten minutes instead of twenty seconds, and both jobs get a timeout that fits. The caller supplies the schedule, and a second job of its own files what a red one leaves behind — [The nightly run](#the-nightly-run).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `static-timeout-minutes`     | `15`     | How many minutes the static job gets on a run somebody waits for, for a suite whose ordinary run does not fit in fifteen on a loaded runner. A whole number from 15 to 60, the nightly's hour; anything else is refused on every run, the nightly's included. Under `nightly: true` the job gets the hour whatever this says.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `runner`                     | `""`     | The one runner label every job runs on, for an x64 Linux runner. Empty runs every job on `[self-hosted, linux]`, the fleet's own runners. Pass the same value to `nightly-issue.yml`'s `runner`. What a caller naming its own gives up: [Where it runs](#where-it-runs).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `setup-command`              | `""`     | Shell code the static job runs under `bash -e -o pipefail` just before the install, for a runner that starts without what the suite needs from the machine (the gates before it still need Docker), bounded at five minutes and safe to run twice. Refused when `runner` is empty or is `self-hosted`, `linux` or `x64`, in any case: those name the fleet's own runners.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `affected`                   | `false`  | Runs the `typecheck` lane over the packages a pull request changed, via turbo's `--affected` with `TURBO_SCM_BASE` set to the pull request's base commit. Needs `turbo.json` at the root and is refused without one; ignored on a push, where `main` stays the full run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `database`                   | `none`   | `postgres` adds the database job: an empty Postgres, the migrations replayed onto it twice, the app booted against the result, its route table held to the base ref's, and generated requests sent to every route it serves. `external` says a workflow wrapping this one runs the database gates in that job's place. `none` is a repo with no schema. Anything but `none` makes `db:migrate` part of the repo contract; anything outside the three is refused.                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `compose`                    | `false`  | Holds `docker-compose.yml` to the deployment shape.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -2109,8 +2152,10 @@ into the replay that input adds, and `probe-timeout` is refused without
 `probe-command`, since on its own it bounds nothing. `mutation-floor`,
 `mutation-tests` and `mutation-case-timeout` are refused without
 `mutation-lane: true` on the same argument,
-and `build-cache` without
-`build: true`, since the paths it names are kept around that build.
+`build-cache` without
+`build: true`, since the paths it names are kept around that build, and
+`setup-command` without a `runner` other than the fleet's own, since it is for a
+machine the caller provisions.
 
 The call is pinned by commit SHA with the release as the trailing comment — the
 same contract the actions inside it carry, and the reason a change here reaches
@@ -2136,7 +2181,8 @@ can see.
 In order, the pinned workflow runs the gitleaks scan, the declarative gates
 (repo contract, stack denylist, the workflow lint, suppression hygiene, the
 duplicate-code gate when asked, shellcheck over the repo's own scripts, and the
-compose lint when asked), `bun install` — carrying the key
+compose lint when asked), the caller's `setup-command` when it names one,
+`bun install` — carrying the key
 for a private git dependency where the caller passed one — the optional build,
 `format:check`, `lint`, `typecheck`, `knip`, the test suite, the assertion that
 the suite ran, and — where the repo asks for it — the mutation lane over the
@@ -2395,7 +2441,7 @@ on:
   pull_request:
   schedule:
     # 02:00 UTC is the fleet's slot: after the day's work, and finished well
-    # before this box's 04:00 reboot window. The runner slice these jobs share
+    # before the fleet runners' box's 04:00 reboot window. The runner slice these jobs share
     # is CPU-capped, so the repos in it queue rather than compete.
     - cron: "0 2 * * *"
 
@@ -2425,6 +2471,9 @@ jobs:
     with:
       result: ${{ needs.check.result }}
 ```
+
+A caller that hands `check.yml` a `runner` hands `nightly-issue.yml` the same
+one, so the filing runs on the kind of machine the check did.
 
 **Why the filing is not a job inside `check.yml`.** A job inside a called
 workflow that asks for a permission its caller has not granted does not merely

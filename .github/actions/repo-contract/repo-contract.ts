@@ -580,14 +580,15 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
   // One read of the workflow, four subjects asking about it — and `ci-call`
   // waives two of them, which is a thing to be able to see rather than to
   // discover. A repo whose CI is not a call into check.yml has no call to pass
-  // `upgrade-gate: true` to. What it does have is steps and a queue: the
-  // browser suite is a job the repo runs itself, and its runs still queue on
-  // its one runner. So the queue is read beside the call rather than inside it,
-  // and the exemption touches the call alone, keeping its steps. A workflow
-  // that is missing or will not parse is the queue's to report, the one rule
-  // no exemption reaches, so it is reported once whatever the exemptions.
+  // `upgrade-gate: true` to. What it does have is steps and runs a newer push
+  // replaces: the browser suite is a job the repo runs itself, and a replaced
+  // run of it still holds a runner. So the concurrency block is read beside the
+  // call rather than inside it, and the exemption touches the call alone,
+  // keeping its steps. A workflow that is missing or will not parse is the
+  // concurrency rule's to report, the one rule no exemption reaches, so it is
+  // reported once whatever the exemptions.
   const workflow = await readConfig(root, CI_WORKFLOW, "YAML");
-  const queue = checkConcurrency(workflow);
+  const concurrency = checkConcurrency(workflow);
   const read = checkCall(workflow);
   const call: Call = exempt("ci-call") ? { ...read, asked: undefined, problems: [] } : read;
 
@@ -683,7 +684,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     ...secrets,
     ...docs,
     ...call.problems,
-    ...queue,
+    ...concurrency,
     ...live,
     ...requestTiming,
   ];

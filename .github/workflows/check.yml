@@ -55,6 +55,25 @@ on:
           the nightly's included.
         type: number
         default: 15
+      runner:
+        description: >-
+          The one runner label every job here runs on, for an x64 Linux runner: the
+          gates download x64 Linux builds of their tools. Empty runs every job on the
+          two labels the fleet's own runners carry, `self-hosted` and `linux`. What a
+          fresh machine per job changes: README, "Where it runs".
+        type: string
+        default: ""
+      setup-command:
+        description: >-
+          Shell code the static job runs just before it installs the repo's
+          dependencies, for a runner that starts without what the suite needs from
+          the machine, such as an apt package, which it installs; the gates before it
+          still need Docker and the usual network tools already there. Bounded at
+          five minutes, and it must be safe to run twice. Needs a `runner` other than
+          the fleet's own: refused when `runner` is empty or is `self-hosted`, `linux`
+          or `x64`, in any case.
+        type: string
+        default: ""
       database:
         description: >-
           Which database gates run. `postgres` replays the migrations onto an empty
@@ -289,16 +308,20 @@ env:
 
 jobs:
   static:
-    # A caller with no runner carrying both labels queues here forever rather
-    # than failing. That, and what a shared persistent machine changes about
-    # service ports and the workspace: README, "Where it runs".
-    runs-on: [self-hosted, linux]
+    # Every job of this file reads `runner` in this one expression, so no run
+    # puts one job on the caller's runner and another on the fleet's. A label no
+    # runner carries queues the job until GitHub cancels it after 24 hours.
+    # What a shared persistent machine changes about service ports and the
+    # workspace, and what a fresh machine per job gives up: README, "Where it
+    # runs".
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     # An hour under the nightly, against `static-timeout-minutes`, fifteen by
     # default, for the run somebody is waiting on. The property budget is
     # what needs it: two minutes per property is a suite of them costing far
     # more than the whole of an ordinary run, and a bound left at fifteen would
-    # cancel the long search rather than shorten it. It still has to end well before this box's 04:00
-    # reboot window, which is why the schedule README documents is 02:00.
+    # cancel the long search rather than shorten it. On the fleet's own runners
+    # it still has to end well before their box's 04:00 reboot window, which is
+    # why the schedule README documents is 02:00.
     #
     # The range of `static-timeout-minutes` is the guard step's below, not this
     # line's: this is fixed before any step runs, so a value outside the range
@@ -357,7 +380,8 @@ jobs:
       # once about the job and once about the input it rides on. Then the
       # mutation lane's floor and tests, which bound a score and name a run only
       # that step makes, the build cache, which is kept around a build only
-      # `build: true` runs, and `affected`, which needs a turbo to hand the flag
+      # `build: true` runs, the setup command, which is for a runner other than
+      # the fleet's own, and `affected`, which needs a turbo to hand the flag
       # to — the one condition here that is a fact about the tree rather than
       # about the inputs, which is why the step runs after the checkout. Some
       # are graded on their own value instead: `database` on the three words it
@@ -393,6 +417,8 @@ jobs:
           BUILD_CACHE: ${{ inputs['build-cache'] }}
           AFFECTED: ${{ inputs.affected }}
           STATIC_TIMEOUT_MINUTES: ${{ inputs['static-timeout-minutes'] }}
+          RUNNER: ${{ inputs.runner }}
+          SETUP_COMMAND: ${{ inputs['setup-command'] }}
         run: |
           set -euo pipefail
           wrong=0
@@ -480,6 +506,16 @@ jobs:
           if [ "$BUILD" != true ] && [ -n "$BUILD_CACHE" ]; then
             refuse "build-cache needs build: true; the paths it names are kept around the build that input runs"
           fi
+          # An empty runner and the three labels the fleet's own runners carry
+          # by default all put the job on those runners, and GitHub matches a
+          # label without regard to case.
+          if [ -n "$SETUP_COMMAND" ]; then
+            case ${RUNNER,,} in
+              "" | self-hosted | linux | x64)
+                refuse "setup-command needs a runner other than the fleet's own — runner reads \"$RUNNER\", and empty, self-hosted, linux and x64, in any case, name the fleet's own runners, which are shared and persistent, their operator provisions them, and a job has no sudo there"
+                ;;
+            esac
+          fi
           # The range the job's bound takes, stated here alone: a value outside
           # it, nightly or not, is refused rather than run.
           if ! [[ $STATIC_TIMEOUT_MINUTES =~ ^[0-9]+$ ]] || ((10#$STATIC_TIMEOUT_MINUTES < 15 || 10#$STATIC_TIMEOUT_MINUTES > 60)); then
@@ -490,40 +526,54 @@ jobs:
           fi
           exit "$wrong"
 
-      - uses: gokayo43/dev-config/.github/actions/secret-scan@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+      - uses: gokayo43/dev-config/.github/actions/secret-scan@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       # The declarative gates read the tree as committed, so they run before the
       # install: a repo that has drifted out of the contract says so in seconds
       # rather than after a full dependency resolution.
-      - uses: gokayo43/dev-config/.github/actions/repo-contract@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+      - uses: gokayo43/dev-config/.github/actions/repo-contract@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           database: ${{ inputs.database }}
           exemptions: ${{ inputs.contract-exemptions }}
           data-jobs-external: ${{ inputs['data-jobs-external'] }}
           operations-timed-otherwise: ${{ inputs['operations-timed-otherwise'] }}
 
-      - uses: gokayo43/dev-config/.github/actions/stack-gate@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+      - uses: gokayo43/dev-config/.github/actions/stack-gate@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           stack-allowlist: ${{ inputs.stack-allowlist }}
 
       # The caller's own workflows were schema-checked and pin-checked by
       # nothing until this ran here. Needs the Bun that setup-bun installed.
-      - uses: gokayo43/dev-config/.github/actions/lint-workflows@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+      - uses: gokayo43/dev-config/.github/actions/lint-workflows@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
 
-      - uses: gokayo43/dev-config/.github/actions/suppression-hygiene@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+      - uses: gokayo43/dev-config/.github/actions/suppression-hygiene@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
 
       - if: inputs['duplicate-code']
-        uses: gokayo43/dev-config/.github/actions/duplicate-code@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+        uses: gokayo43/dev-config/.github/actions/duplicate-code@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
 
       # docs/gates/shell-scripts.md — nothing else here reads a repo's own shell.
-      - uses: gokayo43/dev-config/.github/actions/shell-scripts@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+      - uses: gokayo43/dev-config/.github/actions/shell-scripts@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
 
       - if: inputs.compose
-        uses: gokayo43/dev-config/.github/actions/compose-lint@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+        uses: gokayo43/dev-config/.github/actions/compose-lint@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
 
-      - uses: gokayo43/dev-config/.github/actions/install@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+      # After every gate that reads the tree without running it, so those run
+      # before any command the caller wrote, and before the install, so an
+      # install that needs a system library finds it. Its env holds the command
+      # alone, which buys no secrecy: the install runs the caller's postinstall
+      # with the deploy key's path in reach, and on a runner with sudo any step
+      # reaches the job's secrets. What it can change for the gates after it:
+      # README, "Where it runs".
+      - name: The caller's machine setup
+        if: inputs['setup-command'] != ''
+        timeout-minutes: 5
+        env:
+          SETUP_COMMAND: ${{ inputs['setup-command'] }}
+        run: bash -eo pipefail -c "$SETUP_COMMAND"
+
+      - uses: gokayo43/dev-config/.github/actions/install@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -533,7 +583,7 @@ jobs:
       # packages alone leaves lint, knip and the root typecheck reading files
       # nothing wrote this run.
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+        uses: gokayo43/dev-config/.github/actions/build@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -554,7 +604,7 @@ jobs:
           bun run typecheck ${TURBO_AFFECTED:-}
       - run: bun run knip
 
-      - uses: gokayo43/dev-config/.github/actions/test-suite@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+      - uses: gokayo43/dev-config/.github/actions/test-suite@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           nightly: ${{ inputs.nightly }}
           test-network: ${{ inputs['test-network'] }}
@@ -577,7 +627,7 @@ jobs:
       # minutes hold, and it then points at changing fewer domain files.
       - if: inputs['mutation-lane']
         timeout-minutes: 10
-        uses: gokayo43/dev-config/.github/actions/mutation-lane@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+        uses: gokayo43/dev-config/.github/actions/mutation-lane@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           mutation-floor: ${{ inputs['mutation-floor'] }}
           mutation-tests: ${{ inputs['mutation-tests'] }}
@@ -585,7 +635,10 @@ jobs:
 
   database:
     if: inputs.database == 'postgres'
-    runs-on: [self-hosted, linux]
+    # The static job's expression, for its reason. The setup step stays out of
+    # this job: no caller's migrator or boot has needed a machine package yet,
+    # and a second copy would add its install time to every run.
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     # Half an hour under the nightly: the fuzzer's long budget is ten minutes
     # of it, and everything before the fuzzer costs what it always costs.
     timeout-minutes: ${{ inputs.nightly && 30 || 15 }}
@@ -650,12 +703,12 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
-      - uses: gokayo43/dev-config/.github/actions/install@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+      - uses: gokayo43/dev-config/.github/actions/install@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+        uses: gokayo43/dev-config/.github/actions/build@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -684,7 +737,7 @@ jobs:
                   console.log(`PORT=${s.port}`); s.stop(true);' >> "$GITHUB_ENV"
           printf 'DATABASE_URL=%s\nREDIS_URL=%s\n' "$DATABASE_URL" "$REDIS_URL" >> "$GITHUB_ENV"
 
-      - uses: gokayo43/dev-config/.github/actions/db-gate@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+      - uses: gokayo43/dev-config/.github/actions/db-gate@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           upgrade-gate: ${{ inputs.upgrade-gate }}
           semantic-fixtures: ${{ inputs['semantic-fixtures'] }}

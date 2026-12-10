@@ -126,7 +126,7 @@ a change to a rule usually lands here too.
   the same". `repo-contract/ci-workflow.ts` is the repo's CI workflow as a
   subject of its own, read once: the path it lives at, the three values its
   `database` input takes, `checkCall` for the call into `check.yml` and
-  `checkConcurrency` for the queue its runs share — rules about that file
+  `checkConcurrency` for the cancelling of runs a newer push replaced — rules about that file
   rather than about the manifests or the lifecycle the modules beside it are
   about. Any
   of them moves to `_lib/` when a second action reads it, and not on the
