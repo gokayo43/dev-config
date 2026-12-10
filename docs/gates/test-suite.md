@@ -93,7 +93,10 @@ load-bearing if the step is ever edited:
 bubblewrap installed, and allowed to create a user namespace. Where AppArmor
 restricts unprivileged user namespaces
 (`kernel.apparmor_restrict_unprivileged_userns` reads `1`), that takes an
-AppArmor profile that lets `bwrap` create one. No sudoers line is needed.
+AppArmor profile that lets `bwrap` create one. No sudoers line is needed. A
+fresh managed machine of Ubuntu 24.04 has neither, and the README's
+[Where it runs](../../README.md#where-it-runs) gives the `setup-command` lines
+that install both.
 
 The step tries the seal before the suite starts, with the exact `bwrap` line
 above around a server that binds `127.0.0.1` and calls itself. A runner with no
