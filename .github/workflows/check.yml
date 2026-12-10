@@ -74,6 +74,18 @@ on:
           or `x64`, in any case.
         type: string
         default: ""
+      seal-setup:
+        description: >-
+          Sets up the machine for the sealed suite before the caller's setup command:
+          installs bubblewrap with apt, writes the AppArmor profile
+          `/etc/apparmor.d/bwrap`, which lets `/usr/bin/bwrap` take a user namespace
+          for every user of the machine, and loads it, all through `sudo -n`. For a
+          fresh Ubuntu 24.04 machine with passwordless sudo, such as a managed
+          runner's. Refused when `runner` is empty or is `self-hosted`, `linux` or
+          `x64`, in any case, and beside a `test-network` reason, which runs the
+          suite unsealed.
+        type: boolean
+        default: false
       database:
         description: >-
           Which database gates run. `postgres` replays the migrations onto an empty
@@ -380,8 +392,9 @@ jobs:
       # once about the job and once about the input it rides on. Then the
       # mutation lane's floor and tests, which bound a score and name a run only
       # that step makes, the build cache, which is kept around a build only
-      # `build: true` runs, the setup command, which is for a runner other than
-      # the fleet's own, and `affected`, which needs a turbo to hand the flag
+      # `build: true` runs, the setup command and the seal's setup, which are for
+      # a runner other than the fleet's own, the latter also for a suite that
+      # runs sealed, and `affected`, which needs a turbo to hand the flag
       # to — the one condition here that is a fact about the tree rather than
       # about the inputs, which is why the step runs after the checkout. Some
       # are graded on their own value instead: `database` on the three words it
@@ -419,6 +432,8 @@ jobs:
           STATIC_TIMEOUT_MINUTES: ${{ inputs['static-timeout-minutes'] }}
           RUNNER: ${{ inputs.runner }}
           SETUP_COMMAND: ${{ inputs['setup-command'] }}
+          SEAL_SETUP: ${{ inputs['seal-setup'] }}
+          TEST_NETWORK: ${{ inputs['test-network'] }}
         run: |
           set -euo pipefail
           wrong=0
@@ -509,12 +524,18 @@ jobs:
           # An empty runner and the three labels the fleet's own runners carry
           # by default all put the job on those runners, and GitHub matches a
           # label without regard to case.
-          if [ -n "$SETUP_COMMAND" ]; then
-            case ${RUNNER,,} in
-              "" | self-hosted | linux | x64)
-                refuse "setup-command needs a runner other than the fleet's own — runner reads \"$RUNNER\", and empty, self-hosted, linux and x64, in any case, name the fleet's own runners, which are shared and persistent, their operator provisions them, and a job has no sudo there"
-                ;;
-            esac
+          fleet_runner=false
+          case ${RUNNER,,} in
+            "" | self-hosted | linux | x64) fleet_runner=true ;;
+          esac
+          if [ "$fleet_runner" = true ] && [ -n "$SETUP_COMMAND" ]; then
+            refuse "setup-command needs a runner other than the fleet's own — runner reads \"$RUNNER\", and empty, self-hosted, linux and x64, in any case, name the fleet's own runners, which are shared and persistent, their operator provisions them, and a job has no sudo there"
+          fi
+          if [ "$fleet_runner" = true ] && [ "$SEAL_SETUP" = true ]; then
+            refuse "seal-setup: true needs a runner other than the fleet's own — runner reads \"$RUNNER\", and empty, self-hosted, linux and x64, in any case, name the fleet's own runners, which are shared and persistent, their operator provisions them, and a job has no sudo there"
+          fi
+          if [ "$SEAL_SETUP" = true ] && [ -n "$TEST_NETWORK" ]; then
+            refuse "seal-setup: true needs an empty test-network — a test-network reason runs the suite unsealed, so the setup would change the machine for nothing"
           fi
           # The range the job's bound takes, stated here alone: a value outside
           # it, nightly or not, is refused rather than run.
@@ -558,6 +579,29 @@ jobs:
 
       - if: inputs.compose
         uses: gokayo43/dev-config/.github/actions/compose-lint@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+
+      # Directly before the caller's setup, so it too runs after the read-only
+      # gates and before the install, and the caller's command already finds
+      # bwrap. The lock timeout is for a freshly booted
+      # machine, whose first-boot upgrade can hold the dpkg lock. A profile for
+      # /usr/bin/bwrap rather than kernel.apparmor_restrict_unprivileged_userns=0,
+      # which would lift the restriction for every program on the machine.
+      - name: The seal's machine setup
+        if: inputs['seal-setup']
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          sudo -n apt-get -o DPkg::Lock::Timeout=120 update
+          sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends bubblewrap
+          sudo -n tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+          sudo -n apparmor_parser -r /etc/apparmor.d/bwrap
 
       # After every gate that reads the tree without running it, so those run
       # before any command the caller wrote, and before the install, so an

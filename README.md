@@ -1962,28 +1962,25 @@ the same point. The database job does not run it: no caller's migrator or boot
 has needed a machine package yet. The first one that does is the trigger to run
 it there too.
 
-The seal an empty `test-network` runs the suite in is one of those needs
-([test-suite](docs/gates/test-suite.md#what-a-runner-needs)). A fresh managed
-machine of Ubuntu 24.04 has neither bubblewrap nor an AppArmor profile that lets
-it create a user namespace, and `kernel.apparmor_restrict_unprivileged_userns`
-reads `1` there, so the suite step fails at the seal's probe. A caller on such a machine
-passes these lines, after which the probe passes and a connection from inside
-the seal to an outside address is refused:
-
-```yaml
-setup-command: |
-  sudo -n apt-get update
-  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
-  sudo -n tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
-  abi <abi/4.0>,
-  include <tunables/global>
-  profile bwrap /usr/bin/bwrap flags=(unconfined) {
-    userns,
-    include if exists <local/bwrap>
-  }
-  PROFILE
-  sudo -n apparmor_parser -r /etc/apparmor.d/bwrap
-```
+The seal an empty `test-network` runs the suite in needs bubblewrap, allowed to
+create a user namespace ([test-suite](docs/gates/test-suite.md#what-a-runner-needs)),
+and a caller's machine gets both from `seal-setup: true` rather than from its
+`setup-command`. The static job then runs one step of its own directly before
+the caller's setup: under `sudo -n`, it installs the `bubblewrap` package with
+apt, waiting up to two minutes for the dpkg lock a first-boot upgrade may hold,
+writes the AppArmor profile `/etc/apparmor.d/bwrap`, which lets `/usr/bin/bwrap`
+create a user namespace, and loads it. The step is bounded at five minutes,
+fails the job where it fails, and is safe to run twice. It was measured on
+Ubicloud's Ubuntu 24.04 image on 2026-12-10, which has no bubblewrap and reads
+`1` for `kernel.apparmor_restrict_unprivileged_userns`: with the same lines run
+as a `setup-command`, without the lock timeout, the probe passes and a
+connection from inside the seal to an outside address is refused.
+The profile lets every user of the machine take a user namespace through
+`bwrap`, and on a machine that outlives the job it stays after the job ends. A
+machine without passwordless sudo and apt needs bubblewrap and that profile in
+place before the job instead. `seal-setup: true` is refused on the fleet's own
+runners, as `setup-command` is, and beside a `test-network` reason, since that
+suite runs unsealed.
 
 A runner that is a fresh machine per job gives up two things the fleet's
 persistent runners keep, and neither is refused:
@@ -2074,6 +2071,7 @@ it runs. Effect says which, per input.
 | `static-timeout-minutes`     | `15`     | How many minutes the static job gets on a run somebody waits for, for a suite whose ordinary run does not fit in fifteen on a loaded runner. A whole number from 15 to 60, the nightly's hour; anything else is refused on every run, the nightly's included. Under `nightly: true` the job gets the hour whatever this says.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `runner`                     | `""`     | The one runner label every job runs on, for an x64 Linux runner. Empty runs every job on `[self-hosted, linux]`, the fleet's own runners. Pass the same value to `nightly-issue.yml`'s `runner`. What a caller naming its own gives up: [Where it runs](#where-it-runs).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `setup-command`              | `""`     | Shell code the static job runs under `bash -e -o pipefail` just before the install, for a runner that starts without what the suite needs from the machine (the gates before it still need Docker), bounded at five minutes and safe to run twice. Refused when `runner` is empty or is `self-hosted`, `linux` or `x64`, in any case: those name the fleet's own runners.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `seal-setup`                 | `false`  | Sets the machine up for the sealed suite just before `setup-command`: installs `bubblewrap` with apt and writes and loads the AppArmor profile `/etc/apparmor.d/bwrap`, which lets every user of the machine create a user namespace through `/usr/bin/bwrap`, all under `sudo -n`. For a fresh Ubuntu 24.04 machine with passwordless sudo; [Where it runs](#where-it-runs). Refused on the fleet's own runners, as `setup-command` is, and beside a `test-network` reason.                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `affected`                   | `false`  | Runs the `typecheck` lane over the packages a pull request changed, via turbo's `--affected` with `TURBO_SCM_BASE` set to the pull request's base commit. Needs `turbo.json` at the root and is refused without one; ignored on a push, where `main` stays the full run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `database`                   | `none`   | `postgres` adds the database job: an empty Postgres, the migrations replayed onto it twice, the app booted against the result, its route table held to the base ref's, and generated requests sent to every route it serves. `external` says a workflow wrapping this one runs the database gates in that job's place. `none` is a repo with no schema. Anything but `none` makes `db:migrate` part of the repo contract; anything outside the three is refused.                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `compose`                    | `false`  | Holds `docker-compose.yml` to the deployment shape.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -2177,8 +2175,9 @@ into the replay that input adds, and `probe-timeout` is refused without
 `mutation-lane: true` on the same argument,
 `build-cache` without
 `build: true`, since the paths it names are kept around that build, and
-`setup-command` without a `runner` other than the fleet's own, since it is for a
-machine the caller provisions.
+`setup-command` and `seal-setup: true` without a `runner` other than the fleet's
+own, since both are for a machine the caller provisions, and `seal-setup: true`
+beside a `test-network` reason, since that suite runs unsealed.
 
 The call is pinned by commit SHA with the release as the trailing comment — the
 same contract the actions inside it carry, and the reason a change here reaches
@@ -2204,7 +2203,8 @@ can see.
 In order, the pinned workflow runs the gitleaks scan, the declarative gates
 (repo contract, stack denylist, the workflow lint, suppression hygiene, the
 duplicate-code gate when asked, shellcheck over the repo's own scripts, and the
-compose lint when asked), the caller's `setup-command` when it names one,
+compose lint when asked), the seal's setup under `seal-setup: true`, the
+caller's `setup-command` when it names one,
 `bun install` — carrying the key
 for a private git dependency where the caller passed one — the optional build,
 `format:check`, `lint`, `typecheck`, `knip`, the test suite, the assertion that
