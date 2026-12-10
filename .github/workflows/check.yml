@@ -554,38 +554,38 @@ jobs:
           fi
           exit "$wrong"
 
-      - uses: gokayo43/dev-config/.github/actions/secret-scan@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/secret-scan@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       # The declarative gates read the tree as committed, so they run before the
       # install: a repo that has drifted out of the contract says so in seconds
       # rather than after a full dependency resolution.
-      - uses: gokayo43/dev-config/.github/actions/repo-contract@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/repo-contract@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
         with:
           database: ${{ inputs.database }}
           exemptions: ${{ inputs.contract-exemptions }}
           data-jobs-external: ${{ inputs['data-jobs-external'] }}
           operations-timed-otherwise: ${{ inputs['operations-timed-otherwise'] }}
 
-      - uses: gokayo43/dev-config/.github/actions/stack-gate@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/stack-gate@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
         with:
           stack-allowlist: ${{ inputs.stack-allowlist }}
 
       # The caller's own workflows were schema-checked and pin-checked by
       # nothing until this ran here. Needs the Bun that setup-bun installed.
-      - uses: gokayo43/dev-config/.github/actions/lint-workflows@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/lint-workflows@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
 
-      - uses: gokayo43/dev-config/.github/actions/suppression-hygiene@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/suppression-hygiene@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
 
       - if: inputs['duplicate-code']
-        uses: gokayo43/dev-config/.github/actions/duplicate-code@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+        uses: gokayo43/dev-config/.github/actions/duplicate-code@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
 
       # docs/gates/shell-scripts.md — nothing else here reads a repo's own shell.
-      - uses: gokayo43/dev-config/.github/actions/shell-scripts@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/shell-scripts@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
 
       - if: inputs.compose
-        uses: gokayo43/dev-config/.github/actions/compose-lint@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+        uses: gokayo43/dev-config/.github/actions/compose-lint@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
 
       # Directly before the caller's setup, so it too runs after the read-only
       # gates and before the install, and the caller's command already finds
@@ -638,7 +638,7 @@ jobs:
           SETUP_COMMAND: ${{ inputs['setup-command'] }}
         run: bash -eo pipefail -c "$SETUP_COMMAND"
 
-      - uses: gokayo43/dev-config/.github/actions/install@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/install@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -648,7 +648,7 @@ jobs:
       # packages alone leaves lint, knip and the root typecheck reading files
       # nothing wrote this run.
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+        uses: gokayo43/dev-config/.github/actions/build@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -669,7 +669,7 @@ jobs:
           bun run typecheck ${TURBO_AFFECTED:-}
       - run: bun run knip
 
-      - uses: gokayo43/dev-config/.github/actions/test-suite@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/test-suite@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
         with:
           nightly: ${{ inputs.nightly }}
           test-network: ${{ inputs['test-network'] }}
@@ -692,7 +692,7 @@ jobs:
       # minutes hold, and it then points at changing fewer domain files.
       - if: inputs['mutation-lane']
         timeout-minutes: 10
-        uses: gokayo43/dev-config/.github/actions/mutation-lane@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+        uses: gokayo43/dev-config/.github/actions/mutation-lane@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
         with:
           mutation-floor: ${{ inputs['mutation-floor'] }}
           mutation-tests: ${{ inputs['mutation-tests'] }}
@@ -768,12 +768,12 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
-      - uses: gokayo43/dev-config/.github/actions/install@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/install@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+        uses: gokayo43/dev-config/.github/actions/build@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -802,7 +802,7 @@ jobs:
                   console.log(`PORT=${s.port}`); s.stop(true);' >> "$GITHUB_ENV"
           printf 'DATABASE_URL=%s\nREDIS_URL=%s\n' "$DATABASE_URL" "$REDIS_URL" >> "$GITHUB_ENV"
 
-      - uses: gokayo43/dev-config/.github/actions/db-gate@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/db-gate@44f3aea824ddddd093edd3802b107b8c2874087e # v0.82.0
         with:
           upgrade-gate: ${{ inputs.upgrade-gate }}
           semantic-fixtures: ${{ inputs['semantic-fixtures'] }}
