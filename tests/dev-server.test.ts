@@ -963,7 +963,7 @@ describe("the package", () => {
     // Two wrong implementations. A file omitted from `files` is not published and
     // one omitted from `bin` has no name for `bun run` to find. And a bin listed
     // in `exports` is a module this package tells consumers to import, which is
-    // what README and CLAUDE.md say it is not.
+    // what README says it is not.
     const parsed: unknown = JSON.parse(
       await readFile(join(import.meta.dir, "..", "package.json"), "utf8"),
     );
