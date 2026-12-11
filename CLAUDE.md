@@ -10,13 +10,13 @@ This file holds only what reading the repo cannot tell you. How something works 
 
 ## Outside this repo
 
-- A change to a composite action ships as two tagged commits, because a commit cannot name its own SHA: (1) the commit that changes the actions, `version` bumped and tagged; (2) the commit that repoints `check.yml` and `nightly-issue.yml` at (1), `version` bumped again and tagged. Consumers pin the actions at (1) and the workflow calls at (2), and each tag sits on exactly the commit its pins name.
-- After tagging, bump `gokayo43/project-template`'s pins: `setup/ci.single.yml`, `setup/ci.monorepo.yml`, `.github/workflows/template.yml`, and `DEV_CONFIG` in `setup/dependencies.ts`.
+- A change to a composite action ships as two tagged commits, because a commit cannot name its own SHA: (1) the commit that changes the actions, `version` bumped and tagged; (2) the commit that repoints `check.yml` at (1), `version` bumped again and tagged. Consumers pin the actions at (1) and the workflow calls at (2), and each tag sits on exactly the commit its pins name.
+- After tagging, bump `gokayo43/project-template`'s pins: `setup/ci.single.yml` and `setup/ci.monorepo.yml` to (2), `.github/workflows/template.yml` and `DEV_CONFIG` in `setup/dependencies.ts` to (1).
 
 ## Rules no check enforces
 
 - Gate code under `.github/actions/` imports no package but `node:*` and `bun`, since an action runs from a checkout with no install. A binary it needs is pinned by checksum through `_lib/pinned-tool.sh`.
-- A new gate is `<name>.ts`, which answers `Problem[]` or a `Verdict`, plus a `<name>.main.ts` that hands its body to `entry()`, because no test can drive an entry point. Its fixture suite, its `docs/gates/` page and its wiring in `check.yml` land in the same change.
+- A new gate is `<name>.ts`, which answers `Problem[]` or a `Verdict`, plus a `<name>.main.ts` that hands its body to `entry()`, because no test can drive an entry point. Its fixture suite, its `docs/gates/` page and its wiring in `check.yml` land in the same change, and its diagnostic names what to do, not what went wrong.
 - A new shell action keeps its body in a script beside `action.yml`, not inline, so the suite can run it and the shell-scripts gate can read it.
 - A module one action reads stays in that action's directory, and moves to `_lib/` only once a second action reads it.
 
