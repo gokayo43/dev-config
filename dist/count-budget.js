@@ -411,6 +411,7 @@ const CLAIM = ".claim";
 async function paced(next) {
 	if (next === "wait") await setTimeout(POLL_MS);
 }
+/** Whether an error is the system error `code`, such as `ENOENT`. */
 function hasCode(error, code) {
 	return error instanceof Error && "code" in error && error.code === code;
 }
@@ -505,7 +506,7 @@ async function acquire(path, patienceMs, between, me) {
 				await takeOver(path, found, patienceMs, between, me);
 				continue;
 			}
-			if (waited >= patienceMs) throw new Error(`${path} has been held for ${patienceMs}ms by process ${holder.pid}, which is still running: wait for it, or remove ${path} if that process is not using it.`);
+			if (waited >= patienceMs) throw new LockHeld(path, patienceMs, holder.pid);
 			await between("wait", path);
 			waited += POLL_MS;
 		}
@@ -539,6 +540,17 @@ async function sweep(path, patienceMs, between, me) {
 		else await rm(file, { force: true });
 	}
 }
+/**
+* The one refusal a lock gives on purpose: a live process has held it past the
+* caller's patience. A caller that skips a busy lock rather than failing tells
+* it from every other error by this class.
+*/
+var LockHeld = class extends Error {
+	constructor(path, patienceMs, holder) {
+		super(`${path} has been held for ${patienceMs}ms by process ${holder}, which is still running: wait for it, or remove ${path} if that process is not using it.`);
+		this.name = "LockHeld";
+	}
+};
 /**
 * Takes the lock at `path`, waiting up to `patienceMs` for a live holder, and
 * releases it when disposed. Linux only: a holder is proven alive from `/proc`.

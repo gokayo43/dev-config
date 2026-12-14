@@ -34,13 +34,13 @@
       ],
       "rules": {
         // `dev-server.ts` is a CLI rather than a module this repo configures:
-        // it reads one variable for its value — the readiness timeout its own
-        // suite shortens — and hands the environment it was started with to the
-        // dev server it spawns. There is no `env.ts` above a bin for either to
-        // come from. `capacity-ramp.ts` is a CLI the same way: it reads the
-        // home and cache directories for where the pinned k6 is kept, and
-        // hands them to its module, which forwards the environment to k6 as
-        // below.
+        // it reads the readiness timeout its own suite shortens and the two
+        // paths that move the registry and the machine file, and hands the
+        // boot it spawns the few names the caller passes through. There is no
+        // `env.ts` above a bin for any of them to come from.
+        // `capacity-ramp.ts` is a CLI the same way: it reads the home and
+        // cache directories for where the pinned k6 is kept, and hands them to
+        // its module, which forwards the environment to k6 as below.
         //
         // `property.ts` is a module a consuming repo imports, so the `env.ts`
         // the rule points at is that repo's and cannot be reached from here:

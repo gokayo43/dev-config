@@ -1,29 +1,36 @@
 /**
- * A real git repository, real linked worktrees and real detached processes for
- * the dev-server suite. Nothing here is stubbed: the subject IS process
- * lifecycle, so a fake spawn would grade nothing that can go wrong.
+ * A real git repository, real linked worktrees, real detached processes and
+ * real containers for the dev-server suites. Nothing here is stubbed: the
+ * subject IS process and container lifecycle, so a fake spawn would grade
+ * nothing that can go wrong.
  *
- * That is also why this suite spends real time rather than driving a clock. It
- * spends as little as it can: every case sets `DEV_SERVER_READY_TIMEOUT_MS`,
+ * That is also why these suites spend real time rather than driving a clock.
+ * They spend as little as they can: every case sets `DEV_SERVER_READY_TIMEOUT_MS`,
  * which is the one wait long enough to matter, and the cases about a server that
  * never answers set it to two seconds.
  *
  * A fixture's ports come from its package name, so the name is what keeps two
- * runs of this suite on one machine apart: `claimBlocks` below.
+ * runs of a suite on one machine apart: `claimBlocks` below. Its registry is a
+ * directory of its own, named to the CLI by `XDG_STATE_HOME`, and its machine
+ * file is one of its own, named by `DEV_SERVER_MACHINE_FILE`, so no case counts
+ * or stops a real boot, and every container a case starts carries that
+ * registry's label, which is how disposal finds and removes it.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, readdir, readFile, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import {
   basePort,
-  isServer,
+  type Boot,
+  PORT_CEILING,
   PORT_FLOOR,
   PORTS_PER_WORKTREE,
-  recordStem,
-  type Server,
+  recordFrom,
+  REGISTRY_LABEL,
 } from "../dev-server-derive.ts";
+import { type Files, filesOf } from "../dev-server-registry.ts";
 import { bootId, procStat } from "../file-lock.ts";
 import { heard } from "./proc-reading.ts";
 
@@ -37,11 +44,6 @@ const UNREAPING = join(import.meta.dir, "unreaping-parent.ts");
 export const BRANCHES = ["main", "feature", "feat/x", "feat-x"] as const;
 
 export type Branch = (typeof BRANCHES)[number];
-
-/** The first port the kernel hands an outgoing connection on this machine. */
-export const EPHEMERAL_FLOOR = Number(
-  readFileSync("/proc/sys/net/ipv4/ip_local_port_range", "utf8").trim().split(/\s+/)[0],
-);
 
 /** How many names `claimBlocks` tries before it says the machine has no room. */
 const CANDIDATES = 100_000;
@@ -64,12 +66,6 @@ export interface Claim extends Disposable {
  * the next name, while one run keeps its names for as long as it holds them. A
  * name that puts two branches in one block fails the same way, on its own second
  * bind of that block's last port, so every block of a claim is its own.
- *
- * Every block also lies below the ephemeral range. The kernel gives an outgoing
- * connection a port from that range on whichever local address it leaves from,
- * and the connection keeps the port for a minute of TIME_WAIT after it closes.
- * `up` probes a port on 127.0.0.1 alone, so a port held that way on any other
- * address passes the probe and then fails a dev script that binds 0.0.0.0.
  */
 export function claimBlocks(stem: string): Claim {
   for (let candidate = 0; candidate < CANDIDATES; candidate++) {
@@ -77,13 +73,12 @@ export function claimBlocks(stem: string): Claim {
     const bases = BRANCHES.map((branch) =>
       basePort(name, { worktree: "", branch, detached: false }),
     );
-    if (bases.some((base) => base + PORTS_PER_WORKTREE > EPHEMERAL_FLOOR)) continue;
     const held = hold(bases.map((base) => base + PORTS_PER_WORKTREE - 1));
     if (held === null) continue;
     return { name, bases, [Symbol.dispose]: () => held.dispose() };
   }
   throw new Error(
-    `no name among ${CANDIDATES} for ${stem} puts every block of ${BRANCHES.join(", ")} free and between ${PORT_FLOOR} and the ephemeral range at ${EPHEMERAL_FLOOR}`,
+    `no name among ${CANDIDATES} for ${stem} puts every block of ${BRANCHES.join(", ")} free between ${PORT_FLOOR} and ${PORT_CEILING}`,
   );
 }
 
@@ -180,17 +175,120 @@ export interface Run {
   readonly stderr: string;
 }
 
+/** Postgres 16 on Alpine, pinned by digest: the image every database case boots. */
+export const POSTGRES =
+  "postgres:16-alpine@sha256:20edbde7749f822887a1a022ad526fde0a47d6b2be9a8364433605cf65099416";
+
+/** The command a case reaches Docker with, chosen the way the CLI chooses its own. */
+const DOCKER: readonly string[] =
+  Bun.spawnSync(["docker", "version", "--format", "{{.Server.Version}}"], {
+    stdout: "ignore",
+    stderr: "ignore",
+  }).exitCode === 0
+    ? ["docker"]
+    : ["sudo", "-n", "docker"];
+
+/** `docker <args>`, refusing a failure, with its trimmed stdout. */
+export async function docker(...args: readonly string[]): Promise<string> {
+  const proc = Bun.spawn([...DOCKER, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  if (code !== 0) throw new Error(`docker ${args.join(" ")}: ${stderr.trim()}`);
+  return stdout.trim();
+}
+
+/** One registry and its machine file: the user's whole world, as the CLI sees it. */
+export interface Registry extends AsyncDisposable {
+  /** What `XDG_STATE_HOME` is set to. */
+  readonly home: string;
+  /** The registry itself, `<home>/dev-server`. */
+  readonly dir: string;
+  readonly machineFile: string;
+  /** Writes the machine file, or removes it so the CLI's defaults apply. */
+  machine(
+    limits: { readonly maxBoots: number; readonly leaseMinutes: number } | null,
+  ): Promise<void>;
+  /** The ids of every container carrying this registry's label, stopped or not. */
+  containers(): Promise<string[]>;
+}
+
+/**
+ * A registry of a case's own. Its machine file allows eight boots, so a case is
+ * capped only where it says so. Disposal removes every container labelled with
+ * it and nothing else, then the directory.
+ */
+export async function testRegistry(): Promise<Registry> {
+  const home = join(tmpdir(), `dev-server-registry-${process.pid}-${crypto.randomUUID()}`);
+  const dir = join(home, "dev-server");
+  const machineFile = join(home, "machine.json");
+  await mkdir(home, { recursive: true });
+  const registry: Registry = {
+    home,
+    dir,
+    machineFile,
+    async machine(limits): Promise<void> {
+      if (limits === null) await rm(machineFile, { force: true });
+      else await Bun.write(machineFile, JSON.stringify(limits));
+    },
+    async containers(): Promise<string[]> {
+      const listed = await docker(
+        "ps",
+        "--all",
+        "--quiet",
+        "--no-trunc",
+        "--filter",
+        `label=${REGISTRY_LABEL}=${dir}`,
+      );
+      return listed === "" ? [] : listed.split("\n");
+    },
+    async [Symbol.asyncDispose](): Promise<void> {
+      const left = await registry.containers();
+      if (left.length > 0) await docker("rm", "--force", "--volumes", ...left);
+      await rm(home, { recursive: true, force: true });
+    },
+  };
+  await registry.machine({ maxBoots: 8, leaseMinutes: 60 });
+  return registry;
+}
+
+/** What a fixture repository holds besides its package manifest, and how its CLI is run. */
+export interface Shape {
+  /** `dev.ts`, which the repo's `dev` script runs: the default recipe's server. */
+  readonly dev?: string;
+  /** `dev-server.recipe.ts`, where the case is about a recipe. */
+  readonly recipe?: string;
+  /** Any other file, by its path in the repository. */
+  readonly files?: Readonly<Record<string, string>>;
+  /** `bunfig.toml`; `env = false` unless the case is about its absence. */
+  readonly bunfig?: string | null;
+  /** The CLI's readiness timeout. */
+  readonly ready?: number;
+  /** A registry several repositories share, where the case is about that; otherwise one of its own. */
+  readonly registry?: Registry;
+}
+
 export interface Scratch extends AsyncDisposable {
   /** The package name its claim gave it. */
   readonly name: string;
   /** The primary checkout. */
   readonly root: string;
-  /** Where the records are, so a case can read one or check that it is gone. */
-  readonly state: string;
+  /** The registry its CLI runs against. */
+  readonly registry: Registry;
+  /** The environment every invocation of its CLI is given. */
+  readonly environment: Readonly<Record<string, string | undefined>>;
   /** A linked worktree on a branch of its own, ready to run the CLI. */
   worktree(branch: Exclude<Branch, "main">): Promise<string>;
   /** `bun run dev-server <args>` in a worktree, exactly as a person would type it. */
   devServer(cwd: string, ...args: readonly string[]): Promise<Run>;
+  /** The same, with these variables added to what the caller's shell holds. */
+  devServerWith(
+    extra: Readonly<Record<string, string>>,
+    cwd: string,
+    ...args: readonly string[]
+  ): Promise<Run>;
   /** Two of them at once, started as close together as this can arrange. */
   devServerRace(cwd: string, ...args: readonly string[]): Promise<[Run, Run]>;
   /**
@@ -199,12 +297,20 @@ export interface Scratch extends AsyncDisposable {
    * stays a zombie, dead and still listed in `/proc`.
    */
   devServerUnreaped(cwd: string, ...args: readonly string[]): Promise<Run & AsyncDisposable>;
-  /** Where a branch's record, log and lock live, derived the way the CLI derives them. */
-  paths(branch: Branch): { readonly record: string; readonly log: string; readonly lock: string };
+  /** `up` run in its own process group, which is killed outright the moment `when` holds. */
+  devServerKilledWhen(cwd: string, when: () => Promise<boolean>): Promise<void>;
+  /** The checkout a branch's worktree is. */
+  path(branch: Branch): string;
+  /** Where a branch's record, log, lock and values live, as the CLI's own store names them. */
+  paths(branch: Branch): Files;
   /** The record for a branch. Refuses to invent one: an absent record is a failing case, not a zero. */
-  record(branch: Branch): Promise<Server>;
+  record(branch: Branch): Promise<Boot>;
   /** The record for a branch, or null — for the cases whose whole claim is that there is none. */
-  recordOrNull(branch: Branch): Promise<Server | null>;
+  recordOrNull(branch: Branch): Promise<Boot | null>;
+  /** The pid of the child a branch's record names, refusing a record that names none. */
+  pid(branch: Branch): Promise<number>;
+  /** Moves a branch's lease back, as if no command had run in its worktree for `minutes`. */
+  idle(branch: Branch, minutes: number): Promise<void>;
   /** Puts exactly these bytes where a branch's record goes, for the cases about a record nothing wrote. */
   putRecord(branch: Branch, contents: string): Promise<void>;
   /** The same, for the lock one `up` holds against another. */
@@ -218,9 +324,10 @@ export interface Scratch extends AsyncDisposable {
  * each to be reported as junk — and every field the writer puts in is asserted
  * by value in the record-shape case, so neither half is graded by itself.
  */
-function read(value: unknown): Server {
-  if (!isServer(value)) throw new Error(`not a dev-server record: ${JSON.stringify(value)}`);
-  return value;
+function read(value: unknown): Boot {
+  const found = recordFrom(value);
+  if (found.kind !== "boot") throw new Error(`not a dev-server record: ${JSON.stringify(value)}`);
+  return found.boot;
 }
 
 async function git(cwd: string, args: readonly string[]): Promise<void> {
@@ -275,7 +382,7 @@ function slay(pid: number): void {
   }
 }
 
-export async function scratchRepo(dev: string, ready = 20_000): Promise<Scratch> {
+export async function scratchRepo(shape: Shape): Promise<Scratch> {
   const claim = claimBlocks("dev-server-fixture");
   const { name } = claim;
   const home = join(tmpdir(), name);
@@ -289,55 +396,79 @@ export async function scratchRepo(dev: string, ready = 20_000): Promise<Scratch>
     join(root, "package.json"),
     `${JSON.stringify({ name, version: "1.0.0", scripts: { dev: "bun dev.ts" } }, null, 2)}\n`,
   );
-  await Bun.write(join(root, "dev.ts"), dev);
+  await Bun.write(join(root, "dev.ts"), shape.dev ?? SERVES);
+  if (shape.recipe !== undefined) await Bun.write(join(root, "dev-server.recipe.ts"), shape.recipe);
+  if (shape.bunfig !== null)
+    await Bun.write(join(root, "bunfig.toml"), shape.bunfig ?? "env = false\n");
+  for (const [file, text] of Object.entries(shape.files ?? {})) {
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await Bun.write(join(root, file), text);
+  }
   await Bun.write(join(root, ".gitignore"), "node_modules/\n");
   await shim(root);
   await git(root, ["init", "--quiet", "--initial-branch=main"]);
   await git(root, ["add", "--all"]);
   await git(root, ["commit", "--quiet", "--message", "fixture"]);
 
+  const owned = shape.registry === undefined;
+  const registry = shape.registry ?? (await testRegistry());
   const seen = new Set<number>();
-  const state = join(root, ".git", "dev-server");
   const worktrees = new Map<Branch, string>([["main", root]]);
 
-  function paths(branch: Branch): { record: string; log: string; lock: string } {
-    const path = worktrees.get(branch);
-    if (path === undefined) throw new Error(`this fixture has no worktree on ${branch}`);
-    const stem = recordStem(path, branch);
-    return {
-      record: join(state, `${stem}.json`),
-      log: join(state, `${stem}.log`),
-      lock: join(state, `${stem}.lock`),
-    };
+  function path(branch: Branch): string {
+    const found = worktrees.get(branch);
+    if (found === undefined) throw new Error(`this fixture has no worktree on ${branch}`);
+    return found;
+  }
+
+  function paths(branch: Branch): Files {
+    return filesOf(registry.dir, path(branch));
   }
 
   async function remember(): Promise<void> {
-    if (!existsSync(state)) return;
-    for (const entry of await readdir(state)) {
+    if (!existsSync(registry.dir)) return;
+    for (const entry of await readdir(registry.dir)) {
       if (!entry.endsWith(".json")) continue;
       let parsed: unknown;
       try {
-        parsed = JSON.parse(await readFile(join(state, entry), "utf8"));
+        parsed = JSON.parse(await readFile(join(registry.dir, entry), "utf8"));
       } catch {
-        // A case that planted an unreadable record on purpose; there is no pid
-        // in it to remember, and disposal has nothing to do about it.
+        // A case that planted an unreadable record on purpose, or one removed
+        // while it was read; there is no pid in it to remember either way.
         continue;
       }
       // The same rule the guards below apply, and not a looser one: a case that
       // plants an impossible pid on purpose would otherwise have it handed
       // straight back to `kill` by this suite's own disposal.
-      if (typeof parsed === "object" && parsed !== null && "pid" in parsed) {
-        if (signalable(parsed.pid)) seen.add(parsed.pid);
+      if (typeof parsed === "object" && parsed !== null && "child" in parsed) {
+        const { child } = parsed;
+        if (
+          typeof child === "object" &&
+          child !== null &&
+          "pid" in child &&
+          signalable(child.pid)
+        ) {
+          seen.add(child.pid);
+        }
       }
     }
   }
 
-  const environment = { ...process.env, DEV_SERVER_READY_TIMEOUT_MS: String(ready) };
+  const environment = {
+    ...process.env,
+    DEV_SERVER_READY_TIMEOUT_MS: String(shape.ready ?? 20_000),
+    XDG_STATE_HOME: registry.home,
+    DEV_SERVER_MACHINE_FILE: registry.machineFile,
+  };
 
-  async function invoke(cwd: string, args: readonly string[]): Promise<Run> {
+  async function invoke(
+    cwd: string,
+    args: readonly string[],
+    extra: Readonly<Record<string, string>> = {},
+  ): Promise<Run> {
     const proc = Bun.spawn([process.execPath, "run", "dev-server", ...args], {
       cwd,
-      env: environment,
+      env: { ...environment, ...extra },
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -350,22 +481,40 @@ export async function scratchRepo(dev: string, ready = 20_000): Promise<Scratch>
     return { code, stdout, stderr };
   }
 
+  async function record(branch: Branch): Promise<Boot> {
+    const { record: file } = paths(branch);
+    if (!existsSync(file)) throw new Error(`no record at ${file}`);
+    return read(JSON.parse(await readFile(file, "utf8")));
+  }
+
   return {
     name,
     root,
-    state,
+    registry,
+    environment,
+    path,
     paths,
+    record,
     async worktree(branch: Exclude<Branch, "main">): Promise<string> {
       // Numbered, because the point of several of these cases is two branches
       // whose readable form is the same one.
-      const path = join(home, `wt-${worktrees.size}-${branch.replaceAll(/[^A-Za-z0-9]+/g, "-")}`);
-      await git(root, ["worktree", "add", "--quiet", "-b", branch, path]);
-      await shim(path);
-      worktrees.set(branch, path);
-      return path;
+      const at = join(home, `wt-${worktrees.size}-${branch.replaceAll(/[^A-Za-z0-9]+/g, "-")}`);
+      await git(root, ["worktree", "add", "--quiet", "-b", branch, at]);
+      await shim(at);
+      worktrees.set(branch, at);
+      return at;
     },
     async devServer(cwd: string, ...args: readonly string[]): Promise<Run> {
       const run = await invoke(cwd, args);
+      await remember();
+      return run;
+    },
+    async devServerWith(
+      extra: Readonly<Record<string, string>>,
+      cwd: string,
+      ...args: readonly string[]
+    ): Promise<Run> {
+      const run = await invoke(cwd, args, extra);
       await remember();
       return run;
     },
@@ -394,21 +543,44 @@ export async function scratchRepo(dev: string, ready = 20_000): Promise<Scratch>
         },
       };
     },
-    async record(branch: Branch): Promise<Server> {
-      const { record } = paths(branch);
-      if (!existsSync(record)) throw new Error(`no record at ${record}`);
-      return read(JSON.parse(await readFile(record, "utf8")));
+    async devServerKilledWhen(cwd: string, when: () => Promise<boolean>): Promise<void> {
+      // `setsid` makes the command the leader of a group of its own, so one
+      // signal reaches `bun run` and the CLI under it, and nothing the CLI put
+      // in a session of its own.
+      const proc = Bun.spawn(["setsid", process.execPath, "run", "dev-server", "up"], {
+        cwd,
+        env: environment,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      try {
+        await settled(async () => ((await when()) ? true : null));
+      } finally {
+        process.kill(-real(proc.pid), "SIGKILL");
+        await proc.exited;
+        await remember();
+      }
     },
-    async recordOrNull(branch: Branch): Promise<Server | null> {
-      const { record } = paths(branch);
-      return existsSync(record) ? read(JSON.parse(await readFile(record, "utf8"))) : null;
+    async recordOrNull(branch: Branch): Promise<Boot | null> {
+      const { record: file } = paths(branch);
+      return existsSync(file) ? read(JSON.parse(await readFile(file, "utf8"))) : null;
+    },
+    async pid(branch: Branch): Promise<number> {
+      const { child } = await record(branch);
+      if (child === null) throw new Error(`the record of ${branch} names no child`);
+      return child.pid;
+    },
+    async idle(branch: Branch, minutes: number): Promise<void> {
+      const then = new Date(Date.now() - minutes * 60_000);
+      await utimes(paths(branch).record, then, then);
     },
     async putRecord(branch: Branch, contents: string): Promise<void> {
-      await mkdir(state, { recursive: true });
+      await mkdir(registry.dir, { recursive: true });
       await Bun.write(paths(branch).record, contents);
     },
     async putLock(branch: Branch, contents: string): Promise<void> {
-      await mkdir(state, { recursive: true });
+      await mkdir(registry.dir, { recursive: true });
       await Bun.write(paths(branch).lock, contents);
     },
     async [Symbol.asyncDispose](): Promise<void> {
@@ -421,6 +593,7 @@ export async function scratchRepo(dev: string, ready = 20_000): Promise<Scratch>
           throw new Error(`process group ${pid} outlived SIGKILL, so its blocks stay claimed`);
         }
       }
+      if (owned) await registry[Symbol.asyncDispose]();
       await rm(home, { recursive: true, force: true });
       claim[Symbol.dispose]();
     },

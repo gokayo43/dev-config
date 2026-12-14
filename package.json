@@ -1,6 +1,6 @@
 {
   "name": "@gokayo43/dev-config",
-  "version": "0.82.1",
+  "version": "0.83.0",
   "description": "Shared TypeScript, oxlint, oxfmt, knip, Renovate and Lighthouse configuration for Bun projects.",
   "license": "MIT",
   "repository": {
@@ -26,6 +26,9 @@
     ".github/actions/_lib/pinned-tool.sh",
     "dev-server.ts",
     "dev-server-derive.ts",
+    "dev-server-holdings.ts",
+    "dev-server-recipe.ts",
+    "dev-server-registry.ts",
     "file-lock.ts",
     "limiter-conformance.ts",
     "property.ts",
@@ -105,6 +108,9 @@
     "./request-timing/conformance/effect": {
       "types": "./dist/request-timing-conformance-effect.d.ts",
       "default": "./dist/request-timing-conformance-effect.js"
+    },
+    "./dev-server": {
+      "types": "./dev-server-recipe.ts"
     },
     "./limiter-conformance": "./limiter-conformance.ts",
     "./property": "./property.ts",
