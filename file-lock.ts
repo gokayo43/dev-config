@@ -174,7 +174,8 @@ interface Me {
   readonly boot: string;
 }
 
-function hasCode(error: unknown, code: string): boolean {
+/** Whether an error is the system error `code`, such as `ENOENT`. */
+export function hasCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
@@ -297,11 +298,7 @@ async function acquire(
         await takeOver(path, found, patienceMs, between, me);
         continue;
       }
-      if (waited >= patienceMs) {
-        throw new Error(
-          `${path} has been held for ${patienceMs}ms by process ${holder.pid}, which is still running: wait for it, or remove ${path} if that process is not using it.`,
-        );
-      }
+      if (waited >= patienceMs) throw new LockHeld(path, patienceMs, holder.pid);
       await between("wait", path);
       waited += POLL_MS;
     }
@@ -335,6 +332,20 @@ async function sweep(path: string, patienceMs: number, between: Between, me: Me)
     if (!isHolder(parsed) || (await alive(parsed, me.boot))) continue;
     if (name.endsWith(CLAIM)) await takeOver(file, text, patienceMs, between, me);
     else await rm(file, { force: true });
+  }
+}
+
+/**
+ * The one refusal a lock gives on purpose: a live process has held it past the
+ * caller's patience. A caller that skips a busy lock rather than failing tells
+ * it from every other error by this class.
+ */
+export class LockHeld extends Error {
+  constructor(path: string, patienceMs: number, holder: number) {
+    super(
+      `${path} has been held for ${patienceMs}ms by process ${holder}, which is still running: wait for it, or remove ${path} if that process is not using it.`,
+    );
+    this.name = "LockHeld";
   }
 }
 

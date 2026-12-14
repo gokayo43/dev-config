@@ -34,7 +34,7 @@ preload = ["./tests/git-free-environment.ts"]
 # docs/gates/test-suite.md.
 coverageThreshold = { lines = 0.75, functions = 0.75 }
 coverageSkipTestFiles = true
-# Six files and the request-timing fixture apps here are graded by a suite that
+# Seven files and the request-timing fixture apps here are graded by a suite that
 # spawns a process rather than by the runner watching them execute, so the
 # coverage they report is not the coverage they have. Each names the suite that
 # carries its duty instead. The scratch trees last are no code of this repo.
@@ -54,6 +54,10 @@ coverageSkipTestFiles = true
 # which survive being called in-process, so the suite spawns the real binary and
 # the runner watches this file run nowhere. `tests/dev-server.test.ts` carries
 # its duty, naming the wrong implementation each case kills.
+#
+# `dev-server-holdings.ts` — the bin's Docker calls, its Postgres handshake and
+# its signals to a process group. It runs only inside the spawned bin, and
+# `tests/dev-server-holdings.test.ts` carries its duty.
 #
 # `property.ts` — what it does is hand fast-check a bigger number, and the only
 # thing that says whether that worked is how many times a predicate ran in a
@@ -91,13 +95,15 @@ coverageSkipTestFiles = true
 # temp directory, whose route files the route-tree check's own cases load for
 # the same reason. They are what a case reads, not code of this repo.
 #
-# `dev-server-derive.ts` is deliberately NOT here: everything that can be
-# answered without a machine was split into it for exactly that reason, and it is
-# graded by the floor like anything else.
+# `dev-server-derive.ts` and `dev-server-registry.ts` are deliberately NOT here:
+# what can be answered without a machine, and the registry's file store, were
+# split out of the bin for exactly that reason, and the floor grades them like
+# anything else.
 coveragePathIgnorePatterns = [
   "anti-slop/**",
   "tests/house-limiter.ts",
   "dev-server.ts",
+  "dev-server-holdings.ts",
   "property.ts",
   "capacity-ramp.ts",
   "request-timing-report.ts",
