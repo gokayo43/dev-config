@@ -520,12 +520,16 @@ export async function git(
 }
 
 /** What the run knows about where it came from, which is all a base ref can be derived from. */
-export interface Event {
-  /** `github.base_ref`: the branch a pull request targets, empty off one. */
-  readonly baseRef: string;
-  /** `github.event.before`: the tip the branch had before this push, empty or all-zero otherwise. */
-  readonly before: string;
-}
+export type Event =
+  /** A run in CI, by the facts of the event that started it. */
+  | {
+      /** `github.base_ref`: the branch a pull request targets, empty off one. */
+      readonly baseRef: string;
+      /** `github.event.before`: the tip the branch had before this push, empty or all-zero otherwise. */
+      readonly before: string;
+    }
+  /** A run in a checkout, by the revision the person running it named. */
+  | { readonly revision: string };
 
 /**
  * What a checkout could not supply, because the two are not the same kind of
@@ -567,7 +571,8 @@ export type Base =
  * point from the same command, which is the same statement about the checkout
  * it has. On a push it is the tip the branch had before; where the event names
  * none — a branch's first push, a merge queue — the parent commit is the same
- * statement.
+ * statement. In a checkout it is the merge base with the revision named, which
+ * is the pull request's statement with that revision in the base branch's place.
  *
  * `why` travels with the call, for the reason it does on `required`: two gates
  * reading one history are left holding different things when it is missing, and
@@ -591,16 +596,19 @@ export async function baseRevision(root: string, event: Event, why: string): Pro
     };
   }
 
+  if ("revision" in event) {
+    return await mergeBase(
+      root,
+      event.revision,
+      `${why}; fetch it, or name a commit this clone has`,
+    );
+  }
   if (event.baseRef !== "") {
-    const base = `refs/remotes/origin/${event.baseRef}`;
-    const merged = await git(root, ["merge-base", base, "HEAD"]);
-    if (!merged.ok) {
-      return {
-        refused: `${base} is not in this checkout, so there is nothing to take the merge base with — ${why}; check out with fetch-depth: 0`,
-        missing: "ref",
-      };
-    }
-    return { rev: merged.stdout.trim() };
+    return await mergeBase(
+      root,
+      `refs/remotes/origin/${event.baseRef}`,
+      `${why}; check out with fetch-depth: 0`,
+    );
   }
 
   if (event.before !== "" && (await git(root, ["cat-file", "-e", `${event.before}^{commit}`])).ok) {
@@ -608,6 +616,17 @@ export async function baseRevision(root: string, event: Event, why: string): Pro
   }
   const parent = await git(root, ["rev-parse", "--verify", "--quiet", "HEAD^"]);
   return { rev: parent.ok ? parent.stdout.trim() : undefined };
+}
+
+async function mergeBase(root: string, base: string, remedy: string): Promise<Base> {
+  const merged = await git(root, ["merge-base", base, "HEAD"]);
+  if (!merged.ok) {
+    return {
+      refused: `${base} is not in this checkout, so there is nothing to take the merge base with — ${remedy}`,
+      missing: "ref",
+    };
+  }
+  return { rev: merged.stdout.trim() };
 }
 
 /**

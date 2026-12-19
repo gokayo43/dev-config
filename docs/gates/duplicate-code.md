@@ -4,7 +4,9 @@ A pull request that pastes a block already in the repo, or pastes its own block
 twice, passes every other gate here: the copy typechecks, lints and is covered
 by the same tests as the original. Until this gate, a reviewer's eye was the
 only thing that caught it. `duplicate-code` fails the run instead, and is
-switched on with the `duplicate-code` input.
+switched on with the `duplicate-code` input. The
+[`duplicate-code` command](../commands/duplicate-code.md) runs the same gate
+in a checkout, before a push.
 
 ```
 ::error file=src/discounts.ts,line=2::move the 15 normalised lines src/discounts.ts:2-16 shares with src/prices.ts:3-17 into one place both call, or keep the copy with `// duplicate-code-allow -- <reason>` on line 2 or the line above it
@@ -88,6 +90,8 @@ The same thing it means to [the mutation lane](mutation-lane.md), because both
 read one diff, `.github/actions/_lib/change-set.ts`: the files the branch
 changed against the base ref, which is the merge base with the branch a pull
 request targets or the tip a push had before, and in each the lines it wrote.
+Run as the command, the base ref is the merge base with the revision the
+command is given.
 The base ref has to be in the checkout, so the job checks out with
 `fetch-depth: 0`, and a shallow checkout is refused rather than read as having
 no history.
@@ -96,8 +100,8 @@ A clone that was already in the tree before the branch is not the branch's,
 and passes. A pull request that changed no source file is a pass that says so.
 
 The diff is the base ref's tree against the commit checked out, never against
-the working tree, so a local run with uncommitted edits grades the last commit,
-as CI does. It is asked from the same kind of empty git directory the generated
+the working tree, so the command run with uncommitted edits grades the last
+commit, as CI does. It is asked from the same kind of empty git directory the generated
 marking is, with every config file of the reader's set aside, the checkout's,
 the global and the system one alike, so no clean filter, `info/attributes` line
 or setting anybody made for themselves reaches it. Rename detection is git's

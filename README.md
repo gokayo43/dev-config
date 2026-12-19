@@ -111,7 +111,7 @@ and `narrowing` is one import:
 import { must, nth, only, rejectionOf } from "@gokayo43/dev-config/narrowing";
 ```
 
-Three root modules are **commands** a repo runs rather than imports: installing
+Four root modules are **commands** a repo runs rather than imports: installing
 this package puts each in `node_modules/.bin`, so `bun run <command>` reaches it
 with no script of the repo's own.
 
@@ -119,12 +119,16 @@ with no script of the repo's own.
 | ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | `capacity-ramp`         | how many simultaneous users an address holds, and which path slowed first when it broke | [docs/commands/capacity-ramp.md](docs/commands/capacity-ramp.md)   |
 | `dev-server`            | one boot of the checkout's app per worktree, with an empty Postgres of its own          | [One dev server per worktree](#one-dev-server-per-worktree), below |
+| `duplicate-code`        | what the duplicate-code gate says of HEAD, before the check workflow runs it            | [docs/commands/duplicate-code.md](docs/commands/duplicate-code.md) |
 | `request-timing-report` | per operation, where a log's requests spent their time                                  | [docs/exports/request-timing.md](docs/exports/request-timing.md)   |
 
 Gate code is deliberately **not** importable by the repos it gates — a gate in
 `node_modules` runs only if the repo's workflow remembers to, and it moves
 whenever the lockfile does. Anything a repo calls directly is one of these
-instead.
+instead. The duplicate-code gate's modules ship in `files` only so that the
+`duplicate-code` command can run them, and no `exports` entry names them, so
+importing one stays unsupported. The gate that decides is still the
+workflow's step.
 
 ## TypeScript
 
