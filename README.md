@@ -2482,7 +2482,9 @@ From `format:check` to `knip` the chain is the local `bun run check`, and the
 suite after it is the local `bun run test`, or `bun test` where the repo
 declares no `test` script. The git hooks run none of it on push,
 because the chain runs once, on the state that lands, at landing or in CI. The
-rest is what only CI has.
+duplicate-code gate also runs in a checkout, as the
+[`duplicate-code` command](docs/commands/duplicate-code.md). The rest is what
+only CI has.
 
 The declarative gates come before `bun install` deliberately. They read the tree
 as committed, so a repo that has drifted out of the contract says so in seconds

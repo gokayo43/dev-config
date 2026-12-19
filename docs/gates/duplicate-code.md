@@ -90,7 +90,7 @@ The same thing it means to [the mutation lane](mutation-lane.md), because both
 read one diff, `.github/actions/_lib/change-set.ts`: the files the branch
 changed against the base ref, which is the merge base with the branch a pull
 request targets or the tip a push had before, and in each the lines it wrote.
-Run as the command, the base ref is the merge base with the revision the
+Run as the command, the base ref is the merge base with the commit the
 command is given.
 The base ref has to be in the checkout, so the job checks out with
 `fetch-depth: 0`, and a shallow checkout is refused rather than read as having
@@ -100,8 +100,10 @@ A clone that was already in the tree before the branch is not the branch's,
 and passes. A pull request that changed no source file is a pass that says so.
 
 The diff is the base ref's tree against the commit checked out, never against
-the working tree, so the command run with uncommitted edits grades the last
-commit, as CI does. It is asked from the same kind of empty git directory the generated
+the working tree. The text a clone is searched in is read from the files on
+disk, which in CI are that commit, so the command refuses a checkout with
+uncommitted changes to tracked files rather than grade a tree that is neither.
+The diff is asked from the same kind of empty git directory the generated
 marking is, with every config file of the reader's set aside, the checkout's,
 the global and the system one alike, so no clean filter, `info/attributes` line
 or setting anybody made for themselves reaches it. Rename detection is git's

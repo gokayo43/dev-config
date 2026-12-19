@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { duplicateCode } from "../.github/actions/duplicate-code/duplicate-code.ts";
@@ -135,22 +136,113 @@ describe("the duplicate-code command", () => {
     await git(root, ["update-ref", "refs/remotes/origin/main", fork]);
     const ran = await command(root);
     expect(ran.status).toBe(1);
-    expect(ran.stdout).toContain("refs/remotes/origin/HEAD names no commit");
-    expect(ran.stdout).toContain("`git remote set-head origin --auto`");
+    expect(ran.stdout).toContain("refs/remotes/origin/HEAD names no commit in this clone");
+    expect(ran.stdout).toContain(
+      "`git remote set-head origin --auto` sets it; otherwise name a commit with --base",
+    );
   });
 
-  // A base the checkout lacks read as no base would grade against HEAD^ or the
-  // default branch, and answer for a base nobody named.
-  test("refuses a --base this checkout does not have", async () => {
+  // A base that names no commit here, a value shaped like an option among them,
+  // read as no base or handed to git as a flag, would grade HEAD against a base
+  // nobody named. `--base=--octopus` reached `git merge-base` as a flag and
+  // graded HEAD against itself.
+  test.each([["0".repeat(40)], ["--octopus"], ["--fork-point"]])(
+    "refuses --base=%s, which names no commit here",
+    async (value) => {
+      const {
+        root,
+        revs: [fork = ""],
+      } = await history(BASE, { ...BASE, "src/copied.ts": block("price", 15) });
+      await tracking(root, fork);
+      const ran = await command(root, [`--base=${value}`]);
+      expect(ran.status).toBe(1);
+      expect(ran.stdout).toBe(`::error::--base ${value} names no commit in this clone\n`);
+    },
+  );
+
+  // A commit with no history in common with HEAD resolves, and is the one input
+  // that reaches the gate's own refusal on the checkout's path.
+  test("refuses a --base that shares no history with HEAD", async () => {
     const {
       root,
       revs: [fork = ""],
     } = await history(BASE, { ...BASE, "src/copied.ts": block("price", 15) });
     await tracking(root, fork);
-    const ran = await command(root, ["--base", "0".repeat(40)]);
+    await git(root, ["switch", "--quiet", "--orphan", "elsewhere"]);
+    await git(root, [...IDENTITY, "commit", "--quiet", "--allow-empty", "--message", "unrelated"]);
+    const unrelated = (await git(root, ["rev-parse", "HEAD"])).trim();
+    await git(root, ["switch", "--quiet", "main"]);
+    const ran = await command(root, ["--base", unrelated]);
     expect(ran.status).toBe(1);
-    expect(ran.stdout).toContain(`::error::${"0".repeat(40)} is not in this checkout`);
-    expect(ran.stdout).toContain("fetch it, or name a commit this clone has");
+    expect(ran.stdout).toContain(`::error::${unrelated} shares no history with HEAD`);
+  });
+
+  // The gate reads the lines this branch wrote from HEAD and the text it searches
+  // from disk. With a tracked file changed on disk, it grades a tree that is
+  // neither: a copy fixed on disk but not in HEAD passes (A), a copy made on disk
+  // over a clean HEAD fails (B), and a tracked file deleted from disk is left out.
+  test.each([
+    ["a committed copy fixed on disk", "src/copied.ts", block("other", 15)],
+    ["a clean commit turned into a copy on disk", "src/rates.ts", block("price", 15)],
+    ["a committed copy deleted from disk", "src/copied.ts", undefined],
+  ] as const)("%s is refused, naming the file", async (_, file, onDisk) => {
+    const {
+      root,
+      revs: [fork = ""],
+    } = await history(BASE, {
+      ...BASE,
+      "src/copied.ts": block("price", 15),
+      "src/rates.ts": block("rate", 15),
+    });
+    await tracking(root, fork);
+    if (onDisk === undefined) await rm(join(root, file));
+    else await Bun.write(join(root, file), onDisk);
+    const ran = await command(root);
+    expect(ran.status).toBe(1);
+    expect(ran.stdout).toBe(
+      `::error::this checkout has uncommitted changes to tracked files (${file}), and the gate would read them in HEAD's place, though the command grades HEAD — commit or stash them and run again\n`,
+    );
+  });
+
+  test("an untracked file refuses nothing", async () => {
+    const {
+      root,
+      revs: [fork = ""],
+    } = await history(BASE, { ...BASE, "src/rates.ts": block("rate", 15) });
+    await tracking(root, fork);
+    await Bun.write(join(root, "src/scratch.ts"), block("price", 15));
+    const ran = await command(root);
+    expect(ran.status).toBe(0);
+    expect(ran.stdout).toBe(
+      "::notice::no clone of 12 or more lines this branch wrote in 1 changed source file\n",
+    );
+  });
+
+  // The gate reads the project in the current directory alone, so a change
+  // outside it moves no verdict, and refusing it would refuse a monorepo's
+  // project for its neighbour's edit.
+  test("a change outside the current directory refuses nothing", async () => {
+    const {
+      root,
+      revs: [fork = ""],
+    } = await history(BASE, { ...BASE, "app/src/rates.ts": block("rate", 15) });
+    await tracking(root, fork);
+    await Bun.write(join(root, "src/prices.ts"), block("other", 15));
+    const ran = await spawned(
+      ["bun", "--no-install", join(ROOT, "duplicate-code.ts")],
+      join(root, "app"),
+    );
+    expect(ran.status).toBe(0);
+    expect(ran.stdout).toBe(
+      "::notice::no clone of 12 or more lines this branch wrote in 1 changed source file\n",
+    );
+  });
+
+  test("outside a git checkout, it says so", async () => {
+    const directory = await scratch();
+    const ran = await command(directory);
+    expect(ran.status).toBe(1);
+    expect(ran.stdout).toBe(`::error::${directory} is not inside a git checkout\n`);
   });
 
   // A mistyped flag read as no flag would grade against the default branch

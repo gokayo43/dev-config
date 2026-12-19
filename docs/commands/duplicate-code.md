@@ -23,15 +23,23 @@ its `working-directory` names.
 
 ## What it compares with
 
-It grades HEAD, the commit, against the merge base of HEAD with a base
-revision. Uncommitted edits are not graded, as on GitHub, where the gate grades
-the commit checked out.
+It grades HEAD, the commit, against the merge base of HEAD with a base commit.
 
-- With `--base <revision>`, the base is that revision: anything git reads as a
-  commit, a hash included.
+- With `--base <revision>`, the base is the commit that revision names: anything
+  git reads as a commit, a hash included. A value that names no commit in this
+  clone is refused, a value shaped like an option among them.
 - With no `--base`, or an empty one, the base is origin's default branch as
   this clone holds it, read through `refs/remotes/origin/HEAD`. A clone where
-  that ref is unset is refused, and `git remote set-head origin --auto` sets it.
+  that ref names no commit is refused. Where the clone's remote is `origin`,
+  `git remote set-head origin --auto` sets it; otherwise `--base` names the base.
+
+A checkout with uncommitted changes to tracked files under the current directory
+is refused, whatever they are: modified, deleted or staged. The gate reads the lines this branch wrote
+from HEAD and the text it searches for copies from the files on disk, which on
+GitHub are the commit checked out, so in a checkout whose tracked files differ
+from HEAD it would grade a tree that is neither. Commit or stash them and run
+again. An untracked file refuses nothing, since the gate reads tracked files
+alone.
 
 It never compares with `HEAD^`. After a merge of the default branch, `HEAD^`
 would count everything that merge brought in as this branch's own lines.
@@ -51,7 +59,10 @@ it refuses. A clone kept by a directive is listed with its reason.
 | Status | When                                                                   |
 | ------ | ---------------------------------------------------------------------- |
 | 0      | the gate passes                                                        |
-| 1      | the gate refuses a clone, or no base could be read                     |
+| 1      | the gate refuses a clone                                               |
+| 1      | the base names no commit here, or shares no history with HEAD          |
+| 1      | a tracked file under the current directory differs from HEAD           |
+| 1      | the current directory is not inside a git checkout                     |
 | 2      | an argument it cannot read, such as an unknown flag or a bare `--base` |
 
 ## Beside the check workflow
