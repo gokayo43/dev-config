@@ -28,7 +28,9 @@ importable, so anything a repo imports from this package is an export.
 imports: installing the package puts it in `node_modules/.bin`, and
 `bun run <command>` reaches it with no script of the repo's own. Distinct from
 a gate, since nothing in CI runs it, and from an export, since nothing imports
-it.
+it. `duplicate-code` is the one command whose module is a gate's: it runs the
+duplicate-code gate in a checkout, and CI runs that gate as a step, never the
+command.
 
 **Conformance suite** — an export that registers tests rather than answering
 with problems, because what it grades is a sequence rather than a value. It

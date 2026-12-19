@@ -520,12 +520,16 @@ export async function git(
 }
 
 /** What the run knows about where it came from, which is all a base ref can be derived from. */
-export interface Event {
-  /** `github.base_ref`: the branch a pull request targets, empty off one. */
-  readonly baseRef: string;
-  /** `github.event.before`: the tip the branch had before this push, empty or all-zero otherwise. */
-  readonly before: string;
-}
+export type Event =
+  /** A run in CI, by the facts of the event that started it. */
+  | {
+      /** `github.base_ref`: the branch a pull request targets, empty off one. */
+      readonly baseRef: string;
+      /** `github.event.before`: the tip the branch had before this push, empty or all-zero otherwise. */
+      readonly before: string;
+    }
+  /** A run in a checkout, by the commit the person running it named, as its hash. */
+  | { readonly commit: string };
 
 /**
  * What a checkout could not supply, because the two are not the same kind of
@@ -535,9 +539,10 @@ export interface Event {
  * does not have. It is a property of how the run checked the repo out, and a
  * gate may reasonably decide that some repos never needed it.
  *
- * `ref` is a commit this run itself names and this checkout does not carry.
- * That is a broken run rather than a fact about the repo, so reading it as
- * "nothing to compare against" is reading a misconfiguration as a verdict.
+ * `ref` is a commit this run itself names and this checkout does not carry, or
+ * one that shares no history with HEAD. That is a broken run rather than a fact
+ * about the repo, so reading it as "nothing to compare against" is reading a
+ * misconfiguration as a verdict.
  */
 export type Missing = "history" | "ref";
 
@@ -567,7 +572,8 @@ export type Base =
  * point from the same command, which is the same statement about the checkout
  * it has. On a push it is the tip the branch had before; where the event names
  * none — a branch's first push, a merge queue — the parent commit is the same
- * statement.
+ * statement. In a checkout it is the merge base with the commit named, which is
+ * the pull request's statement with that commit in the base branch's place.
  *
  * `why` travels with the call, for the reason it does on `required`: two gates
  * reading one history are left holding different things when it is missing, and
@@ -591,6 +597,16 @@ export async function baseRevision(root: string, event: Event, why: string): Pro
     };
   }
 
+  if ("commit" in event) {
+    const merged = await git(root, ["merge-base", event.commit, "HEAD"]);
+    if (!merged.ok) {
+      return {
+        refused: `${event.commit} shares no history with HEAD, so there is nothing to take the merge base with — ${why}`,
+        missing: "ref",
+      };
+    }
+    return { rev: merged.stdout.trim() };
+  }
   if (event.baseRef !== "") {
     const base = `refs/remotes/origin/${event.baseRef}`;
     const merged = await git(root, ["merge-base", base, "HEAD"]);

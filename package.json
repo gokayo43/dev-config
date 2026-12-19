@@ -1,6 +1,6 @@
 {
   "name": "@gokayo43/dev-config",
-  "version": "0.83.0",
+  "version": "0.84.1",
   "description": "Shared TypeScript, oxlint, oxfmt, knip, Renovate and Lighthouse configuration for Bun projects.",
   "license": "MIT",
   "repository": {
@@ -10,6 +10,7 @@
   "bin": {
     "capacity-ramp": "./capacity-ramp.ts",
     "dev-server": "./dev-server.ts",
+    "duplicate-code": "./duplicate-code.ts",
     "request-timing-report": "./request-timing-report.ts"
   },
   "files": [
@@ -30,6 +31,11 @@
     "dev-server-recipe.ts",
     "dev-server-registry.ts",
     "file-lock.ts",
+    "duplicate-code.ts",
+    ".github/actions/duplicate-code/duplicate-code.ts",
+    ".github/actions/_lib/gate.ts",
+    ".github/actions/_lib/change-set.ts",
+    ".github/actions/_lib/comments.ts",
     "limiter-conformance.ts",
     "property.ts",
     "interleaving.ts",

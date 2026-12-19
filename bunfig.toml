@@ -34,7 +34,7 @@ preload = ["./tests/git-free-environment.ts"]
 # docs/gates/test-suite.md.
 coverageThreshold = { lines = 0.75, functions = 0.75 }
 coverageSkipTestFiles = true
-# Seven files and the request-timing fixture apps here are graded by a suite that
+# Eight files and the request-timing fixture apps here are graded by a suite that
 # spawns a process rather than by the runner watching them execute, so the
 # coverage they report is not the coverage they have. Each names the suite that
 # carries its duty instead. The scratch trees last are no code of this repo.
@@ -79,6 +79,11 @@ coverageSkipTestFiles = true
 # its contract, and only a spawned process has one, so
 # `tests/request-timing-summary.test.ts` runs the bin and reads it back.
 #
+# `duplicate-code.ts` — the duplicate-code gate's bin, which is argv, the base
+# and an exit status around the gate's own module. The status and the lines it
+# prints are its contract, and only a spawned process has them, so
+# `tests/duplicate-code-command.test.ts` runs the bin and reads them back.
+#
 # `tests/request-timing-*-app/**` — the request-timing fixture apps, a Next.js
 # app and a TanStack Start one, which run in the server a suite starts: `next
 # start` in a process of its own, and the Start app as the Vite build in
@@ -107,6 +112,7 @@ coveragePathIgnorePatterns = [
   "property.ts",
   "capacity-ramp.ts",
   "request-timing-report.ts",
+  "duplicate-code.ts",
   "tests/request-timing-*-app/**",
   "**/gate-fixtures-*/**",
 ]
