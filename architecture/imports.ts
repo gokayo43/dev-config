@@ -1,5 +1,4 @@
 /** The file each import lands on: the graph every rule but the ones on tables is judged over. */
-import { builtinModules } from "node:module";
 import { posix } from "node:path";
 import type { Node } from "oxc-parser";
 
@@ -33,7 +32,12 @@ const WRITTEN_AS: readonly (readonly [RegExp, readonly string[]])[] = [
   [/\.cjs$/, [".cts", ".d.cts"]],
 ];
 const PACKAGE = /^(?:@[a-z0-9-][a-z0-9._~-]*\/)?[a-z0-9-][a-z0-9._~-]*(?:\/.*)?$/i;
-const NODE_MODULES: ReadonlySet<string> = new Set(builtinModules);
+/** Node's modules that may be named without `node:`. A list of our own, since Bun's holds more than Node's does. */
+const NODE_MODULES: ReadonlySet<string> = new Set(
+  "assert assert/strict async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns dns/promises domain events fs fs/promises http http2 https inspector inspector/promises module net os path path/posix path/win32 perf_hooks process punycode querystring readline readline/promises repl stream stream/consumers stream/promises stream/web string_decoder sys timers timers/promises tls trace_events tty url util util/types v8 vm wasi worker_threads zlib".split(
+    " ",
+  ),
+);
 
 export const isSource = (path: string): boolean => SOURCE.test(path);
 
@@ -57,9 +61,8 @@ export function resolver(
     if (specifier.startsWith(".")) {
       return fileAt(posix.join(posix.dirname(from), specifier)) ?? { missing: written };
     }
-    if (NODE_MODULES.has(specifier) || specifier.startsWith("node:")) {
-      return { package: specifier.startsWith("node:") ? specifier : `node:${specifier}` };
-    }
+    if (NODE_MODULES.has(specifier)) return { package: `node:${specifier}` };
+    if (/^(?:node|bun):/.test(specifier)) return { package: specifier };
     for (const { before, after, to } of aliases) {
       const matches =
         after === undefined
@@ -167,14 +170,21 @@ function aliasesOf(
     const from = baseUrl ?? folder;
     return {
       baseUrl,
-      aliases: Object.entries(paths).map(([pattern, to]) => {
-        const star = pattern.indexOf("*");
-        return {
-          before: star === -1 ? pattern : pattern.slice(0, star),
-          after: star === -1 ? undefined : pattern.slice(star + 1),
-          to: strings(to).map((each) => posix.join(from, each)),
-        };
-      }),
+      // TypeScript takes a name that is written whole first, and then the longest beginning.
+      aliases: Object.entries(paths)
+        .map(([pattern, to]) => {
+          const star = pattern.indexOf("*");
+          return {
+            before: star === -1 ? pattern : pattern.slice(0, star),
+            after: star === -1 ? undefined : pattern.slice(star + 1),
+            to: strings(to).map((each) => posix.join(from, each)),
+          };
+        })
+        .toSorted(
+          (a, b) =>
+            Number(a.after !== undefined) - Number(b.after !== undefined) ||
+            b.before.length - a.before.length,
+        ),
     };
   }
   // A config of a package names no path of this repository, so only the repository's own are followed.
@@ -204,13 +214,22 @@ export interface PackageEdge {
   readonly line: number;
 }
 
+/** Where an exported name is declared: `*` for the whole of a file or a package. */
+export type Declared =
+  | { readonly file: string; readonly name: string }
+  | { readonly package: string; readonly name: string };
+
 export interface Graph {
   readonly edges: readonly Edge[];
   readonly packages: readonly PackageEdge[];
   /** Each import that lands on no file of the repository. */
   readonly missing: readonly (Spot & { readonly from: string })[];
-  /** Where an exported name is declared, through every file that hands it on. */
-  readonly declaring: (file: string, name: string) => { file: string; name: string } | undefined;
+  /** Where a name a file exports is declared, through every file that hands it on. */
+  readonly declaring: (file: string, name: string) => Declared | undefined;
+  /** Where a name taken of a module is declared. */
+  readonly taken: (from: string, specifier: string, name: string) => Declared | undefined;
+  /** The file a module's name lands on, where it is one of the repository's. */
+  readonly fileOf: (from: string, specifier: string) => string | undefined;
   /** Every name a file exports, `export *` followed. */
   readonly exported: (file: string) => string[];
 }
@@ -258,32 +277,36 @@ export function graphOf(facts: ReadonlyMap<string, ModuleFacts>, resolve: Resolv
 function follower(
   facts: ReadonlyMap<string, ModuleFacts>,
   resolve: Resolve,
-): Pick<Graph, "declaring" | "exported"> {
+): Pick<Graph, "declaring" | "taken" | "fileOf" | "exported"> {
+  const taken = (
+    from: string,
+    specifier: string,
+    name: string,
+    seen: ReadonlySet<string> = new Set(),
+  ): Declared | undefined => {
+    const to = resolve(from, specifier);
+    if ("package" in to) return { package: to.package, name };
+    if (!("file" in to)) return undefined;
+    return name === "*" ? { file: to.file, name } : declaring(to.file, name, seen);
+  };
   const declaring = (
     file: string,
     name: string,
-    seen: ReadonlySet<string> = new Set(),
-  ): { file: string; name: string } | undefined => {
+    seen: ReadonlySet<string>,
+  ): Declared | undefined => {
     const exports = facts.get(file)?.exports;
     const key = `${file}\n${name}`;
     if (exports === undefined || seen.has(key)) return undefined;
     const known = exports.names.get(name);
     if (known !== undefined && "local" in known) return { file, name: known.local };
     const next = new Set([...seen, key]);
-    if (known !== undefined) {
-      const to = resolve(file, known.from);
-      if (!("file" in to)) return undefined;
-      return known.name === "*"
-        ? { file: to.file, name: "*" }
-        : declaring(to.file, known.name, next);
-    }
+    if (known !== undefined) return taken(file, known.from, known.name, next);
     if (name === "default") return undefined;
-    for (const star of exports.stars) {
-      const to = resolve(file, star);
-      const found = "file" in to ? declaring(to.file, name, next) : undefined;
-      if (found !== undefined) return found;
-    }
-    return undefined;
+    const found = exports.stars
+      .map((star) => taken(file, star, name, next))
+      .filter((each) => each !== undefined);
+    // A package's names are not known here, so a file that declares the name is the better answer.
+    return found.find((each) => "file" in each) ?? found[0];
   };
   const exported = (file: string, seen: ReadonlySet<string> = new Set()): string[] => {
     const exports = facts.get(file)?.exports;
@@ -296,7 +319,12 @@ function follower(
     return [...new Set([...exports.names.keys(), ...starred])];
   };
   return {
-    declaring: (file, name) => declaring(file, name),
+    declaring: (file, name) => declaring(file, name, new Set()),
+    taken: (from, specifier, name) => taken(from, specifier, name),
+    fileOf: (from, specifier) => {
+      const to = resolve(from, specifier);
+      return "file" in to ? to.file : undefined;
+    },
     exported: (file) => exported(file),
   };
 }

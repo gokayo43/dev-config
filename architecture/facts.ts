@@ -1,8 +1,11 @@
-/** What one file says of its imports, its exports and the clock, from one walk over its syntax. */
-import type { Node, Program } from "oxc-parser";
+/** What one file says of its imports, its exports and the clock, and where a reader of its tables begins: all of it from one walk over its syntax. */
+import type { Expression, Node, Program } from "oxc-parser";
 
+import { readsAsSql } from "./sql.ts";
 import {
+  bare,
   type Binding,
+  type Call,
   exportName,
   isRead,
   isType,
@@ -32,9 +35,7 @@ interface Written {
 }
 
 /** Where an exported name comes from: declared in the file, or taken from another. */
-type Exported =
-  | { readonly local: string; readonly node?: Node }
-  | { readonly from: string; readonly name: string };
+type Exported = { readonly local: string } | { readonly from: string; readonly name: string };
 
 export interface Exports {
   readonly names: ReadonlyMap<string, Exported>;
@@ -57,10 +58,31 @@ export interface ModuleFacts {
   readonly clock: readonly Spot[];
   /** Each `import()` or `require` whose module is computed. */
   readonly computed: readonly Spot[];
+  /** Every name a member is taken by, a function called by, or an import taken under. */
+  readonly words: ReadonlySet<string>;
+  /** Whether a text of the file reads as SQL. */
+  readonly holdsSql: boolean;
 }
 
-/** What a file exports, by name, with the node of a default that is no name of the file. */
-export function exportsOf(program: Program, scope: Scope): Exports {
+/** One file held open while tables are read. */
+export interface Module {
+  readonly file: string;
+  readonly text: string;
+  readonly program: Program;
+  readonly top: Scope;
+  /** Each function handed to `$transaction` or `transaction`, which calls it with a client. */
+  readonly transactions: readonly Omit<At, "module">[];
+}
+
+/** An expression in its file, with the names it sees. */
+export interface At {
+  readonly module: Module;
+  readonly scope: Scope;
+  readonly node: Node;
+}
+
+/** What a file exports, by name. */
+function exportsOf(program: Program, scope: Scope): Exports {
   const names = new Map<string, Exported>();
   const stars: string[] = [];
   const own = (name: string, local: string): void => {
@@ -75,7 +97,7 @@ export function exportsOf(program: Program, scope: Scope): Exports {
     } else if (statement.type === "ExportDefaultDeclaration") {
       const { declaration } = statement;
       if (declaration.type === "Identifier") own("default", declaration.name);
-      else names.set("default", { local: "default", node: declaration });
+      else names.set("default", { local: "default" });
     } else if (statement.type === "ExportNamedDeclaration") {
       const { source, specifiers, declaration } = statement;
       for (const { local, exported } of specifiers) {
@@ -97,7 +119,8 @@ export function declaredNames(declaration: Node): string[] {
   return "id" in declaration && declaration.id?.type === "Identifier" ? [declaration.id.name] : [];
 }
 
-function boundNames(pattern: Node): string[] {
+/** The names a pattern binds. */
+export function boundNames(pattern: Node): string[] {
   switch (pattern.type) {
     case "Identifier":
       return [pattern.name];
@@ -116,29 +139,65 @@ function boundNames(pattern: Node): string[] {
   }
 }
 
-const CLOCKS: ReadonlyMap<string, string> = new Map([
-  ["Date", "now"],
-  ["Math", "random"],
-  ["performance", "now"],
-  ["crypto", "randomUUID"],
+const CLOCKS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["Date", new Set(["now"])],
+  ["Math", new Set(["random"])],
+  ["performance", new Set(["now"])],
+  ["crypto", new Set(["randomUUID", "randomInt", "randomBytes", "getRandomValues"])],
 ]);
+
+const TICKS: ReadonlySet<string | undefined> = new Set(
+  [...CLOCKS.values()].flatMap((names) => [...names]),
+);
 
 const GLOBALS: ReadonlySet<string> = new Set(["globalThis", "window", "self"]);
 
-/** The global a node names, plainly or off the global object. */
-function globalName(node: Node, scope: Scope): string | undefined {
-  if (node.type === "Identifier") {
-    const bound = scope.find(node.name);
-    return bound === undefined || bound.kind === "import" ? node.name : undefined;
+/** What a name of one of Node's modules is called where it is a global. */
+function nodesOwn(specifier: string, name: string): string | undefined {
+  const isWhole = name === "*" || name === "default";
+  switch (specifier.replace(/^node:/, "")) {
+    case "crypto":
+      return isWhole || name === "webcrypto" ? "crypto" : `crypto.${name}`;
+    case "perf_hooks":
+      return isWhole ? "globalThis" : name;
+    default:
+      return undefined;
   }
-  if (node.type !== "MemberExpression" || node.object.type !== "Identifier") return undefined;
-  return GLOBALS.has(node.object.name) ? keyOf(node.property, node.computed) : undefined;
 }
 
-function readsClock(node: Node, scope: Scope): boolean {
+/** The global an expression comes to, `Date` or `Date.now`, whichever name the file has for it. */
+function globalName(node: Node, scope: Scope, depth = 0): string | undefined {
+  if (depth > 8) return undefined;
   if (node.type === "MemberExpression") {
-    const clock = CLOCKS.get(globalName(node.object, scope) ?? "");
-    return clock !== undefined && clock === keyOf(node.property, node.computed);
+    const key = keyOf(node.property, node.computed);
+    const owner = globalName(node.object, scope, depth + 1);
+    if (owner === undefined || key === undefined) return undefined;
+    return GLOBALS.has(owner) || owner === "crypto.webcrypto" ? key : `${owner}.${key}`;
+  }
+  if (node.type !== "Identifier") return undefined;
+  const bound = scope.find(node.name);
+  if (bound === undefined) return node.name;
+  if (bound.from !== undefined) return nodesOwn(bound.from.specifier, bound.from.name);
+  const { kind, value, path } = bound;
+  if (kind !== "const" || value === undefined || path === undefined) return undefined;
+  const owner = globalName(value, bound.scope, depth + 1);
+  return owner === undefined ? undefined : [owner, ...path].join(".").replace(/^globalThis\./, "");
+}
+
+const isClock = (name = ""): boolean => {
+  const [owner = "", member = "", ...more] = name.split(".");
+  return more.length === 0 && CLOCKS.get(owner)?.has(member) === true;
+};
+
+function readsClock(node: Node, scope: Scope, parent: Node | undefined): boolean {
+  if (node.type === "MemberExpression") {
+    return TICKS.has(keyOf(node.property, node.computed)) && isClock(globalName(node, scope));
+  }
+  if (node.type === "Identifier") {
+    // A member of a clock is met where it is written, so only a name that was taken out of one is asked.
+    const { from, path } = scope.find(node.name) ?? {};
+    const isTaken = TICKS.has(from?.name) || TICKS.has(path?.at(-1));
+    return isTaken && isRead(node, parent) && isClock(globalName(node, scope));
   }
   return (
     (node.type === "NewExpression" || node.type === "CallExpression") &&
@@ -147,14 +206,127 @@ function readsClock(node: Node, scope: Scope): boolean {
   );
 }
 
-/** Reads one file's imports, exports and clock. */
-export function factsOf(parser: Parser, program: Program, text: string): ModuleFacts {
+/** The name a member stands on, and the keys that lead from it, each with whether it is worked out as the program runs. */
+function targetOf(written: Node): {
+  readonly root: Node;
+  readonly keys: readonly Pick<MemberNode, "property" | "computed">[];
+} {
+  const keys: MemberNode[] = [];
+  let root = bare(written);
+  while (root.type === "MemberExpression") {
+    keys.unshift(root);
+    root = bare(root.object);
+  }
+  return { root, keys };
+}
+
+type MemberNode = Extract<Node, { type: "MemberExpression" }>;
+
+/** `value` under the keys that lead to it: `{ where: { title: value } }`. */
+function under(
+  keys: readonly Pick<MemberNode, "property" | "computed">[],
+  value: Expression,
+): Expression {
+  const { start, end } = value;
+  return keys.reduceRight<Expression>(
+    (inner, { property, computed }) => ({
+      type: "ObjectExpression",
+      start,
+      end,
+      properties: [
+        {
+          type: "Property",
+          kind: "init",
+          key: property,
+          value: inner,
+          method: false,
+          shorthand: false,
+          computed,
+          start,
+          end,
+        },
+      ],
+    }),
+    value,
+  );
+}
+
+const ADDS: ReadonlySet<string> = new Set(["push", "unshift"]);
+const TRANSACTIONS: ReadonlySet<string> = new Set(["$transaction", "transaction"]);
+
+/** Writes down, at each name an assignment or a call may change, what that does to it. */
+function noteChanges(node: Node, scope: Scope): void {
+  const note = (to: Node, does: "set" | "add", value: Expression): void => {
+    const { root, keys } = targetOf(to);
+    const change = {
+      does: keys.length > 0 ? "lay" : does,
+      scope,
+      node: under(keys, value),
+    } as const;
+    nameAt(root, scope)?.changes.push(change);
+  };
+  if (node.type === "AssignmentExpression") {
+    const { left, operator, right } = node;
+    if (left.type !== "ObjectPattern" && left.type !== "ArrayPattern") {
+      note(left, operator === "+=" ? "add" : "set", right);
+      return;
+    }
+    // What a pattern hands each of its names is followed no further than the pattern.
+    for (const name of boundNames(left)) {
+      scope.find(name)?.changes.push({ does: "set", scope, node: left });
+    }
+    return;
+  }
+  if (node.type !== "CallExpression" && node.type !== "NewExpression") return;
+  const callee = bare(node.callee);
+  const method = callee.type === "MemberExpression" ? keyOf(callee.property, callee.computed) : "";
+  if (callee.type === "MemberExpression" && ADDS.has(method ?? "")) {
+    for (const each of node.arguments) {
+      note(callee.object, "add", each.type === "SpreadElement" ? each.argument : each);
+    }
+  }
+  if (method === "assign" && globalName(callee, scope) === "Object.assign") noteLaid(node, scope);
+  for (const [argument, each] of node.arguments.entries()) {
+    const given = bare(each);
+    if (given.type !== "Identifier") continue;
+    nameAt(given, scope)?.changes.push({ does: "give", scope, call: node, argument });
+  }
+}
+
+/** `Object.assign(target, …)`: each argument after the first lies over it. */
+function noteLaid(call: Call, scope: Scope): void {
+  const [target, ...laid] = call.arguments;
+  if (target === undefined) return;
+  const { root, keys } = targetOf(target);
+  for (const each of laid) {
+    const value = under(keys, each.type === "SpreadElement" ? each.argument : each);
+    nameAt(root, scope)?.changes.push({ does: "lay", scope, node: value });
+  }
+}
+
+function nameAt(node: Node, scope: Scope): Binding | undefined {
+  if (node.type === "ThisExpression") return scope.find("this");
+  return node.type === "Identifier" ? scope.find(node.name) : undefined;
+}
+
+/** Opens one file; none where it does not parse. */
+export function opened(
+  parser: Parser,
+  file: string,
+  text: string,
+): { readonly module: Module; readonly facts: ModuleFacts } | undefined {
+  const program = parser.parse(file, text);
+  if (program === undefined) return undefined;
   const top = topScope(program);
   const written: Written[] = [];
   const clock: Spot[] = [];
   const computed: Spot[] = [];
   const read = new Set<Binding>();
-  const typesImport = text.includes("import(");
+  // A type's `import("…")` may have a space or a comment before its bracket.
+  const typesImport = /\bimport\s*[(/]/.test(text);
+  const words = new Set<string>();
+  const transactions: Omit<At, "module">[] = [];
+  let holdsSql = false;
 
   const typeImports = (node: Node): void => {
     if (node.type === "TSImportType") {
@@ -167,11 +339,23 @@ export function factsOf(parser: Parser, program: Program, text: string): ModuleF
     }
     for (const child of parser.childrenOf(node)) typeImports(child);
   };
-  const called = (node: Node, source: Node | undefined): void => {
+  const loaded = (node: Node, source: Node | undefined): void => {
     const specifier = source === undefined ? undefined : keyOf(source, true);
     const line = lineAt(text, node.start);
     if (specifier === undefined) computed.push({ text: said(node), line });
     else written.push({ specifier, runtime: true, names: [{ name: "*", runtime: true }], line });
+  };
+
+  const called = (node: Extract<Node, { type: "CallExpression" }>, scope: Scope): void => {
+    const callee = bare(node.callee);
+    const [first] = node.arguments;
+    if (callee.type === "Identifier") {
+      words.add(callee.name);
+      if (callee.name === "require") loaded(node, first);
+    } else if (callee.type === "MemberExpression" && first !== undefined) {
+      const isTransaction = TRANSACTIONS.has(keyOf(callee.property, callee.computed) ?? "");
+      if (isTransaction) transactions.push({ scope, node: first });
+    }
   };
 
   walk(parser, program, top, (node, scope, around) => {
@@ -179,7 +363,20 @@ export function factsOf(parser: Parser, program: Program, text: string): ModuleF
       if (typesImport) typeImports(node);
       return;
     }
+    noteChanges(node, scope);
     switch (node.type) {
+      case "MemberExpression":
+        words.add(keyOf(node.property, node.computed) ?? "");
+        break;
+      case "Literal":
+        holdsSql ||= typeof node.value === "string" && readsAsSql(node.value);
+        return;
+      case "TemplateElement":
+        holdsSql ||= readsAsSql(node.value.cooked ?? node.value.raw);
+        return;
+      case "TaggedTemplateExpression":
+        if (node.tag.type === "Identifier") words.add(node.tag.name);
+        return;
       case "Identifier":
       case "JSXIdentifier": {
         const parent = around.at(-1);
@@ -187,22 +384,20 @@ export function factsOf(parser: Parser, program: Program, text: string): ModuleF
         if (found?.kind === "import" && isRead(node, parent) && !isErasedExport(parent, around)) {
           read.add(found);
         }
-        return;
+        break;
       }
       case "ImportExpression":
-        called(node, node.source);
+        loaded(node, node.source);
         return;
       case "CallExpression":
-        if (node.callee.type === "Identifier" && node.callee.name === "require") {
-          called(node, node.arguments[0]);
-        }
+        called(node, scope);
         break;
       case "TSExternalModuleReference":
-        called(node, node.expression);
+        loaded(node, node.expression);
         return;
       default:
     }
-    if (readsClock(node, scope)) {
+    if (readsClock(node, scope, around.at(-1))) {
       clock.push({ text: said(node), line: lineAt(text, node.start) });
     }
   });
@@ -235,31 +430,34 @@ export function factsOf(parser: Parser, program: Program, text: string): ModuleF
         name: exportName(local),
         runtime: statement.exportKind !== "type" && exportKind !== "type",
       }));
+      const { value: specifier } = statement.source;
       written.push({
-        specifier: statement.source.value,
+        specifier,
         runtime: names.some(({ runtime }) => runtime),
         names,
         line: line(),
       });
+      for (const { name, runtime } of names) {
+        if (runtime && isClock(nodesOwn(specifier, name))) clock.push({ text: name, line: line() });
+      }
     }
   }
-  const { names, stars } = exportsOf(program, top);
+  for (const { names } of written) for (const { name } of names) words.add(name);
   return {
-    written,
-    // Without the nodes: one held here would hold its whole file's tree.
-    exports: {
-      names: new Map(
-        [...names].map(([name, each]) => [name, "local" in each ? { local: each.local } : each]),
+    module: { file, text, program, top, transactions },
+    facts: {
+      written,
+      exports: exportsOf(program, top),
+      directives: program.body.flatMap((each) =>
+        each.type === "ExpressionStatement" && "directive" in each && each.directive !== null
+          ? [each.directive]
+          : [],
       ),
-      stars,
+      clock,
+      computed,
+      words,
+      holdsSql,
     },
-    directives: program.body.flatMap((each) =>
-      each.type === "ExpressionStatement" && "directive" in each && each.directive !== null
-        ? [each.directive]
-        : [],
-    ),
-    clock,
-    computed,
   };
 }
 

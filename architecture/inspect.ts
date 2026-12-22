@@ -1,7 +1,7 @@
 /** One pass over a repository's files: each placed, read and judged. Whoever calls it says what the files are and what they hold. */
 import { declarationsOf } from "./declarations.ts";
 import { readDrizzle } from "./drizzle.ts";
-import { factsOf, type ModuleFacts } from "./facts.ts";
+import { type Module, type ModuleFacts, opened } from "./facts.ts";
 import type { Judgement } from "./findings.ts";
 import { graphOf, isSource, resolver } from "./imports.ts";
 import { judge } from "./judge.ts";
@@ -28,25 +28,27 @@ export function inspect(parser: Parser, map: Architecture, repository: Repositor
     return place !== undefined && place.in !== "test" && place.in !== "outside";
   });
   const texts = new Map(judged.map((file) => [file, repository.read(file)]));
-  const text = (file: string): string => texts.get(file) ?? "";
   const modules = new Map<string, ModuleFacts>();
   const unparsed: string[] = [];
-  for (const file of judged) {
-    const program = parser.parse(file, text(file));
-    if (program === undefined) unparsed.push(file);
-    else modules.set(file, factsOf(parser, program, text(file)));
+  const held = new Map<string, Module>();
+  for (const [file, text] of texts) {
+    const found = opened(parser, file, text);
+    if (found === undefined) {
+      unparsed.push(file);
+      continue;
+    }
+    modules.set(file, found.facts);
+    held.set(file, found.module);
   }
 
   const read = (path: string): string | undefined =>
     all.has(path) ? repository.read(path) : undefined;
   const resolve = resolver(parser, slashed(map.tsconfig ?? "tsconfig.json"), all, read);
   const graph = graphOf(modules, resolve);
-  const values = new Values(parser, resolve, (file) => texts.get(file));
+  const values = new Values(parser, graph, (file) => held.get(file));
   const tables = readTables(map, files, repository, {
     values,
-    graph,
-    files: [...modules.keys()],
-    text,
+    facts: modules,
     helpers: map.tables?.helpers ?? [],
     sql: map.tables?.sql ?? [],
   });
@@ -54,10 +56,8 @@ export function inspect(parser: Parser, map: Architecture, repository: Repositor
     judged.flatMap((file) => {
       const place = places.get(file);
       if (tables === undefined || place?.in !== "subject" || place.part !== "store") return [];
-      const module = values.module(file);
-      if (module === undefined) return [];
-      const fileOf = values.fileOf.bind(values);
-      return [[file, declarationsOf(parser, module, fileOf)] as const];
+      const module = held.get(file);
+      return module === undefined ? [] : [[file, declarationsOf(parser, module)] as const];
     }),
   );
   const judgement = judge({ map, places, modules, graph, tables, stores, unparsed });

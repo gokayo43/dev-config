@@ -1,29 +1,35 @@
 /**
  * Which tables a program built on Drizzle reads and writes: each table
  * followed by object from the `mysqlTable` that declares it, relational
- * queries by the relations declared, and the SQL written as text.
+ * queries by the relations declared, and the SQL written as text. Every place
+ * a table, or something that holds tables, is mentioned is accounted for: it
+ * is a use the reader knows, one that goes nowhere, or it is unread.
  */
 import type { Node } from "oxc-parser";
 
-import type { Helper } from "./map.ts";
-import { bare, type Binding, isFunction, keyOf, lineAt, said, walk } from "./syntax.ts";
+import { Clients } from "./clients.ts";
+import { type At, boundNames, type Module, type ModuleFacts } from "./facts.ts";
+import { Fields } from "./fields.ts";
+import { mayHoldSql, SqlText } from "./sql-text.ts";
+import { bare, type Binding, isFunction, keyOf, said } from "./syntax.ts";
 import {
   calledName,
   type Given,
   givenTo,
-  isNothing,
+  helped,
   names,
   type Program,
   standing,
-  type Stopped,
-  strongest,
   type TableReading,
   type TableUse,
+  Tally,
+  visitEach,
 } from "./tables.ts";
-import { mayHoldSql, SqlText } from "./sql-text.ts";
+import { Types } from "./types.ts";
+import { type Found, moduleOf, type Values } from "./values.ts";
 import { grouped } from "./walks.ts";
-import type { At, Found, Values } from "./values.ts";
 
+/** Each method that writes, with what may follow it to say that it is a builder's. */
 const WRITES = new Map([
   ["insert", ["values", "select"]],
   ["update", ["set"]],
@@ -38,19 +44,20 @@ const JOINS = new Set(
 /** Methods that take a table to name its columns, or the row lock's table, and read none of it. */
 const NAMES = new Set(["select", "selectDistinct", "returning", "for", "groupBy", "orderBy"]);
 const FINDERS = new Set(["findFirst", "findMany"]);
-const BUILDS =
-  /mysqlTable|\.(?:insert|update|delete|from|\w+Join\w*)\(|\bquery\b|findFirst|findMany/;
+/** Makers of tables whose names this reader does not follow. */
+const MAKERS = ["mysqlTableCreator", "mysqlSchema"];
 
-/** What a name of a file stands for, as far as tables go. */
+type Call = Extract<Node, { type: "CallExpression" }>;
+type Member = Extract<Node, { type: "MemberExpression" }>;
+
+/** What an expression stands for, as far as tables go. */
 type Holds =
   | { readonly tables: readonly string[] }
   /** A file taken whole, or a literal, with tables among what it holds. */
-  | { readonly among: readonly string[] }
-  | { readonly query: true }
+  | "collection"
+  /** One of the queries `db.query` offers. */
+  | "query"
   | undefined;
-
-type Call = Extract<Node, { type: "CallExpression" }>;
-type ObjectLiteral = Extract<Node, { type: "ObjectExpression" }>;
 
 export function readDrizzle(program: Program): TableReading {
   return new Drizzle(program).read();
@@ -58,98 +65,92 @@ export function readDrizzle(program: Program): TableReading {
 
 class Drizzle {
   readonly #values: Values;
+  readonly #types: Types;
+  readonly #fields: Fields;
   readonly #program: Program;
-  readonly #uses: TableUse[] = [];
-  readonly #stopped: Stopped[] = [];
-  readonly #holds = new Map<Binding, Holds>();
+  readonly #tally = new Tally();
+  readonly #held = new Map<Binding, Holds>();
   readonly #tables = new Set<string>();
   /** The table each name `db.query` offers stands for; more than one where two tables share the name. */
   readonly #queried = new Map<string, Set<string>>();
   readonly #relations = new Map<string, Map<string, string>>();
   readonly #finds: { readonly at: At; readonly call: Call }[] = [];
 
-  /** Each table by its name in the database, in lower case. */
-  readonly #named = new Map<string, string>();
-  readonly #texts: SqlText;
-
   constructor(program: Program) {
     this.#program = program;
     this.#values = program.values;
-    this.#texts = new SqlText(program.values, {
-      tablesOf: (at) => this.#tablesOf(at),
-      named: this.#named,
-      functions: new Set(program.sql),
-    });
+    this.#types = new Types(program.values);
+    this.#fields = new Fields(program.values, this.#types);
   }
 
   read(): TableReading {
-    const { files, text, sql } = this.#program;
-    const handing = this.#handing();
-    const taking = new Set(
-      this.#program.graph.edges
-        .filter(({ to, runtime }) => runtime && handing.has(to))
-        .map(({ from }) => from),
-    );
-    for (const file of files) {
-      if (!taking.has(file) && !BUILDS.test(text(file)) && !mayHoldSql(text(file), sql)) continue;
-      const module = this.#values.module(file);
-      if (module === undefined) continue;
-      walk(this.#values.parser, module.program, module.top, (node, scope, around) => {
-        const at = { module, scope, node };
-        this.#visit(at, around);
-        this.#texts.visit(at, around.at(-1));
-      });
-    }
-    for (const find of this.#finds) this.#find(find.at, find.call);
-    for (const table of this.#tables) this.#named.set(table.toLowerCase(), table);
-    const written = this.#texts.finish();
+    const modules = this.#opened(this.#handing());
+    const clients = new Clients(this.#values, this.#types, modules);
+    const texts = new SqlText(this.#values, this.#tally, {
+      tablesOf: (at) => this.#tablesOf(at),
+      clients,
+      functions: this.#program.sql,
+    });
+    visitEach(this.#values, modules, (at, around) => {
+      this.#visit(at, around, clients, texts);
+      texts.visit(at, around.at(-1));
+    });
+    for (const { at, call } of this.#finds) this.#find(at, call);
+    texts.finish(new Map([...this.#tables].map((table) => [table.toLowerCase(), table])));
     return {
       tables: this.#tables,
-      uses: [...this.#uses, ...written.uses],
-      unread: [...this.#stopped, ...written.unread],
-      handsOut: (file) => this.#handsOut(file),
+      uses: this.#tally.uses,
+      unread: this.#tally.unread,
+      handsOut: (file) =>
+        new Set(this.#exportsOf(file).flatMap(({ found }) => this.#tablesWithin(found))),
     };
   }
 
-  /** Every file that exports a table, its own or one it hands on. */
+  /** The files that take a table of another, or use a word this reader knows. */
+  #opened(handing: ReadonlySet<string>): Module[] {
+    const taking = new Set(
+      this.#values.graph.edges
+        .filter(({ to, runtime }) => runtime && handing.has(to))
+        .map(({ from }) => from),
+    );
+    const opens = (facts: ModuleFacts): boolean =>
+      WORDS.some((word) => facts.words.has(word)) || mayHoldSql(facts, this.#program.sql);
+    return [...this.#program.facts]
+      .filter(([file, facts]) => taking.has(file) || opens(facts))
+      .map(([file]) => this.#values.module(file))
+      .filter((module) => module !== undefined);
+  }
+
+  /** Every file that exports a table, its own or one it hands on; each table is then a name of `db.query`. */
   #handing(): Set<string> {
-    const { files, text, graph } = this.#program;
     const importers = grouped(
-      graph.edges.filter(({ runtime }) => runtime),
+      this.#values.graph.edges.filter(({ runtime }) => runtime),
       ({ to }) => to,
       ({ from }) => from,
     );
     const handing = new Set<string>();
-    const queue = files.filter((file) => text(file).includes("mysqlTable"));
-    const seen = new Set(queue);
-    for (const file of queue) {
-      const tables = this.#handsOut(file, true);
-      if (tables.size === 0) continue;
-      handing.add(file);
-      for (const importer of importers.get(file) ?? []) {
-        if (!seen.has(importer)) {
-          seen.add(importer);
-          queue.push(importer);
+    const seen = new Set(
+      [...this.#program.facts]
+        .filter(([, { words }]) => words.has("mysqlTable"))
+        .map(([file]) => file),
+    );
+    for (const file of seen) {
+      for (const { name, found } of this.#exportsOf(file)) {
+        const tables = this.#tablesIn(found);
+        if (tables.length > 0) {
+          this.#queried.set(name, new Set([...(this.#queried.get(name) ?? []), ...tables]));
         }
+        if (this.#tablesWithin(found).length > 0) handing.add(file);
       }
+      if (handing.has(file)) for (const each of importers.get(file) ?? []) seen.add(each);
     }
     return handing;
   }
 
-  #handsOut(file: string, named = false): Set<string> {
-    const out = new Set<string>();
-    for (const name of this.#program.graph.exported(file)) {
-      const found = this.#values.exported(file, name);
-      if (found === undefined) continue;
-      const tables = this.#tablesIn(found);
-      if (named && tables.length > 0) {
-        const known = this.#queried.get(name) ?? new Set();
-        for (const table of tables) known.add(table);
-        this.#queried.set(name, known);
-      }
-      for (const table of tables.length > 0 ? tables : this.#among(found)) out.add(table);
-    }
-    return out;
+  #exportsOf(file: string): { readonly name: string; readonly found: Found }[] {
+    return this.#values.graph
+      .exported(file)
+      .flatMap((name) => this.#values.exported(file, name).map((found) => ({ name, found })));
   }
 
   #isLibrary(at: At, name?: string): boolean {
@@ -163,13 +164,9 @@ class Drizzle {
 
   /** The table a `mysqlTable(…)` declares. */
   #declared({ node, ...at }: At): string | undefined {
-    if (
-      node.type !== "CallExpression" ||
-      !this.#isLibrary({ ...at, node: node.callee }, "mysqlTable")
-    ) {
-      return undefined;
-    }
-    const [name] = node.arguments;
+    const isTable =
+      node.type === "CallExpression" && this.#isLibrary({ ...at, node: node.callee }, "mysqlTable");
+    const [name] = isTable ? node.arguments : [];
     return name === undefined ? undefined : keyOf(name, true);
   }
 
@@ -193,50 +190,40 @@ class Drizzle {
     return [...new Set(this.#values.each(at).flatMap((found) => this.#tablesIn(found)))];
   }
 
-  /** The tables a file taken whole, or a literal, holds. */
-  #among(found: Found, depth = 0): string[] {
-    if (depth > 4) return [];
-    const inside = (each: Found): string[] => {
-      const tables = this.#tablesIn(each);
-      return tables.length > 0 ? tables : this.#among(each, depth + 1);
-    };
-    if ("whole" in found) {
-      return this.#program.graph.exported(found.whole).flatMap((name) => {
-        const each = this.#values.exported(found.whole, name);
-        return each === undefined ? [] : inside(each);
-      });
-    }
-    if (!("at" in found)) return [];
-    const { node } = found.at;
-    const held =
-      node.type === "ObjectExpression"
-        ? node.properties.map((each) =>
-            each.type === "SpreadElement" ? each.argument : each.value,
-          )
-        : node.type === "ArrayExpression"
-          ? node.elements.filter((each) => each !== null)
-          : [];
-    return held.flatMap((each) =>
-      this.#values
-        .each({ ...found.at, node: each.type === "SpreadElement" ? each.argument : each })
-        .flatMap(inside),
-    );
+  /** The table something is, or the tables a file taken whole, or a literal, holds. */
+  #tablesWithin(found: Found, seen: ReadonlySet<unknown> = new Set()): string[] {
+    const tables = this.#tablesIn(found);
+    if (tables.length > 0) return tables;
+    const key = "whole" in found ? found.whole : "at" in found ? found.at.node : undefined;
+    if (key === undefined || seen.has(key)) return [];
+    const within = (each: Found): string[] => this.#tablesWithin(each, new Set([...seen, key]));
+    if ("whole" in found) return this.#exportsOf(found.whole).flatMap((each) => within(each.found));
+    const own = "at" in found ? literalParts(found.at.node) : [];
+    const later = this.#values.changes(found).map(({ at }) => at);
+    const at = "at" in found ? found.at : undefined;
+    return [...own.flatMap((node) => (at === undefined ? [] : [{ ...at, node }])), ...later]
+      .flatMap((each) => this.#values.each(each))
+      .flatMap(within);
   }
 
-  /** What a name stands for, worked out once for all its uses. */
-  #held(binding: Binding, at: At): Holds {
-    if (binding.kind !== "import" && binding.kind !== "const") return undefined;
-    if (this.#holds.has(binding)) return this.#holds.get(binding);
-    const tables = this.#tablesOf(at);
-    let holds: Holds;
-    if (tables.length > 0) holds = { tables };
-    else if (this.#path(at).at(-2) === "query") holds = { query: true };
-    else {
-      const among = this.#values.each(at).flatMap((found) => this.#among(found));
-      holds = among.length > 0 ? { among } : undefined;
-    }
-    this.#holds.set(binding, holds);
+  #holds(at: At): Holds {
+    const node = bare(at.node);
+    const binding = node.type === "Identifier" ? at.scope.find(node.name) : undefined;
+    if (binding === undefined) return this.#heldBy(at);
+    if (this.#held.has(binding)) return this.#held.get(binding);
+    const holds = this.#heldBy(at);
+    this.#held.set(binding, holds);
     return holds;
+  }
+
+  #heldBy(at: At): Holds {
+    const tables = this.#tablesOf(at);
+    if (tables.length > 0) return { tables };
+    if (this.#path(at).at(-2) === "query") return "query";
+    const isCollection = this.#values
+      .each(at)
+      .some((found) => this.#tablesWithin(found).length > 0);
+    return isCollection ? "collection" : undefined;
   }
 
   /** The keys that lead to an expression, through the constants it is taken apart into: `db.query.books` is `query`, `books`. */
@@ -249,115 +236,241 @@ class Drizzle {
         keyOf(node.property, node.computed) ?? "",
       ];
     }
-    if (node.type !== "Identifier") return [];
-    const binding = at.scope.find(node.name);
-    if (binding?.kind !== "const" || binding.value === undefined || binding.path === undefined)
-      return [];
+    const binding = node.type === "Identifier" ? at.scope.find(node.name) : undefined;
+    const isOne = binding?.kind === "const" || binding?.kind === "variable";
+    if (!isOne || binding.value === undefined || binding.path === undefined) return [];
     return [
       ...this.#path({ module: at.module, scope: binding.scope, node: binding.value }, depth + 1),
       ...binding.path,
     ];
   }
 
-  #visit(at: At, around: readonly Node[]): void {
+  #visit(at: At, around: readonly Node[], clients: Clients, texts: SqlText): void {
     const { node } = at;
     switch (node.type) {
       case "Identifier":
-        this.#name(at, node.name, around);
+      case "ThisExpression":
+        if (!names(node, around)) this.#mention(at, this.#holds(at), around);
+        return;
+      case "ImportExpression":
+        this.#mention(at, this.#holds(at), around);
         return;
       case "MemberExpression":
-        this.#member(at, node, around);
+        this.#member(at, node, around, clients);
         return;
       case "CallExpression":
-        this.#call(at, node, around);
+        this.#call(at, node, around, clients, texts);
         return;
       default:
     }
   }
 
-  #name(at: At, name: string, around: readonly Node[]): void {
-    if (names(at.node, around)) return;
-    const binding = at.scope.find(name);
-    const held = binding === undefined ? undefined : this.#held(binding, at);
-    if (held === undefined) return;
-    if ("tables" in held) this.#mention(at, held.tables, around);
-    else if ("query" in held) this.#handed(at, around);
-    else this.#whole(at, held.among, around);
-  }
-
-  #member(
-    at: At,
-    node: Extract<Node, { type: "MemberExpression" }>,
-    around: readonly Node[],
-  ): void {
-    const root = rootOf(node);
-    const binding = root === undefined ? undefined : at.scope.find(root.name);
-    const held =
-      binding === undefined ? undefined : this.#held(binding, { ...at, node: root ?? node });
-    if (held !== undefined && "among" in held) {
-      const tables = this.#tablesOf(at);
-      if (tables.length > 0) this.#mention(at, tables, around);
+  #member(at: At, node: Member, around: readonly Node[], clients: Clients): void {
+    const object = { ...at, node: node.object };
+    if (this.#holdsAny(object)) {
+      if (this.#holds(object) !== "collection") return;
+      const holds = this.#holds(at);
+      const key = keyOf(node.property, node.computed);
+      const isLost = this.#values.each(at).some((each) => "at" in each && each.at.node === node);
+      if (holds !== undefined) this.#mention(at, holds, around);
+      // A method of a list, a key worked out as the program runs or one the text does not show may hand out any of them.
+      else if (isLost && key !== "length") this.#tally.stop(at);
       return;
     }
-    if (this.#path({ ...at, node: node.object }).at(-1) !== "query") return;
+    this.#ofQuery(at, node, around, clients);
+  }
+
+  /** A member of a client's `query`, of one of the queries in it, or `query` itself. */
+  #ofQuery(at: At, node: Member, around: readonly Node[], clients: Clients): void {
+    const object = { ...at, node: node.object };
     const key = keyOf(node.property, node.computed);
+    const path = this.#path(object);
+    if (path.at(-1) === "query") {
+      this.#queries(at, node, key, around, clients);
+      return;
+    }
+    const isFinder =
+      path.at(-2) === "query" && FINDERS.has(key ?? "") && this.#queried.has(path.at(-1) ?? "");
+    if (!isFinder && (key !== "query" || !clients.is(object))) return;
+    const { parent, child } = standing(node, around);
+    const isCalled = parent?.type === "CallExpression" && parent.callee === child;
+    const isOwner = parent?.type === "MemberExpression" && parent.object === child;
+    if (isCalled || (!isFinder && (isOwner || this.#isNamed(at, "query", parent)))) return;
+    this.#tally.stop(at);
+  }
+
+  /** Whether what a member stands on may hold a table at all, told from the name the whole of it begins with. */
+  #holdsAny(at: At): boolean {
+    let root = bare(at.node);
+    while (root.type === "MemberExpression") root = bare(root.object);
+    const isStart =
+      root.type === "Identifier" ||
+      root.type === "ThisExpression" ||
+      moduleOf(root, at.scope) !== undefined;
+    const holds = isStart ? this.#holds({ ...at, node: root }) : undefined;
+    return holds !== undefined && holds !== "query";
+  }
+
+  /** One of the queries of `db.query`. */
+  #queries(
+    at: At,
+    node: Member,
+    key: string | undefined,
+    around: readonly Node[],
+    clients: Clients,
+  ): void {
     if (key === undefined) {
-      if (this.#queried.size > 0 && FINDERS.has(this.#nextKey(node, around) ?? "")) {
-        this.#stop(at, said(node));
-      }
+      const isFound = chained(node, around).some((each) => FINDERS.has(each));
+      const owner = bare(node.object);
+      const isAsked =
+        owner.type === "MemberExpression" && clients.is({ ...at, node: owner.object });
+      if (this.#queried.size > 0 && (isFound || isAsked)) this.#tally.stop(at);
       return;
     }
     const tables = this.#queried.get(key);
     if (tables === undefined) return;
     const [only] = tables;
-    if (tables.size > 1 || only === undefined) this.#stop(at, said(node));
+    if (tables.size > 1 || only === undefined) this.#tally.stop(at);
     else {
-      this.#use(at, only, "read");
-      this.#handed(at, around);
+      this.#tally.use(at, only, "read");
+      this.#mention(at, "query", around);
     }
   }
 
-  /** The key taken of what is written here, where one is. */
-  #nextKey(node: Node, around: readonly Node[]): string | undefined {
-    const { parent, child } = standing(node, around);
-    return parent?.type === "MemberExpression" && parent.object === child
-      ? keyOf(parent.property, parent.computed)
-      : undefined;
+  /** One place where a table, a collection or a query stands: what is done with it there. */
+  #mention(at: At, holds: Holds, around: readonly Node[]): void {
+    if (holds === undefined) return;
+    const { parent, child, depth } = standing(at.node, around);
+    const isOwner = parent?.type === "MemberExpression" && parent.object === child;
+    if (holds === "query") {
+      if (!isOwner && !this.#isNamed(at, holds, parent)) this.#tally.stop(at);
+      return;
+    }
+    const tables = holds === "collection" ? [] : holds.tables;
+    if (isOwner) {
+      if (tables.length > 0) this.#column(at, tables, parent, around.slice(0, depth));
+      return;
+    }
+    const isText =
+      parent?.type === "TemplateLiteral" &&
+      around[depth - 1]?.type === "TaggedTemplateExpression" &&
+      tables.length > 0;
+    if (isText || this.#rests(at, holds, parent, child, around.slice(0, depth))) return;
+    const given = givenTo(at.node, around);
+    if (given === undefined) {
+      if (!this.#isKept(at, holds, around)) this.#tally.stop(at);
+      return;
+    }
+    this.#given(at, tables, given, around);
   }
 
-  /** A relational query that is not run where it stands. */
-  #handed(at: At, around: readonly Node[]): void {
-    const { parent, child } = standing(at.node, around);
-    const isUsed =
-      (parent?.type === "MemberExpression" && parent.object === child) ||
-      (parent?.type === "VariableDeclarator" && parent.init === child);
-    if (!isUsed) this.#stop(at, said(at.node));
+  /** A table, or with none named a collection, that a call takes. */
+  #given(at: At, tables: readonly string[], given: Given, around: readonly Node[]): void {
+    const callee = { ...at, node: given.call.callee };
+    const isWhole = tables.length === 0;
+    const does = isWhole
+      ? undefined
+      : (methodOf(given) ?? helped(this.#program.helpers, given, at));
+    if (does !== undefined) {
+      for (const table of tables) this.#tally.use(at, table, does);
+      return;
+    }
+    const isHarmless = isWhole
+      ? this.#isLibrary(callee, "drizzle")
+      : this.#isHarmless(given, callee, around);
+    if (!isHarmless) this.#tally.stop(at, said(given.call));
   }
 
-  #use({ module, node }: At, table: string, does: TableUse["does"]): void {
-    const line = lineAt(module.text, node.start);
-    this.#uses.push({ from: module.file, line, at: node.start, table, does });
+  /** A column of a table: a foreign key where another table's declaration names it. */
+  #column(at: At, tables: readonly string[], column: Node, around: readonly Node[]): void {
+    const own = around
+      .map((each) => this.#declared({ ...at, node: each }))
+      .find((each) => each !== undefined);
+    if (own !== undefined) {
+      for (const table of tables) if (table !== own) this.#tally.use(at, table, "key");
+      return;
+    }
+    const does = helped(this.#program.helpers, givenTo(column, around), at, "column");
+    if (does !== undefined) for (const table of tables) this.#tally.use(at, table, does);
   }
 
-  #stop({ module, node }: At, text: string): void {
-    this.#stopped.push({ from: module.file, line: lineAt(module.text, node.start), text });
+  #isHarmless({ call }: Given, callee: At, around: readonly Node[]): boolean {
+    const node = bare(call.callee);
+    if (node.type === "MemberExpression") {
+      if (NAMES.has(keyOf(node.property, node.computed) ?? "")) return true;
+    }
+    if (this.#isLibrary(callee)) return true;
+    // `one(authors)` and `many(loans)`, which `relations` hands to the function it is given.
+    return (
+      ["one", "many"].includes(calledName(node, callee) ?? "") &&
+      around.some((each) => this.#isRelations({ ...callee, node: each }))
+    );
   }
 
-  #helper(given: Given | undefined, at: At, column: boolean): Helper["does"] | undefined {
-    if (given === undefined) return undefined;
-    const name = calledName(given.call.callee, at);
-    const entries = this.#program.helpers.filter((helper) => {
-      if (helper.name !== name) return false;
-      const { table } = helper;
-      if ("columnOf" in table) {
-        return column && given.keys.length === 0 && table.columnOf === given.argument;
-      }
-      if (column) return false;
-      return "key" in table
-        ? given.keys.length === 1 && given.keys[0] === table.key
-        : given.keys.length === 0 && table.argument === given.argument;
+  /** Whether a value goes nowhere from here but to a name, each use of which is met in its turn. */
+  #rests(
+    at: At,
+    holds: Holds,
+    parent: Node | undefined,
+    child: Node,
+    around: readonly Node[],
+  ): boolean {
+    switch (parent?.type) {
+      case "VariableDeclarator":
+        return parent.init === child && !isInNamespace(around) && this.#isNamed(at, holds, parent);
+      case "AssignmentExpression":
+        return (
+          parent.right === child &&
+          parent.operator === "=" &&
+          parent.left.type === "Identifier" &&
+          at.scope.find(parent.left.name) !== undefined &&
+          around.at(-1)?.type === "ExpressionStatement"
+        );
+      case "ConditionalExpression":
+      case "IfStatement":
+        return parent.test === child;
+      case "LogicalExpression":
+        return parent.operator === "&&" && parent.left === child;
+      case "ExportSpecifier":
+      case "ExportDefaultDeclaration":
+      case "ExpressionStatement":
+      case "BinaryExpression":
+      case "UnaryExpression":
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** Whether a declaration gives what it holds to names this reader follows, taken out by their literal keys. */
+  #isNamed(at: At, holds: Holds, parent: Node | undefined): boolean {
+    if (parent?.type !== "VariableDeclarator") return false;
+    // What is taken out of a table is a column.
+    if (parent.id.type === "Identifier" || typeof holds === "object") return true;
+    return boundNames(parent.id).every((name) => {
+      const binding = at.scope.find(name);
+      if (binding?.path === undefined) return false;
+      if (holds !== "collection") return true;
+      return this.#values
+        .named({ binding, module: at.module })
+        .every((each) => !("binding" in each) || each.binding !== binding);
     });
-    return strongest(entries);
+  }
+
+  /** Whether a value is written into a literal that rests. */
+  #isKept(at: At, holds: Holds, around: readonly Node[]): boolean {
+    let { parent, child, depth } = standing(at.node, around);
+    let isInside = false;
+    while (
+      parent?.type === "ObjectExpression" ||
+      parent?.type === "ArrayExpression" ||
+      parent?.type === "SpreadElement" ||
+      (parent?.type === "Property" && parent.value === child)
+    ) {
+      isInside = true;
+      ({ parent, child, depth } = standing(parent, around.slice(0, depth)));
+    }
+    return isInside && this.#rests(at, holds, parent, child, around.slice(0, depth));
   }
 
   #isRelations({ node, ...at }: At): boolean {
@@ -366,100 +479,49 @@ class Drizzle {
     );
   }
 
-  /** One place a table stands: what is done with it there. */
-  #mention(at: At, tables: readonly string[], around: readonly Node[]): void {
-    const { parent, child, depth } = standing(at.node, around);
-    if (around.some((each) => this.#isRelations({ ...at, node: each }))) return;
-    const declares = around.find((each) => this.#declared({ ...at, node: each }) !== undefined);
-    if (declares !== undefined) {
-      const own = this.#declared({ ...at, node: declares });
-      for (const table of tables) if (table !== own) this.#use(at, table, "key");
-      return;
-    }
-    if (parent?.type === "MemberExpression" && parent.object === child) {
-      const does = this.#helper(givenTo(parent, around.slice(0, depth)), at, true);
-      if (does !== undefined) for (const table of tables) this.#use(at, table, does);
-      return;
-    }
-    if (stays(parent, child, around[depth - 1])) return;
-    const given = givenTo(at.node, around);
-    if (given === undefined) {
-      if (!isKept(at.node, around)) this.#stop(at, said(at.node));
-      return;
-    }
-    const does = this.#method(given) ?? this.#helper(given, at, false);
-    if (does !== undefined) for (const table of tables) this.#use(at, table, does);
-    else if (!this.#isHarmless(given, at)) this.#stop(at, said(given.call));
-  }
-
-  #method({ call, argument, keys }: Given): "read" | "write" | undefined {
-    const callee = bare(call.callee);
-    if (callee.type !== "MemberExpression" || argument !== 1 || keys.length > 0) return undefined;
-    const name = keyOf(callee.property, callee.computed) ?? "";
-    if (WRITES.has(name)) return "write";
-    return name === "from" || name === "$count" || JOINS.has(name) ? "read" : undefined;
-  }
-
-  #isHarmless({ call }: Given, at: At): boolean {
-    const callee = bare(call.callee);
-    return (
-      (callee.type === "MemberExpression" &&
-        NAMES.has(keyOf(callee.property, callee.computed) ?? "")) ||
-      this.#isLibrary({ ...at, node: callee })
-    );
-  }
-
-  /** A file or a literal with tables in it, named as a whole. */
-  #whole(at: At, among: readonly string[], around: readonly Node[]): void {
-    const { parent, child, depth } = standing(at.node, around);
-    if (parent?.type === "MemberExpression" && parent.object === child) {
-      if (keyOf(parent.property, parent.computed) === undefined && among.length > 0) {
-        this.#stop(at, said(parent));
+  #call(at: At, node: Call, around: readonly Node[], clients: Clients, texts: SqlText): void {
+    const callee = { ...at, node: node.callee };
+    if (this.#isLibrary(callee)) {
+      if (MAKERS.some((name) => this.#isLibrary(callee, name))) this.#tally.stop(at);
+      if (this.#isRelations(at)) this.#relate(at, node);
+      if (this.#isLibrary(callee, "mysqlTable")) {
+        const name = this.#declared(at);
+        if (name === undefined) this.#tally.stop(at);
+        else this.#tables.add(name);
       }
+      const tables = this.#tablesIn({ at, names: [] });
+      if (tables.length > 0) this.#mention(at, { tables }, around);
       return;
     }
-    if (stays(parent, child, around[depth - 1]) || isKept(at.node, around)) return;
-    const given = givenTo(at.node, around);
-    if (given === undefined) this.#stop(at, said(at.node));
-    else if (!this.#isHarmless(given, at)) this.#stop(at, said(given.call));
+    if (moduleOf(node, at.scope) !== undefined) {
+      this.#mention(at, this.#holds(at), around);
+      return;
+    }
+    const written = bare(node.callee);
+    if (written.type !== "MemberExpression") return;
+    const name = keyOf(written.property, written.computed) ?? "";
+    const receiver = { ...at, node: written.object };
+    if (FINDERS.has(name)) this.#finds.push({ at, call: node });
+    else if (this.#isBuilder(name, node, receiver, around)) {
+      const [table] = node.arguments;
+      if (table !== undefined) this.#built(at, name, { ...at, node: table }, texts);
+    }
   }
 
-  #call(at: At, node: Call, around: readonly Node[]): void {
-    if (this.#isLibrary({ ...at, node: node.callee }, "mysqlTable")) {
-      const name = this.#declared(at);
-      if (name === undefined) this.#stop(at, said(node));
-      else this.#tables.add(name);
-      return;
-    }
-    if (this.#isAlias({ ...at, node: node.callee })) {
-      this.#mention(at, this.#tablesOf(at), around);
-      return;
-    }
-    if (this.#isRelations(at)) {
-      this.#relate(at, node);
-      return;
-    }
-    const callee = bare(node.callee);
-    if (callee.type !== "MemberExpression") return;
-    const name = keyOf(callee.property, callee.computed) ?? "";
-    if (FINDERS.has(name)) this.#finds.push({ at, call: node });
-    else this.#builder(at, node, name, callee.object, around);
+  #isBuilder(name: string, node: Call, receiver: At, around: readonly Node[]): boolean {
+    if (JOINS.has(name)) return true;
+    if (name === "from") return this.#startsSelect(receiver);
+    const then = WRITES.get(name);
+    if (then === undefined) return false;
+    const after = chained(node, around);
+    return then.some((each) => after.includes(each));
   }
 
   /** A builder's method given something the text does not say is a table. */
-  #builder(at: At, node: Call, name: string, receiver: Node, around: readonly Node[]): void {
-    const [table] = node.arguments;
-    if (table === undefined) return;
-    const then = WRITES.get(name);
-    const builds =
-      JOINS.has(name) ||
-      (name === "from" && startsSelect(receiver)) ||
-      (then?.includes(this.#nextKey(node, around) ?? "") ?? false);
-    if (!builds || this.#tablesOf({ ...at, node: table }).length > 0) return;
-    const given = { ...at, node: table };
-    if (this.#texts.table(given)) return;
-    const known = this.#values.each(given).every((found) => this.#isQueryValue(found));
-    if (!known) this.#stop(at, `${name}(${said(table)})`);
+  #built(at: At, name: string, table: At, texts: SqlText): void {
+    if (this.#tablesOf(table).length > 0 || texts.table(table)) return;
+    const isKnown = this.#values.each(table).every((found) => this.#isQueryValue(found));
+    if (!isKnown) this.#tally.stop(at, `${name}(${said(table.node)})`);
   }
 
   /** A query under a name, `(…).as("recent")`, which is read where it is built. */
@@ -475,6 +537,19 @@ class Drizzle {
     return answers.length > 0 && answers.every((answer) => this.#isQueryValue(answer, depth + 1));
   }
 
+  /** Whether a chain of calls begins with `select`: `Array.from` and its like begin with none. */
+  #startsSelect(receiver: At): boolean {
+    const found = this.#values.follow(receiver);
+    let node = "at" in found ? found.at.node : receiver.node;
+    while (node.type === "CallExpression" || node.type === "MemberExpression") {
+      if (node.type === "MemberExpression") {
+        if ((keyOf(node.property, node.computed) ?? "").startsWith("select")) return true;
+        node = bare(node.object);
+      } else node = bare(node.callee);
+    }
+    return false;
+  }
+
   /** `relations(books, ({ one }) => ({ author: one(authors, …) }))`. */
   #relate(at: At, node: Call): void {
     const [subject, declares] = node.arguments;
@@ -484,16 +559,13 @@ class Drizzle {
     for (const table of this.#tablesOf({ ...at, node: subject })) {
       const known = this.#relations.get(table) ?? new Map<string, string>();
       this.#relations.set(table, known);
-      for (const answer of this.#values.returned(fn.at)) {
-        const object = bare(answer.node);
-        if (object.type !== "ObjectExpression") continue;
-        for (const each of object.properties) {
-          if (each.type === "SpreadElement" || each.value.type !== "CallExpression") continue;
-          const [other] = each.value.arguments;
-          const key = keyOf(each.key, each.computed);
-          const [target] = other === undefined ? [] : this.#tablesOf({ ...answer, node: other });
-          if (key !== undefined && target !== undefined) known.set(key, target);
-        }
+      for (const { key, value } of this.#values
+        .returned(fn.at)
+        .flatMap((answer) => this.#fields.of(answer).fields)) {
+        const made = bare(value.node);
+        const [other] = made.type === "CallExpression" ? made.arguments : [];
+        const [target] = other === undefined ? [] : this.#tablesOf({ ...value, node: other });
+        if (target !== undefined) known.set(key, target);
       }
     }
   }
@@ -506,123 +578,80 @@ class Drizzle {
     const tables = path.at(-2) === "query" ? this.#queried.get(path.at(-1) ?? "") : undefined;
     const [table] = tables ?? [];
     if (table === undefined) {
-      this.#stop(at, said(callee));
+      this.#tally.stop(at, said(callee));
       return;
     }
-    this.#use(at, table, "read");
+    this.#tally.use(at, table, "read");
     const [options] = call.arguments;
     if (options !== undefined) this.#options(at, table, { ...at, node: options });
   }
 
   #options(from: At, table: string, options: At): void {
-    this.#objects(from, options, (object, at) => {
-      for (const each of object.properties) {
-        if (each.type === "SpreadElement")
-          this.#options(from, table, { ...at, node: each.argument });
-        else if (keyOf(each.key, each.computed) === "with") {
-          this.#with(from, table, { ...at, node: each.value });
-        }
-      }
-    });
-  }
-
-  #with(from: At, table: string, relations: At): void {
-    this.#objects(from, relations, (object, at) => {
-      for (const each of object.properties) {
-        if (each.type === "SpreadElement") {
-          this.#with(from, table, { ...at, node: each.argument });
-          continue;
-        }
-        const key = keyOf(each.key, each.computed);
-        const target = key === undefined ? undefined : this.#relations.get(table)?.get(key);
-        if (target === undefined) this.#stop(from, `with ${key ?? said(each.key)} of ${table}`);
+    const { fields, lost } = this.#fields.of(options);
+    for (const { text, keys } of lost) {
+      if (keys === undefined || keys.has("with")) this.#tally.stop(from, text);
+    }
+    for (const { key, value } of fields) {
+      if (key !== "with") continue;
+      const relations = this.#fields.of(value);
+      for (const { text } of relations.lost) this.#tally.stop(from, `with ${text} of ${table}`);
+      for (const each of relations.fields) {
+        const target = this.#relations.get(table)?.get(each.key);
+        if (target === undefined) this.#tally.stop(from, `with ${each.key} of ${table}`);
         else {
-          this.#use(from, target, "read");
-          this.#options(from, target, { ...at, node: each.value });
+          this.#tally.use(from, target, "read");
+          this.#options(from, target, each.value);
         }
       }
-    });
-  }
-
-  /** Each object an expression may be; what is neither one nor nothing at all is stopped at. */
-  #objects(from: At, at: At, each: (object: ObjectLiteral, at: At) => void): void {
-    for (const found of this.#values.each(at)) {
-      if ("at" in found && found.at.node.type === "ObjectExpression") each(found.at.node, found.at);
-      else if (!isNothing(found) && !namesNoWith(found)) this.#stop(from, said(at.node));
     }
   }
 }
 
-/** Whether the type of a name says that a query's options hold no relation. */
-function namesNoWith(found: Found): boolean {
-  if (!("binding" in found) || found.binding.type?.type !== "TSTypeLiteral") return false;
-  return found.binding.type.members.every(
-    (each) =>
-      each.type === "TSPropertySignature" &&
-      !["with", undefined].includes(keyOf(each.key, each.computed)),
-  );
+/** The words a file uses that this reader looks for. */
+const WORDS = [
+  ...WRITES.keys(),
+  ...JOINS,
+  ...FINDERS,
+  ...MAKERS,
+  "mysqlTable",
+  "from",
+  "query",
+  "$count",
+];
+
+/** What a call of the builder does with the table it is given. */
+function methodOf({ call, argument, keys }: Given): TableUse["does"] | undefined {
+  const callee = bare(call.callee);
+  if (callee.type !== "MemberExpression" || argument !== 1 || keys.length > 0) return undefined;
+  const name = keyOf(callee.property, callee.computed) ?? "";
+  if (WRITES.has(name)) return "write";
+  return name === "from" || name === "$count" || JOINS.has(name) ? "read" : undefined;
 }
 
-function rootOf(node: Node): Extract<Node, { type: "Identifier" }> | undefined {
-  let at = bare(node);
-  while (at.type === "MemberExpression") at = bare(at.object);
-  return at.type === "Identifier" ? at : undefined;
+/** What a literal holds, each part by itself. */
+function literalParts(node: Node): Node[] {
+  const held =
+    node.type === "ObjectExpression"
+      ? node.properties.map((each) => (each.type === "SpreadElement" ? each : each.value))
+      : node.type === "ArrayExpression"
+        ? node.elements.filter((each) => each !== null)
+        : [];
+  return held.map((each) => (each.type === "SpreadElement" ? each.argument : each));
 }
 
-/** The places a value may stand in and go nowhere: named by a constant, exported, compared, tested, or in SQL, which is read as text. */
-function stays(parent: Node | undefined, child: Node, around: Node | undefined): boolean {
-  switch (parent?.type) {
-    case "VariableDeclarator":
-      return (
-        around?.type === "VariableDeclaration" && around.kind === "const" && parent.init === child
-      );
-    case "TemplateLiteral":
-      return around?.type === "TaggedTemplateExpression";
-    case "ConditionalExpression":
-    case "IfStatement":
-      return parent.test === child;
-    case "LogicalExpression":
-      return parent.operator === "&&" && parent.left === child;
-    case "ExportSpecifier":
-    case "ExportDefaultDeclaration":
-    case "ExpressionStatement":
-    case "BinaryExpression":
-    case "UnaryExpression":
-      return true;
-    default:
-      return false;
-  }
-}
-
-/** Whether a value is written into a literal a constant holds, where each use of the constant is met in its turn. */
-function isKept(node: Node, around: readonly Node[]): boolean {
-  let { parent, child, depth } = standing(node, around);
-  let inside = false;
-  while (
-    parent?.type === "ObjectExpression" ||
-    parent?.type === "ArrayExpression" ||
-    parent?.type === "SpreadElement" ||
-    (parent?.type === "Property" && parent.value === child)
-  ) {
-    inside = true;
-    ({ parent, child, depth } = standing(parent, around.slice(0, depth)));
-  }
-  return (
-    inside &&
-    (parent?.type === "ExportDefaultDeclaration" || stays(parent, child, around[depth - 1]))
-  );
-}
-
-/** Whether a chain of calls begins with `select`: `Array.from` and its like begin with none. */
-function startsSelect(receiver: Node): boolean {
-  let at = bare(receiver);
+/** The names taken one after another of what is written here: `values`, `returning` for `insert(…).values(…).returning()`. */
+function chained(node: Node, around: readonly Node[]): string[] {
+  const taken: string[] = [];
+  let at = standing(node, around);
   for (;;) {
-    if (at.type === "CallExpression") {
-      const callee = bare(at.callee);
-      if (callee.type !== "MemberExpression") return false;
-      if ((keyOf(callee.property, callee.computed) ?? "").startsWith("select")) return true;
-      at = bare(callee.object);
-    } else if (at.type === "MemberExpression") at = bare(at.object);
-    else return false;
+    const { parent, child, depth } = at;
+    if (parent?.type === "MemberExpression" && parent.object === child) {
+      taken.push(keyOf(parent.property, parent.computed) ?? "");
+    } else if (parent?.type !== "CallExpression" || parent.callee !== child) return taken;
+    at = standing(parent, around.slice(0, depth));
   }
 }
+
+/** Whether a declaration is one a TypeScript namespace hands out, under a name this reader does not follow. */
+const isInNamespace = (around: readonly Node[]): boolean =>
+  around.at(-2)?.type === "ExportNamedDeclaration" && around.at(-3)?.type === "TSModuleBlock";

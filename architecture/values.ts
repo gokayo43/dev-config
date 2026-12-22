@@ -1,220 +1,307 @@
 /**
  * What an expression comes to, as far as the text says: names are followed
- * through constants, destructuring, object literals and imports to the
- * expression they stand for, in whichever file that is.
+ * through what they are given, taken apart, imported and handed out to the
+ * expressions they stand for, in whichever file those are.
  */
-import type { Node, Program } from "oxc-parser";
+import type { Node } from "oxc-parser";
 
-import { type Exports, exportsOf } from "./facts.ts";
-import type { Resolve } from "./imports.ts";
+import type { At, Module } from "./facts.ts";
+import type { Declared, Graph } from "./imports.ts";
 import {
   bare,
   type Binding,
+  type Call,
+  type Class,
   isFunction,
   keyOf,
   type Parser,
   type Scope,
   scopeWithin,
-  topScope,
 } from "./syntax.ts";
 
-/** One file held open while tables are read. */
-export interface Module {
-  readonly file: string;
-  readonly text: string;
-  readonly program: Program;
-  readonly top: Scope;
-  readonly exports: Exports;
-}
-
-/** An expression in its file, with the names it sees. */
-export interface At {
+/** A name, in the file that binds it. */
+export interface Named {
+  readonly binding: Binding;
   readonly module: Module;
-  readonly scope: Scope;
-  readonly node: Node;
 }
 
 /** What following an expression ends at. */
 export type Found =
-  /** An expression that is no name: a literal, a call, a function. */
-  | { readonly at: At }
+  /** An expression that is no name, a literal, a call or a function, with the names that led to it. */
+  | { readonly at: At; readonly names: readonly Named[] }
   /** The whole of a file of the repository. */
   | { readonly whole: string }
   /** A name of a package, `*` for the whole of it, `sql.raw` for a member of a name. */
   | { readonly package: string; readonly name: string }
-  /** A name whose value the text does not say: a parameter, a `let`. */
-  | { readonly binding: Binding; readonly module: Module }
+  /** A name whose value the text does not say: a parameter, what a loop hands out. */
+  | Named
   /** A name nothing in the file binds. */
   | { readonly global: string };
 
+/** What is done to a name's value after its declaration, wherever that is written. */
+export interface Changed {
+  readonly does: "lay" | "add";
+  readonly at: At;
+}
+
+const isClass = (node: Node): node is Class =>
+  node.type === "ClassDeclaration" || node.type === "ClassExpression";
+
 export class Values {
   readonly parser: Parser;
-  readonly #open = new Map<string, Module | undefined>();
-  readonly #resolve: Resolve;
-  readonly #read: (file: string) => string | undefined;
+  readonly graph: Graph;
+  readonly #open: (file: string) => Module | undefined;
+  readonly #known = new WeakMap<Node, readonly Found[]>();
+  readonly #held = new WeakMap<Binding, readonly Found[]>();
+  /** What is being followed right now, so that a value built from itself ends. */
+  readonly #busy: { readonly node: Node | Binding; readonly key: string }[] = [];
+  /** How often a value led back to itself: an answer such a turn was cut from is not the whole one, and is not kept. */
+  #turns = 0;
 
-  constructor(parser: Parser, resolve: Resolve, read: (file: string) => string | undefined) {
+  constructor(parser: Parser, graph: Graph, open: (file: string) => Module | undefined) {
     this.parser = parser;
-    this.#resolve = resolve;
-    this.#read = read;
+    this.graph = graph;
+    this.#open = open;
   }
 
   module(file: string): Module | undefined {
-    if (this.#open.has(file)) return this.#open.get(file);
-    const text = this.#read(file);
-    const program = text === undefined ? undefined : this.parser.parse(file, text);
-    let opened: Module | undefined;
-    if (text !== undefined && program !== undefined) {
-      const top = topScope(program);
-      opened = { file, text, program, top, exports: exportsOf(program, top) };
+    return this.#open(file);
+  }
+
+  /** The one thing `at` comes to; the expression itself where that is several or none. */
+  follow(at: At): Found {
+    const [found, ...more] = this.each(at);
+    return found !== undefined && more.length === 0 ? found : hereOf(at);
+  }
+
+  /** Everything an expression may come to: both sides of a condition, each value a name is given. */
+  each(at: At): readonly Found[] {
+    const found = this.#each(at);
+    return found.length === 0 ? [hereOf(at)] : found;
+  }
+
+  /** Answers with what `work` does, and with nothing where this very question is still being answered. */
+  #once<T>(node: Node | Binding, key: string, work: () => readonly T[]): readonly T[] {
+    if (this.#busy.some((each) => each.node === node && each.key === key)) {
+      this.#turns += 1;
+      return [];
     }
-    this.#open.set(file, opened);
-    return opened;
+    this.#busy.push({ node, key });
+    try {
+      return work();
+    } finally {
+      this.#busy.pop();
+    }
   }
 
-  /** The file a specifier lands on, where it is one of the repository's. */
-  fileOf(from: string, specifier: string): string | undefined {
-    const to = this.#resolve(from, specifier);
-    return "file" in to ? to.file : undefined;
-  }
-
-  /** What `node` comes to. */
-  follow(at: At, through: readonly Node[] = []): Found {
+  #each(at: At): readonly Found[] {
     const node = bare(at.node);
-    const here: At = { ...at, node };
-    if (through.includes(node)) return { at: here };
-    const next = [...through, node];
-    switch (node.type) {
-      case "Identifier": {
-        const binding = at.scope.find(node.name);
-        return binding === undefined
-          ? { global: node.name }
-          : this.#bound(binding, at.module, next);
-      }
-      case "MemberExpression": {
-        const key = keyOf(node.property, node.computed);
-        return (
-          (key === undefined
-            ? undefined
-            : this.#member(this.follow({ ...at, node: node.object }, next), key, next)) ?? {
-            at: here,
-          }
-        );
-      }
-      case "ImportExpression": {
-        const specifier = keyOf(node.source, true);
-        return specifier === undefined
-          ? { at: here }
-          : this.#imported(at.module.file, specifier, "*", next);
-      }
-      default:
-        return { at: here };
-    }
-  }
-
-  #bound(binding: Binding, module: Module, through: readonly Node[]): Found {
-    const { kind, from, value, path, node } = binding;
-    if (from !== undefined) return this.#imported(module.file, from.specifier, from.name, through);
-    if (kind === "function" && node !== undefined) {
-      return { at: { module, scope: binding.scope, node } };
-    }
-    if (kind !== "const" || value === undefined || path === undefined) return { binding, module };
-    let found = this.follow({ module, scope: binding.scope, node: value }, through);
-    for (const key of path) {
-      const member = this.#member(found, key, through);
-      if (member === undefined) return { binding, module };
-      found = member;
-    }
+    const known = this.#known.get(node);
+    if (known !== undefined) return known;
+    const turns = this.#turns;
+    const found = this.#once(node, "", () => this.#comesTo({ ...at, node }, node));
+    if (this.#turns === turns) this.#known.set(node, found);
     return found;
   }
 
-  #member(owner: Found, key: string, through: readonly Node[]): Found | undefined {
-    if ("whole" in owner) return this.exported(owner.whole, key, through);
-    if ("package" in owner) {
-      const plain = owner.name === "*" || owner.name === "default";
-      return { package: owner.package, name: plain ? key : `${owner.name}.${key}` };
+  #comesTo(at: At, node: Node): readonly Found[] {
+    const inner = (each: Node): readonly Found[] => this.#each({ ...at, node: each });
+    switch (node.type) {
+      case "ConditionalExpression":
+        return [...inner(node.consequent), ...inner(node.alternate)];
+      case "LogicalExpression":
+        // The left of `&&` is the answer only where it is nothing.
+        return [...(node.operator === "&&" ? [] : inner(node.left)), ...inner(node.right)];
+      case "AssignmentExpression":
+        return node.operator === "=" ? inner(node.right) : [hereOf(at)];
+      case "Identifier":
+      case "ThisExpression": {
+        const name = node.type === "Identifier" ? node.name : "this";
+        const binding = at.scope.find(name);
+        return binding === undefined
+          ? [{ global: name }]
+          : this.named({ binding, module: at.module });
+      }
+      case "MemberExpression": {
+        const key = keyOf(node.property, node.computed);
+        if (key === undefined) return [hereOf(at)];
+        return inner(node.object).flatMap((owner) => {
+          const members = this.members(owner, key);
+          return members.length === 0 ? [hereOf(at)] : members;
+        });
+      }
+      case "ImportExpression":
+      case "CallExpression": {
+        const specifier = moduleOf(node, at.scope);
+        return specifier === undefined ? [hereOf(at)] : this.#taken(at.module.file, specifier, "*");
+      }
+      default:
+        return [hereOf(at)];
     }
-    if (!("at" in owner)) return undefined;
-    const held = this.field(owner.at, key);
-    return held === undefined ? undefined : this.follow(held, through);
   }
 
-  #imported(from: string, specifier: string, name: string, through: readonly Node[]): Found {
-    const to = this.#resolve(from, specifier);
-    if ("package" in to) return { package: to.package, name };
-    if (!("file" in to)) return { global: specifier };
-    return name === "*"
-      ? { whole: to.file }
-      : (this.exported(to.file, name, through) ?? { global: `${specifier} ${name}` });
+  /** Every value a name may have; the name itself where the text does not say. */
+  named(named: Named): readonly Found[] {
+    const known = this.#held.get(named.binding);
+    if (known !== undefined) return known;
+    const turns = this.#turns;
+    const found = this.#valuesOf(named);
+    if (this.#turns === turns) this.#held.set(named.binding, found);
+    return found;
   }
 
-  /** What a file exports by a name, followed to where it is declared. */
-  exported(file: string, name: string, through: readonly Node[] = []): Found | undefined {
+  #valuesOf(named: Named): readonly Found[] {
+    const { binding, module } = named;
+    const { kind, from, value, path, isRest, node, scope } = binding;
+    if (from !== undefined) return this.#taken(module.file, from.specifier, from.name);
+    if (node !== undefined) return [{ at: { module, scope, node }, names: [named] }];
+    const isUnknown = kind === "parameter" || kind === "other" || path === undefined || isRest;
+    const found: Found[] = isUnknown === true ? [named] : [];
+    if (value !== undefined && path !== undefined) {
+      let reached = this.#each({ module, scope, node: value });
+      for (const key of path) {
+        reached = reached.flatMap((owner) => {
+          const members = this.members(owner, key);
+          return members.length === 0 ? [named] : members;
+        });
+      }
+      found.push(...reached);
+    }
+    for (const change of binding.changes) {
+      if (change.does === "set") found.push(...this.#each({ module, ...change }));
+    }
+    if (found.length === 0) return [named];
+    return found.map((each) => ("at" in each ? { ...each, names: [named, ...each.names] } : each));
+  }
+
+  #taken(from: string, specifier: string, name: string): readonly Found[] {
+    const declared = this.graph.taken(from, specifier, name);
+    const found = declared === undefined ? [] : this.#declared(declared);
+    return found.length === 0 ? [{ global: `${specifier} ${name}` }] : found;
+  }
+
+  #declared(declared: Declared): readonly Found[] {
+    if ("package" in declared) return [declared];
+    const { file, name } = declared;
+    if (name === "*") return [{ whole: file }];
     const module = this.module(file);
-    if (module === undefined || through.length > 64) return undefined;
-    const known = module.exports.names.get(name);
-    if (known !== undefined && "from" in known) {
-      return this.#imported(file, known.from, known.name, [...through, module.program]);
-    }
-    if (known !== undefined) {
-      if (known.node !== undefined) {
-        return this.follow({ module, scope: module.top, node: known.node }, through);
-      }
-      const binding = module.top.names.get(known.local);
-      return binding === undefined ? undefined : this.#bound(binding, module, through);
-    }
-    for (const star of name === "default" ? [] : module.exports.stars) {
-      const to = this.fileOf(file, star);
-      const found =
-        to === undefined || through.includes(module.program)
-          ? undefined
-          : this.exported(to, name, [...through, module.program]);
-      if (found !== undefined) return found;
-    }
-    return undefined;
+    if (module === undefined) return [];
+    const binding = module.top.names.get(name);
+    if (binding !== undefined) return this.named({ binding, module });
+    const written = module.program.body.find((each) => each.type === "ExportDefaultDeclaration");
+    return name === "default" && written !== undefined
+      ? this.#each({ module, scope: module.top, node: written.declaration })
+      : [];
   }
 
-  /** The value an object literal gives a key: its last property of that name, or the last spread that holds one. */
-  field(object: At, key: string): At | undefined {
-    const node = bare(object.node);
-    if (node.type === "CallExpression") {
-      const fn = this.follow({ ...object, node: node.callee });
-      const [answer, ...more] = "at" in fn ? this.returned(fn.at) : [];
-      const made = answer === undefined || more.length > 0 ? undefined : this.follow(answer);
-      return made !== undefined && "at" in made && made.at.node.type === "ObjectExpression"
-        ? this.field(made.at, key)
-        : undefined;
-    }
-    if (node.type !== "ObjectExpression") return undefined;
-    for (const property of node.properties.toReversed()) {
-      if (property.type === "SpreadElement") {
-        const spread = this.follow({ ...object, node: property.argument });
-        const held = "at" in spread ? this.field(spread.at, key) : undefined;
-        if (held !== undefined) return held;
-      } else if (keyOf(property.key, property.computed) === key) {
-        return { ...object, node: property.value };
-      }
-    }
-    return undefined;
+  /** What a file exports by a name; nothing where it exports none so. */
+  exported(file: string, name: string): readonly Found[] {
+    const declared = this.graph.declaring(file, name);
+    return declared === undefined ? [] : this.#declared(declared);
   }
 
-  /** Each value an expression may come to: both sides of a condition, the value and its fallback. */
-  each(at: At): Found[] {
-    const found = this.follow(at);
-    if (!("at" in found)) return [found];
-    const { node } = found.at;
-    if (node.type === "ConditionalExpression") {
-      return [node.consequent, node.alternate].flatMap((side) =>
-        this.each({ ...found.at, node: side }),
-      );
+  /** Every value a key of `owner` may have; none where the text does not say. */
+  members(owner: Found, key: string): readonly Found[] {
+    if ("whole" in owner) return this.exported(owner.whole, key);
+    if ("package" in owner) {
+      const isWhole = owner.name === "*" || owner.name === "default";
+      return [{ package: owner.package, name: isWhole ? key : `${owner.name}.${key}` }];
     }
-    if (node.type === "LogicalExpression") {
-      // The left of `&&` is the answer only where it is nothing.
-      return (node.operator === "&&" ? [node.right] : [node.left, node.right]).flatMap((side) =>
-        this.each({ ...found.at, node: side }),
-      );
+    if ("global" in owner) return [];
+    const laid = this.changes(owner)
+      .filter(({ does }) => does === "lay")
+      .flatMap(({ at }) => this.#field(at, key));
+    return "at" in owner ? [...this.#field(owner.at, key), ...laid] : laid;
+  }
+
+  #field(at: At, key: string): readonly Found[] {
+    const node = bare(at.node);
+    return this.#once(node, key, () => {
+      if (node.type === "ObjectExpression") {
+        const inner = { ...at, scope: scopeWithin(node, at.scope) };
+        const found: Found[] = [];
+        for (const property of node.properties.toReversed()) {
+          if (property.type === "SpreadElement") {
+            const spread = this.#each({ ...inner, node: property.argument });
+            // Which names a package has is not known here, so its spread says nothing of a key.
+            found.push(
+              ...spread.flatMap((each) => ("package" in each ? [] : this.members(each, key))),
+            );
+          } else if (keyOf(property.key, property.computed) === key) {
+            return [...found, ...this.#each({ ...inner, node: property.value })];
+          }
+        }
+        return found;
+      }
+      if (isClass(node)) return this.#ofClass({ ...at, node }, node, key);
+      if (node.type !== "NewExpression" && node.type !== "CallExpression") return [];
+      return this.#each({ ...at, node: node.callee }).flatMap((made) => {
+        if (!("at" in made)) return [];
+        if (node.type === "NewExpression") {
+          return isClass(made.at.node) ? this.#field(made.at, key) : [];
+        }
+        return this.returned(made.at)
+          .flatMap((answer) => this.#each(answer))
+          .flatMap((answer) => this.members(answer, key));
+      });
+    });
+  }
+
+  #ofClass(at: At, node: Class, key: string): Found[] {
+    const scope = scopeWithin(node, at.scope);
+    const inner = { module: at.module, scope };
+    const found: Found[] = [];
+    for (const each of node.body.body) {
+      if (each.type === "StaticBlock" || each.type === "TSIndexSignature") continue;
+      const isMethod = each.type === "MethodDefinition";
+      if (isMethod && each.kind === "constructor") {
+        for (const param of each.value.params) {
+          if (param.type !== "TSParameterProperty") continue;
+          const [name] = boundName(param.parameter);
+          const binding = name === key ? scopeWithin(each.value, scope).find(name) : undefined;
+          if (binding !== undefined) found.push(...this.named({ binding, module: at.module }));
+        }
+      } else if (keyOf(each.key, each.computed) === key && each.value !== null) {
+        found.push(...this.#each({ ...inner, node: each.value }));
+      }
     }
-    return [found];
+    for (const change of scope.self?.changes ?? []) {
+      if (change.does === "lay") found.push(...this.#field({ ...inner, ...change }, key));
+    }
+    if (node.superClass === null) return found;
+    const above = this.#each({ ...at, node: node.superClass });
+    return [...found, ...above.flatMap((each) => ("at" in each ? this.#field(each.at, key) : []))];
+  }
+
+  /** What the program does to a value after it is made, by each name that leads to it: here, or in a function it is given to. */
+  changes(found: Found): readonly Changed[] {
+    const names = "at" in found ? found.names : "binding" in found ? [found] : [];
+    return names.flatMap(({ binding, module }) =>
+      this.#once(binding, "changes", () =>
+        binding.changes.flatMap((change): readonly Changed[] => {
+          if (change.does === "set") return [];
+          if (change.does !== "give") {
+            return [{ does: change.does, at: { module, scope: change.scope, node: change.node } }];
+          }
+          const param = this.#parameter({ module, ...change }, change.argument);
+          return param === undefined ? [] : this.changes(param);
+        }),
+      ),
+    );
+  }
+
+  /** The parameter a call's argument becomes, where the program's own text declares the function. */
+  #parameter(
+    { module, scope, call }: { module: Module; scope: Scope; call: Call },
+    argument: number,
+  ): Named | undefined {
+    const [found] = this.#each({ module, scope, node: call.callee });
+    if (found === undefined || !("at" in found) || !isFunction(found.at.node)) return undefined;
+    const param = found.at.node.params[argument];
+    const [name] = param === undefined ? [] : boundName(param);
+    const binding =
+      name === undefined ? undefined : scopeWithin(found.at.node, found.at.scope).find(name);
+    return binding === undefined ? undefined : { binding, module: found.at.module };
   }
 
   /** Each value a function answers with. */
@@ -222,6 +309,7 @@ export class Values {
     const node = bare(fn.node);
     if (!isFunction(node)) return [];
     const inner = scopeWithin(node, fn.scope);
+    if (node.body === null) return [];
     if (node.body.type !== "BlockStatement") {
       return [{ module: fn.module, scope: inner, node: node.body }];
     }
@@ -231,11 +319,28 @@ export class Values {
         if (each.argument !== null) answers.push({ module: fn.module, scope, node: each.argument });
         return;
       }
-      if (each.type.includes("Function") || each.type.startsWith("Class")) return;
+      if (isFunction(each) || isClass(each)) return;
       const within = scopeWithin(each, scope);
       for (const child of this.parser.childrenOf(each)) search(child, within);
     };
     for (const statement of node.body.body) search(statement, inner);
     return answers;
   }
+}
+
+const hereOf = (at: At): Found => ({ at: { ...at, node: bare(at.node) }, names: [] });
+
+/** The module `import("…")` or `require("…")` loads. */
+export function moduleOf(node: Node, scope: Scope): string | undefined {
+  if (node.type === "ImportExpression") return keyOf(node.source, true);
+  if (node.type !== "CallExpression" || node.callee.type !== "Identifier") return undefined;
+  const [source] = node.arguments;
+  const isLoad = node.callee.name === "require" && scope.find("require") === undefined;
+  return isLoad && source !== undefined ? keyOf(source, true) : undefined;
+}
+
+/** The one name a parameter or a declaration binds; none where it takes a value apart. */
+function boundName(node: Node): string[] {
+  if (node.type === "Identifier") return [node.name];
+  return node.type === "AssignmentPattern" ? boundName(node.left) : [];
 }

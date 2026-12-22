@@ -4,56 +4,88 @@
  * may hold holes, the values a template puts in it.
  */
 
-/** Text, or the value a template puts between two texts. */
-export type Piece<H> = string | { readonly hole: H };
+import { must, nth } from "../narrowing.ts";
+
+/** Text, or the value a template puts between two texts, with where it is written. */
+export type Piece<T> = { readonly by: T } & ({ readonly text: string } | { readonly hole: T });
 
 /** A table as the text names it. */
-export type Named<H> = { readonly name: string } | { readonly hole: H };
+export type Named<T> = { readonly name: string } | { readonly hole: T };
 
-export interface SqlUse<H> {
+export interface SqlUse<T> {
   readonly does: "read" | "write";
   /** The table, or where `column` is set, a value that stands for a column of it. */
-  readonly table: Named<H>;
+  readonly table: Named<T>;
   readonly column?: true;
+  /** Where the word is written that says so. */
+  readonly by: T;
 }
 
-export interface SqlReading<H> {
-  readonly uses: readonly SqlUse<H>[];
+export interface SqlReading<T> {
+  readonly uses: readonly SqlUse<T>[];
   /** What of the text fits no form this reader knows. */
-  readonly unread: readonly string[];
+  readonly unread: readonly { readonly text: string; readonly by: T }[];
+  /** The values that stand where no table does, and are no owner of a column either. */
+  readonly loose: readonly { readonly hole: T; readonly by: T }[];
 }
 
-type Token<H> =
+const STATEMENTS =
+  "(?:select|update|delete|truncate|with|load\\s+data|(?:create|alter|drop|rename)\\s+(?:temporary\\s+)?table)\\s|(?:insert|replace)\\s+(?:(?:low_priority|delayed|high_priority|ignore)\\s+)*(?:into\\s|[\\w`]+\\s*(?:\\(|(?:values?|select|set|table)\\b))";
+/** A statement from its first words, in one case: prose begins with a capital alone. */
+const STATEMENT = new RegExp(
+  `^(?:[\\s(]|--[^\\n]*\\n|/\\*(?!!)[^]*?\\*/|/\\*!\\d*)*(?:${STATEMENTS}|${STATEMENTS.replaceAll(/[a-z_]{2,}/g, (word) => word.toUpperCase())})`,
+);
+/** A part of a statement, by a keyword in capitals or a name in backticks, which prose has not. */
+const FRAGMENT = /\b(?:from|join|into|update|table)\s+`|\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\w`]/;
+
+/** Whether a text begins with a statement. */
+export const beginsStatement = (text: string): boolean => STATEMENT.test(text);
+
+/** Whether a text is a statement or a part of one. */
+export const readsAsSql = (text: string): boolean => STATEMENT.test(text) || FRAGMENT.test(text);
+
+type Spelt<T> =
   | { readonly is: "word"; readonly text: string; readonly upper: string }
   | { readonly is: "name"; readonly text: string }
-  | { readonly is: "hole"; readonly hole: H }
+  | { readonly is: "hole"; readonly hole: T }
   /** A name glued to a hole: `loans_${year}`. */
   | { readonly is: "glued"; readonly text: string }
   | { readonly is: "value" }
   | { readonly is: "mark"; readonly text: string };
+type Token<T> = Spelt<T> & { readonly by: T };
 
 const WORD = /[\p{L}\p{N}_$@]+/uy;
-const SPACE = /(?:\s+|--(?=\s|$)[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/)+/y;
+/** What stands between two words. MySQL runs what a comment holds that begins with `!`, so its marks alone are passed by. */
+const SPACE = /(?:\s+|--(?=\s|$)[^\n]*|#[^\n]*|\/\*!\d*|\*\/|\/\*[\s\S]*?\*\/)+/y;
 const QUOTES = new Set(["'", '"', "`"]);
 
 /** One pass over the pieces as one text, in which a hole is one character no SQL holds. */
-function tokens<H>(pieces: readonly Piece<H>[]): Token<H>[] {
-  const holes: H[] = [];
+function tokens<T>(pieces: readonly Piece<T>[]): Token<T>[] {
+  const holes: T[] = [];
+  const ends: { readonly end: number; readonly by: T }[] = [];
   let text = "";
   for (const piece of pieces) {
-    if (typeof piece === "string") text += piece.replaceAll("\0", "");
+    if ("text" in piece) text += piece.text.replaceAll("\0", "");
     else {
       holes.push(piece.hole);
       text += "\0";
     }
+    ends.push({ end: text.length, by: piece.by });
   }
-  const found: Token<H>[] = [];
+  const tokenised: Token<T>[] = [];
   let hole = 0;
   let at = 0;
-  const take = (): Token<H> => {
-    const value = holes[hole];
+  let piece = 0;
+  let start = 0;
+  const found = {
+    push: (token: Spelt<T>): void => {
+      while (nth(ends, piece).end <= start) piece += 1;
+      tokenised.push({ ...token, by: nth(ends, piece).by });
+    },
+  };
+  const take = (): Spelt<T> => {
     hole += 1;
-    return value === undefined ? { is: "value" } : { is: "hole", hole: value };
+    return { is: "hole", hole: nth(holes, hole - 1) };
   };
   while (at < text.length) {
     SPACE.lastIndex = at;
@@ -64,6 +96,7 @@ function tokens<H>(pieces: readonly Piece<H>[]): Token<H>[] {
       at += space[0].length;
       continue;
     }
+    start = at;
     const char = text.charAt(at);
     if (QUOTES.has(char)) {
       const end = closing(text, at, char);
@@ -106,7 +139,7 @@ function tokens<H>(pieces: readonly Piece<H>[]): Token<H>[] {
       found.push({ is: "glued", text: `${word}…` });
     } else found.push(/^\d/.test(word) ? { is: "value" } : { is: "word", text: word, upper });
   }
-  return found;
+  return tokenised;
 }
 
 function closing(text: string, from: number, quote: string): number {
@@ -129,13 +162,13 @@ const ENDS = new Set(
 /** The words that may follow a table where its alias would stand. */
 const NO_ALIAS = new Set([
   ...ENDS,
-  ..."ON USING JOIN INNER LEFT RIGHT FULL OUTER CROSS NATURAL STRAIGHT_JOIN FORCE USE IGNORE LIKE TO ADD DROP MODIFY CHANGE RENAME ALTER CONVERT COMMENT ENGINE AUTO_INCREMENT TABLESAMPLE".split(
+  ..."ON USING JOIN INNER LEFT RIGHT FULL OUTER CROSS NATURAL STRAIGHT_JOIN FORCE USE IGNORE LIKE TO ADD DROP MODIFY CHANGE RENAME ALTER CONVERT COMMENT ENGINE AUTO_INCREMENT TABLESAMPLE TABLE".split(
     " ",
   ),
 ]);
 const KEYWORDS = new Set([
   ...NO_ALIAS,
-  ..."FROM UPDATE DELETE INSERT REPLACE TRUNCATE TABLE CREATE LOAD WITH AS AND OR NOT IN IS BY".split(
+  ..."FROM UPDATE DELETE INSERT REPLACE TRUNCATE CREATE LOAD WITH AS AND OR NOT IN IS BY".split(
     " ",
   ),
 ]);
@@ -143,6 +176,8 @@ const KEYWORDS = new Set([
 const TAKES_FROM = new Set(["EXTRACT", "TRIM", "SUBSTRING", "SUBSTR", "MID", "POSITION"]);
 /** What stands before UPDATE or DELETE where it begins no statement: FOR UPDATE, ON DUPLICATE KEY UPDATE, ON DELETE CASCADE. */
 const NO_STATEMENT = new Set(["FOR", "KEY", "ON", "AFTER", "BEFORE", "OF", "NO"]);
+/** What may stand between CREATE, ALTER or DROP and what it makes. */
+const KINDS = new Set(["TEMPORARY", "UNIQUE", "FULLTEXT", "SPATIAL", "ONLINE", "OFFLINE"]);
 const MODIFIERS = new Set(["LOW_PRIORITY", "HIGH_PRIORITY", "DELAYED", "QUICK", "IGNORE"]);
 /** Statements that act on something and are none of the forms this reader knows. */
 const UNKNOWN = new Set(
@@ -152,48 +187,77 @@ const UNKNOWN = new Set(
 );
 
 /** A table in a list, with the alias the rest of the statement knows it by. */
-interface Listed<H> {
-  readonly table: Named<H>;
+interface Listed<T> {
+  readonly table: Named<T>;
   readonly alias: string | undefined;
+  readonly by: T;
 }
 
 /** What one pair of parentheses, or the text outside them all, is in the middle of. */
-interface Frame<H> {
+interface Frame<T> {
   readonly inFunction: string | undefined;
   /** Whether a comma here begins another table. */
   listing: boolean;
+  /** The names a WITH declared here, which hide a table from its own definition's end on. */
+  readonly hidden: Set<string>;
   /** An UPDATE's or a DELETE's tables, held until it is known which of them it writes. */
-  changing?: { readonly tables: Listed<H>[]; readonly targets: Target<H>[]; setting: boolean };
+  changing?: { readonly tables: Listed<T>[]; readonly targets: Target<T>[]; setting: boolean };
 }
 
 /** What an assignment or a DELETE's list names: a qualifier, a value that stands for a column or a table, or neither. */
-type Target<H> = { readonly qualifier: string } | { readonly hole: H } | { readonly bare: string };
+type Target<T> = { readonly by: T } & (
+  | { readonly qualifier: string }
+  | { readonly hole: T }
+  | { readonly bare: string }
+);
 
-class Reader<H> {
-  readonly uses: SqlUse<H>[] = [];
-  readonly unread: string[] = [];
-  readonly #tokens: readonly Token<H>[];
-  readonly #declared: ReadonlySet<string>;
-  readonly #frames: Frame<H>[] = [{ inFunction: undefined, listing: false }];
+const frame = <T>(inFunction?: string): Frame<T> => ({
+  inFunction,
+  listing: false,
+  hidden: new Set(),
+});
+
+class Reader<T> {
+  readonly uses: SqlUse<T>[] = [];
+  readonly unread: { readonly text: string; readonly by: T }[] = [];
+  readonly #tokens: readonly Token<T>[];
+  readonly #frames: Frame<T>[] = [frame()];
+  /** The holes a table, a target or an alias was read from. */
+  readonly #placed = new Set<T>();
   #at = 0;
 
-  constructor(tokenised: readonly Token<H>[]) {
+  constructor(tokenised: readonly Token<T>[]) {
     this.#tokens = tokenised;
-    this.#declared = withNames(tokenised);
   }
 
-  read(): void {
-    while (this.#at < this.#tokens.length) {
-      const token = this.#tokens[this.#at];
-      if (token?.is === "mark") this.#mark(token.text);
-      else if (token?.is === "word" && !this.#isMark(this.#at - 1, ".")) this.#word(token.upper);
+  read(): SqlReading<T> {
+    this.#until(0);
+    while (this.#frames.length > 0) this.#close();
+    const loose = this.#tokens.flatMap((token, at) =>
+      token.is === "hole" && !this.#placed.has(token.hole) && !this.#isMark(at + 1, ".")
+        ? [{ hole: token.hole, by: token.by }]
+        : [],
+    );
+    return { uses: this.uses, unread: this.unread, loose };
+  }
+
+  /** Reads on until no more than `depth` pairs of parentheses are open. */
+  #until(depth: number): void {
+    while (this.#at < this.#tokens.length && this.#frames.length > depth) {
+      const token = nth(this.#tokens, this.#at);
+      if (token.is === "mark") this.#mark(token.text);
+      else if (token.is === "word" && !this.#isMark(this.#at - 1, ".")) this.#word(token.upper);
       else this.#at += 1;
     }
-    while (this.#frames.length > 0) this.#close();
   }
 
-  get #frame(): Frame<H> {
-    return this.#frames.at(-1) ?? { inFunction: undefined, listing: false };
+  get #frame(): Frame<T> {
+    return must(this.#frames.at(-1));
+  }
+
+  /** Where the word before this place is written. */
+  get #by(): T {
+    return nth(this.#tokens, this.#at - 1).by;
   }
 
   #upper(at: number): string | undefined {
@@ -209,30 +273,33 @@ class Reader<H> {
   #mark(mark: string): void {
     this.#at += 1;
     if (mark === "(") {
-      this.#frames.push({ inFunction: this.#upper(this.#at - 2), listing: false });
+      this.#frames.push(frame(this.#upper(this.#at - 2)));
     } else if (mark === ")") {
       if (this.#frames.length > 1) this.#close();
     } else if (mark === ";") {
-      this.#close();
-      this.#frames.push({ inFunction: undefined, listing: false });
+      while (this.#frames.length > 0) this.#close();
+      this.#frames.push(frame());
     } else if (mark === ",") {
       const { changing, listing } = this.#frame;
       if (changing?.setting === true) this.#target(changing.targets);
-      else if (listing) this.#listed("read");
+      else if (listing) this.#listed("read", this.#by);
     }
   }
 
   #word(word: string): void {
-    const frame = this.#frame;
+    const here = this.#frame;
     const before = this.#upper(this.#at - 1);
     const first = this.#at === 0 || this.#isMark(this.#at - 1, ";");
     const start = this.#at;
     this.#at += 1;
-    if (ENDS.has(word)) frame.listing = false;
+    if (ENDS.has(word)) here.listing = false;
     if (this.#isMark(this.#at, "(") && word !== "FROM" && word !== "JOIN") return;
     switch (word) {
+      case "WITH":
+        this.#with();
+        return;
       case "FROM":
-        if (before === "DISTINCT" || TAKES_FROM.has(frame.inFunction ?? "")) return;
+        if (before === "DISTINCT" || TAKES_FROM.has(here.inFunction ?? "")) return;
         this.#list("read");
         return;
       case "JOIN":
@@ -244,30 +311,72 @@ class Reader<H> {
       case "UPDATE":
         if (NO_STATEMENT.has(before ?? "")) return;
         this.#skip(MODIFIERS);
-        frame.changing = { tables: [], targets: [], setting: false };
+        here.changing = { tables: [], targets: [], setting: false };
         this.#list("read");
         return;
       case "SET":
-        if (frame.changing === undefined) return;
-        frame.changing.setting = true;
-        this.#target(frame.changing.targets);
+        if (here.changing === undefined) return;
+        here.changing.setting = true;
+        this.#target(here.changing.targets);
         return;
       case "DELETE":
         if (!NO_STATEMENT.has(before ?? "")) this.#delete();
         return;
       case "INSERT":
       case "REPLACE":
-        this.#skip(MODIFIERS);
-        if (this.#upper(this.#at) === "INTO") this.#at += 1;
-        else if (word === "REPLACE" || !first) return;
-        this.#one("write");
+        this.#insert(first);
         return;
       case "TRUNCATE":
         this.#skip(new Set(["TABLE"]));
         this.#one("write");
         return;
+      case "TABLE":
+        // `INSERT INTO t TABLE other`, which reads the whole of it.
+        this.#one("read");
+        return;
+      case "CREATE":
+      case "ALTER":
+      case "DROP":
+      case "RENAME":
+        this.#skip(KINDS);
+        if (this.#upper(this.#at) === "TABLE" || first) this.#definition(word, start);
+        return;
       default:
         if (first) this.#statement(word, start);
+    }
+  }
+
+  #insert(isStatement: boolean): void {
+    this.#skip(MODIFIERS);
+    if (this.#upper(this.#at) === "INTO") this.#at += 1;
+    // Both words are functions as well.
+    else if (!isStatement) return;
+    this.#one("write");
+  }
+
+  /** `WITH late AS (…), …`: each name hides a table once it is defined, and within its own definition where it is RECURSIVE. */
+  #with(): void {
+    const { hidden } = this.#frame;
+    const isRecursive = this.#upper(this.#at) === "RECURSIVE";
+    let at = isRecursive ? this.#at + 1 : this.#at;
+    for (;;) {
+      const token = this.#tokens[at];
+      if (token?.is !== "word" && token?.is !== "name") return;
+      at += 1;
+      if (this.#isMark(at, "(")) {
+        while (at < this.#tokens.length && !this.#isMark(at, ")")) at += 1;
+        at += 1;
+      }
+      if (this.#upper(at) !== "AS" || !this.#isMark(at + 1, "(")) return;
+      const name = token.text.toLowerCase();
+      if (isRecursive) hidden.add(name);
+      const depth = this.#frames.length;
+      this.#at = at + 1;
+      this.#mark("(");
+      this.#until(depth);
+      hidden.add(name);
+      if (!this.#isMark(this.#at, ",")) return;
+      at = this.#at + 1;
     }
   }
 
@@ -277,13 +386,11 @@ class Reader<H> {
       while (this.#at < this.#tokens.length && this.#upper(this.#at) !== "INTO") this.#at += 1;
       this.#skip(new Set(["INTO", "TABLE"]));
       this.#one("write");
-    } else if (word === "CREATE" || word === "ALTER" || word === "DROP" || word === "RENAME") {
-      this.#definition(word, start);
-    } else if (UNKNOWN.has(word) && this.#upper(this.#at) !== "IN") this.#giveUp(start);
+    } else if (word === "SHOW") this.#pass();
+    else if (UNKNOWN.has(word) && this.#upper(this.#at) !== "IN") this.#giveUp(start);
   }
 
   #definition(word: string, start: number): void {
-    this.#skip(new Set(["TEMPORARY", "UNIQUE", "FULLTEXT", "SPATIAL", "ONLINE", "OFFLINE"]));
     const what = this.#upper(this.#at);
     this.#at += 1;
     if (what === "INDEX") {
@@ -302,12 +409,29 @@ class Reader<H> {
       this.#at += 1;
       this.#one("read");
     }
+    if (word === "ALTER") this.#alteration();
     if (word !== "DROP" && word !== "RENAME") return;
     const goesOn = (): boolean =>
       this.#isMark(this.#at, ",") || (word === "RENAME" && this.#upper(this.#at) === "TO");
     while (goesOn()) {
       this.#at += 1;
       this.#one("write");
+    }
+  }
+
+  /** The other tables an ALTER names: the one it swaps a partition with, and the name it gives. */
+  #alteration(): void {
+    while (this.#at < this.#tokens.length && !this.#isMark(this.#at, ";")) {
+      const word = this.#upper(this.#at);
+      const next = this.#upper(this.#at + 1) ?? "";
+      this.#at += 1;
+      if (word === "WITH" && next === "TABLE") {
+        this.#at += 1;
+        this.#one("write");
+      } else if (word === "RENAME" && !["COLUMN", "INDEX", "KEY"].includes(next)) {
+        this.#skip(new Set(["TO", "AS"]));
+        this.#one("write");
+      }
     }
   }
 
@@ -319,7 +443,12 @@ class Reader<H> {
       if (token?.is !== "word") break;
       words.push(token.text);
     }
-    this.unread.push(words.join(" "));
+    this.unread.push({ text: words.join(" "), by: nth(this.#tokens, start).by });
+    this.#pass();
+  }
+
+  /** Goes on to the end of the statement. */
+  #pass(): void {
     while (this.#at < this.#tokens.length && !this.#isMark(this.#at, ";")) this.#at += 1;
   }
 
@@ -334,9 +463,10 @@ class Reader<H> {
       // What stands before USING names the tables after it, by name or alias.
       this.#frame.changing = {
         tables: [],
-        targets: this.uses
-          .splice(before)
-          .map(({ table }) => ("name" in table ? { qualifier: table.name } : table)),
+        targets: this.uses.splice(before).map(({ table, by }) => ({
+          by,
+          ...("name" in table ? { qualifier: table.name } : table),
+        })),
         setting: false,
       };
       this.#at += 1;
@@ -358,85 +488,107 @@ class Reader<H> {
   }
 
   /** What stands here as the target of a change: `b.title`, `b`, or a value. */
-  #target(targets: Target<H>[], whole = false): void {
+  #target(targets: Target<T>[], whole = false): void {
     const token = this.#tokens[this.#at];
-    if (token?.is === "hole") {
+    if (token === undefined) return;
+    if (token.is === "hole") {
       this.#at += 1;
-      targets.push({ hole: token.hole });
-    } else if (token?.is === "word" || token?.is === "name") {
+      this.#placed.add(token.hole);
+      targets.push({ by: token.by, hole: token.hole });
+    } else if (token.is === "word" || token.is === "name") {
       this.#at += 1;
-      const qualified = this.#isMark(this.#at, ".");
-      targets.push(qualified || whole ? { qualifier: token.text } : { bare: token.text });
+      const isOwner = whole || this.#isMark(this.#at, ".");
+      targets.push({
+        by: token.by,
+        ...(isOwner ? { qualifier: token.text } : { bare: token.text }),
+      });
     }
   }
 
   #list(does: "read" | "write"): void {
+    const by = this.#by;
     this.#frame.listing = true;
-    this.#listed(does);
+    this.#listed(does, by);
     if (does === "read") return;
     while (this.#isMark(this.#at, ",")) {
       this.#at += 1;
-      this.#listed(does);
+      this.#listed(does, by);
     }
   }
 
   /** One table of a list, or the parentheses that stand for one. */
-  #listed(does: "read" | "write"): void {
+  #listed(does: "read" | "write", by: T): void {
     while (this.#isMark(this.#at, "(")) {
       const next = this.#tokens[this.#at + 1];
-      const holdsTables =
-        next?.is === "name" ||
-        (next?.is === "word" &&
-          next.upper !== "SELECT" &&
-          next.upper !== "WITH" &&
-          next.upper !== "VALUES");
+      const isQuery =
+        (next?.is === "word" && ["SELECT", "WITH", "VALUES", "TABLE"].includes(next.upper)) ||
+        (next?.is === "hole" && this.#isMark(this.#at + 2, ")"));
       this.#mark("(");
-      if (!holdsTables) return;
+      if (isQuery) return;
       this.#frame.listing = true;
     }
-    this.#one(does);
+    this.#one(does, by);
   }
 
-  #one(does: "read" | "write"): void {
+  /** The table a word that takes one stands before; what stands there instead is quoted as unread. */
+  #one(does: "read" | "write", by = this.#by): void {
+    // `LATERAL (…)` and `JSON_TABLE(…)` make their rows, and name no table.
     if (this.#upper(this.#at) === "LATERAL") {
       this.#at += 1;
       return;
     }
-    const table = this.#table();
-    if (table === undefined) return;
-    if ("name" in table && this.#declared.has(table.name.toLowerCase())) return;
+    const start = this.#at;
+    const { parts, glued } = this.#table();
+    const last = parts.at(-1);
+    if (glued !== undefined || last === undefined) {
+      this.#lost(start, glued, by);
+      return;
+    }
+    const isMade = this.#isMark(this.#at, "(") && this.#tokens[this.#at - 1]?.is === "word";
+    if (isMade && !this.#isInsert()) return;
+    const [only] = parts;
+    const isHidden =
+      parts.length === 1 &&
+      only !== undefined &&
+      "name" in only &&
+      this.#frames.some(({ hidden }) => hidden.has(only.name.toLowerCase()));
+    const table = qualified(parts) ?? last;
     const alias = this.#alias();
+    if (isHidden) return;
     const { changing } = this.#frame;
-    if (changing === undefined || changing.setting) this.uses.push({ does, table });
-    else changing.tables.push({ table, alias });
+    if (changing === undefined || changing.setting) this.uses.push({ does, table, by });
+    else changing.tables.push({ table, alias, by });
   }
 
-  /** The name standing here, its last part where it is qualified. */
-  #table(): Named<H> | undefined {
-    const parts: Named<H>[] = [];
+  #lost(start: number, glued: string | undefined, by: T): void {
+    if (this.#upper(start) === "DUAL") return;
+    const word = this.#tokens[start - 1];
+    this.unread.push({
+      text: glued ?? (word !== undefined && "text" in word ? word.text : ""),
+      by,
+    });
+  }
+
+  /** The parts of the name standing here, and the whole of it where a part is glued to a value. */
+  #table(): { readonly parts: readonly Named<T>[]; readonly glued: string | undefined } {
+    const parts: Named<T>[] = [];
     let glued: string | undefined;
     for (;;) {
       const token = this.#tokens[this.#at];
-      if (token?.is === "hole") parts.push({ hole: token.hole });
-      else if (token?.is === "glued") {
+      if (token?.is === "hole") {
+        this.#placed.add(token.hole);
+        parts.push({ hole: token.hole });
+      } else if (token?.is === "glued") {
         glued = token.text;
         parts.push({ name: token.text });
       } else if (token?.is === "name" || (token?.is === "word" && token.upper !== "DUAL")) {
         parts.push({ name: token.text });
-      } else return undefined;
+      } else break;
       this.#at += 1;
       if (!this.#isMark(this.#at, ".")) break;
       this.#at += 1;
     }
-    // `JSON_TABLE(…)` makes its rows, and names no table.
-    if (this.#isMark(this.#at, "(") && this.#tokens[this.#at - 1]?.is === "word") {
-      if (!this.#isInsert()) return undefined;
-    }
-    if (glued !== undefined) {
-      this.unread.push(glued);
-      return undefined;
-    }
-    return unqualified(parts);
+    return { parts, glued };
   }
 
   /** Whether the parentheses after the table that was just read hold an INSERT's or a CREATE's columns. */
@@ -461,6 +613,7 @@ class Reader<H> {
     const token = this.#tokens[this.#at];
     if (token?.is === "hole") {
       // `FROM t AS ${alias}`; without the AS it may be the rest of the statement, so it is left alone.
+      this.#placed.add(token.hole);
       if (this.#upper(this.#at - 1) === "AS") this.#at += 1;
       return undefined;
     }
@@ -477,13 +630,18 @@ class Reader<H> {
     const [only] = tables;
     // A change of one table writes that table, whatever its SET is built from.
     if (tables.length === 1 && only !== undefined) {
-      this.uses.push({ does: "write", table: only.table });
+      this.uses.push({ does: "write", table: only.table, by: only.by });
       return;
     }
-    const written = new Set<Listed<H>>();
+    const written = new Set<Listed<T>>();
     for (const target of targets) {
       if ("hole" in target) {
-        this.uses.push({ does: "write", table: target, column: true });
+        this.uses.push({
+          does: "write",
+          table: { hole: target.hole },
+          column: true,
+          by: target.by,
+        });
         continue;
       }
       const named =
@@ -495,15 +653,19 @@ class Reader<H> {
           : undefined;
       if (named !== undefined) written.add(named);
       else {
-        this.unread.push(
+        const text =
           "qualifier" in target
             ? `${target.qualifier} in a change of several tables`
-            : `${target.bare} in a change of several tables, without the table it is a column of`,
-        );
+            : `${target.bare} in a change of several tables, without the table it is a column of`;
+        this.unread.push({ text, by: target.by });
       }
     }
     for (const each of tables) {
-      this.uses.push({ does: written.has(each) ? "write" : "read", table: each.table });
+      this.uses.push({
+        does: written.has(each) ? "write" : "read",
+        table: each.table,
+        by: each.by,
+      });
     }
   }
 }
@@ -511,58 +673,16 @@ class Reader<H> {
 /** Schemas of the server's own, whose names are no table of the program. */
 const SYSTEM = new Set(["information_schema", "performance_schema", "mysql", "sys"]);
 
-/** The table a qualified name ends in, with its schema where that is one of the server's own. */
-function unqualified<H>(parts: readonly Named<H>[]): Named<H> | undefined {
-  const [schema] = parts;
-  const last = parts.at(-1);
-  if (parts.length < 2 || schema === undefined || last === undefined) return last;
-  return "name" in schema && "name" in last && SYSTEM.has(schema.name.toLowerCase())
-    ? { name: `${schema.name}.${last.name}` }
-    : last;
-}
-
-/** The names the text's WITH clauses declare. */
-function withNames<H>(tokenised: readonly Token<H>[]): Set<string> {
-  const names = new Set<string>();
-  const word = (at: number): string | undefined => {
-    const token = tokenised[at];
-    return token?.is === "word" ? token.upper : undefined;
-  };
-  const mark = (at: number, text: string): boolean => {
-    const token = tokenised[at];
-    return token?.is === "mark" && token.text === text;
-  };
-  const past = (from: number): number => {
-    let depth = 0;
-    for (let at = from; at < tokenised.length; at += 1) {
-      if (mark(at, "(")) depth += 1;
-      else if (mark(at, ")")) {
-        depth -= 1;
-        if (depth === 0) return at + 1;
-      }
-    }
-    return tokenised.length;
-  };
-  for (const start of tokenised.keys()) {
-    if (word(start) !== "WITH") continue;
-    let at = word(start + 1) === "RECURSIVE" ? start + 2 : start + 1;
-    for (;;) {
-      const token = tokenised[at];
-      if (token?.is !== "word" && token?.is !== "name") break;
-      at = mark(at + 1, "(") ? past(at + 1) : at + 1;
-      if (word(at) !== "AS" || !mark(at + 1, "(")) break;
-      names.add(token.text.toLowerCase());
-      at = past(at + 1);
-      if (!mark(at, ",")) break;
-      at += 1;
-    }
-  }
-  return names;
+/** A table of one of the server's own schemas, by its whole name. */
+function qualified<T>(parts: readonly Named<T>[]): Named<T> | undefined {
+  const [schema, table] = parts;
+  if (schema === undefined || table === undefined) return undefined;
+  return "name" in schema && "name" in table && SYSTEM.has(schema.name.toLowerCase())
+    ? { name: `${schema.name}.${table.name}` }
+    : undefined;
 }
 
 /** Every table the text names, with what the text does to it. */
-export function readSql<H>(pieces: readonly Piece<H>[]): SqlReading<H> {
-  const reader = new Reader(tokens(pieces));
-  reader.read();
-  return { uses: reader.uses, unread: reader.unread };
+export function readSql<T>(pieces: readonly Piece<T>[]): SqlReading<T> {
+  return new Reader(tokens(pieces)).read();
 }

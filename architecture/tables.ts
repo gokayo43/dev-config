@@ -4,18 +4,15 @@
  */
 import type { Node } from "oxc-parser";
 
-import type { Graph } from "./imports.ts";
+import type { At, Module, ModuleFacts } from "./facts.ts";
 import type { Helper } from "./map.ts";
-import { bare, isRead, keyOf } from "./syntax.ts";
-import type { At, Found, Values } from "./values.ts";
+import { bare, type Call, isRead, keyOf, lineAt, said, walk } from "./syntax.ts";
+import type { Found, Values } from "./values.ts";
 
-/** What either reader is handed: the files it may read, opened as it asks for them. */
+/** What either reader is handed: the files that are judged, opened as it asks for them. */
 export interface Program {
   readonly values: Values;
-  readonly graph: Graph;
-  /** The files that are judged. */
-  readonly files: readonly string[];
-  readonly text: (file: string) => string;
+  readonly facts: ReadonlyMap<string, ModuleFacts>;
   readonly helpers: readonly Helper[];
   /** Further functions whose text is SQL. */
   readonly sql: readonly string[];
@@ -51,6 +48,40 @@ export interface TableReading {
   readonly handsOut: (file: string) => ReadonlySet<string>;
 }
 
+/** What a reader found so far, each at the place in the text that says it. */
+export class Tally {
+  readonly uses: TableUse[] = [];
+  readonly unread: Stopped[] = [];
+
+  use(
+    { module, node }: Pick<At, "module" | "node">,
+    table: string,
+    does: TableUse["does"],
+    parts?: readonly Part[],
+  ): void {
+    const line = lineAt(module.text, node.start);
+    const use = { from: module.file, line, at: node.start, table, does };
+    this.uses.push(parts === undefined ? use : { ...use, parts });
+  }
+
+  stop({ module, node }: Pick<At, "module" | "node">, text = said(node)): void {
+    this.unread.push({ from: module.file, line: lineAt(module.text, node.start), text });
+  }
+}
+
+/** Walks each of these files with the names every place in it sees. */
+export function visitEach(
+  values: Values,
+  modules: readonly Module[],
+  visit: (at: At, around: readonly Node[]) => void,
+): void {
+  for (const module of modules) {
+    walk(values.parser, module.program, module.top, (node, scope, around) => {
+      visit({ module, scope, node }, around);
+    });
+  }
+}
+
 /** The name a call is written with: its last part, and for an import the name its module gave it. */
 export function calledName(callee: Node, at: Pick<At, "scope">): string | undefined {
   const node = bare(callee);
@@ -59,8 +90,6 @@ export function calledName(callee: Node, at: Pick<At, "scope">): string | undefi
   const from = at.scope.find(node.name)?.from;
   return from === undefined || from.name === "*" || from.name === "default" ? node.name : from.name;
 }
-
-type Call = Extract<Node, { type: "CallExpression" | "NewExpression" }>;
 
 /** The call a value is an argument of, whole or inside the literals it is written in. */
 export interface Given {
@@ -115,8 +144,25 @@ export function givenTo(node: Node, around: readonly Node[]): Given | undefined 
   }
 }
 
-/** What the map's entries for one place in one function say it does: a write where any of them says so. */
-export function strongest(entries: readonly Helper[]): Helper["does"] | undefined {
+/** What the map says a function does with what it is given in one place; a write where any of its entries says so. */
+export function helped(
+  helpers: readonly Helper[],
+  given: Given | undefined,
+  at: At,
+  what: "table" | "column" = "table",
+): Helper["does"] | undefined {
+  if (given === undefined) return undefined;
+  const name = calledName(given.call.callee, at);
+  const entries = helpers.filter((helper) => {
+    if (helper.name !== name) return false;
+    const { table } = helper;
+    if ("key" in table) {
+      return what === "table" && given.keys.length === 1 && given.keys[0] === table.key;
+    }
+    const argument = "columnOf" in table ? table.columnOf : table.argument;
+    const takes = "columnOf" in table ? "column" : "table";
+    return takes === what && given.keys.length === 0 && argument === given.argument;
+  });
   return entries.some(({ does }) => does === "write") ? "write" : entries[0]?.does;
 }
 
@@ -127,6 +173,11 @@ export function isNothing(found: Found): boolean {
     ("global" in found && found.global === "undefined")
   );
 }
+
+/** Whether a relation's value takes the relation: `false` and `undefined` leave it. */
+export const isTaken = (found: Found): boolean =>
+  !isNothing(found) ||
+  ("at" in found && found.at.node.type === "Literal" && found.at.node.value === true);
 
 /** Whether an identifier only names something, or gives a name, and stands for no value here. */
 export function names(node: Node, around: readonly Node[]): boolean {

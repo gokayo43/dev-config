@@ -4,6 +4,7 @@
  * parameter that happens to share it.
  */
 import type {
+  ArrowFunctionExpression,
   Expression,
   Function as FunctionNode,
   Node,
@@ -49,52 +50,76 @@ export async function loadParser(
     childrenOf: (node) => {
       const children: Node[] = [];
       for (const key of visitorKeys[node.type] ?? []) {
-        // oxlint-disable-next-line typescript/consistent-type-assertions, anti-slop/no-unsafe-dictionary-type -- the parser's own table of keys says which fields of a node hold nodes, and no type of the union can be indexed by it
-        const value = (node as unknown as Record<string, unknown>)[key];
-        if (Array.isArray(value)) {
-          for (const each of value) if (isNode(each)) children.push(each);
-        } else if (isNode(value)) children.push(value);
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- the parser's own table of keys says which fields of a node hold nodes, and no type of the union can be indexed by it
+        const value = (node as unknown as Record<string, Node | (Node | null)[] | null>)[key];
+        if (value === null || value === undefined) continue;
+        if (!Array.isArray(value)) children.push(value);
+        else for (const each of value) if (each !== null) children.push(each);
       }
       return children;
     },
   };
 }
 
-function isNode(value: unknown): value is Node {
-  return typeof value === "object" && value !== null && "type" in value;
-}
-
 /** A name a file binds, and what the walk can say of its value. */
 export interface Binding {
   readonly name: string;
   readonly scope: Scope;
-  readonly kind: "import" | "const" | "variable" | "parameter" | "function" | "other";
+  readonly kind: "import" | "const" | "variable" | "parameter" | "function" | "class" | "other";
   /** An import's module, and the name it takes of it: `*` for the whole, `default` for the default. */
   readonly from?: { readonly specifier: string; readonly name: string };
   /** The value a `const` was given, or the default of a parameter. */
   readonly value?: Expression | undefined;
   /** The names a destructuring took to reach this one from `value`; `undefined` for a shape no name reaches. */
   readonly path?: readonly string[] | undefined;
+  /** Whether this is what a pattern left of `value`, under the names it did not take. */
+  readonly isRest?: true;
   readonly type?: TSType | undefined;
-  readonly node?: FunctionNode;
+  /** The annotation of the pattern this name was taken out of, by `path`. */
+  readonly within?: TSType | undefined;
+  /** The function a name declares, or the class it names or `this` is of. */
+  readonly node?: FunctionNode | Class;
+  /** What is done to the name or its value after it is declared, as the walk over the file met it. */
+  readonly changes: Change[];
 }
+
+/** What happens to a name after its declaration, in the scope it happens in. */
+export type Change =
+  | {
+      /** `set` is `x = …`, `lay` puts keys over those there were, `add` puts a value behind them, as `+=` and `push` do. */
+      readonly does: "set" | "lay" | "add";
+      readonly scope: Scope;
+      readonly node: Node;
+    }
+  /** It is an argument of a call, whose function may change it. */
+  | {
+      readonly does: "give";
+      readonly scope: Scope;
+      readonly call: Call;
+      readonly argument: number;
+    };
+
+export type Class = Extract<Node, { type: "ClassDeclaration" | "ClassExpression" }>;
+export type Call = Extract<Node, { type: "CallExpression" | "NewExpression" }>;
 
 export class Scope {
   readonly names = new Map<string, Binding>();
   readonly parent: Scope | undefined;
+  /** What `this` is in a method written directly here: the object or the class that holds it. */
+  self: Binding | undefined;
   constructor(parent?: Scope) {
     this.parent = parent;
   }
   find(name: string): Binding | undefined {
     return this.names.get(name) ?? this.parent?.find(name);
   }
-  bind(binding: Omit<Binding, "scope">): void {
+  bind(binding: Omit<Binding, "scope" | "changes">): void {
     // A name declared twice in one scope, as an overload is, holds no one value.
     this.names.set(
       binding.name,
       this.names.has(binding.name) && binding.kind !== "function"
-        ? { name: binding.name, kind: "other", scope: this }
-        : { ...binding, scope: this },
+        ? { name: binding.name, kind: "other", scope: this, changes: [] }
+        : { ...binding, scope: this, changes: [] },
     );
   }
 }
@@ -117,6 +142,8 @@ interface Declared {
   readonly kind: Binding["kind"];
   readonly value?: Expression | undefined;
   readonly path: readonly string[] | undefined;
+  readonly within?: TSType | undefined;
+  readonly isRest?: true;
 }
 
 function annotated(node: Node): TSType | undefined {
@@ -138,11 +165,18 @@ function bindPattern(scope: Scope, node: Node, declared: Declared): void {
   }
   if (!isPattern(node)) return;
   const lost: Declared = { kind: declared.kind, path: undefined };
+  const type = annotated(node);
+  const within = type === undefined ? declared : { ...declared, within: type };
   switch (node.type) {
     case "ObjectPattern":
       for (const property of node.properties) {
         if (property.type === "RestElement") {
-          bindPattern(scope, property.argument, lost);
+          const isWhole = declared.path?.length === 0;
+          bindPattern(
+            scope,
+            property.argument,
+            isWhole ? { ...within, path: undefined, isRest: true } : lost,
+          );
           continue;
         }
         const key = keyOf(property.key, property.computed);
@@ -151,7 +185,7 @@ function bindPattern(scope: Scope, node: Node, declared: Declared): void {
           property.value,
           key === undefined || declared.path === undefined
             ? lost
-            : { ...declared, path: [...declared.path, key] },
+            : { ...within, path: [...declared.path, key] },
         );
       }
       return;
@@ -212,12 +246,26 @@ function declare(scope: Scope, statements: readonly Node[]): void {
           scope.bind({ name: statement.id.name, kind: "function", node: statement });
         }
         break;
+      case "TSImportEqualsDeclaration":
+        scope.bind(
+          statement.moduleReference.type === "TSExternalModuleReference"
+            ? {
+                name: statement.id.name,
+                kind: "import",
+                from: { specifier: statement.moduleReference.expression.value, name: "*" },
+              }
+            : { name: statement.id.name, kind: "other" },
+        );
+        break;
       case "ClassDeclaration":
+        if (statement.id !== null) {
+          scope.bind({ name: statement.id.name, kind: "class", node: statement });
+        }
+        break;
       case "TSEnumDeclaration":
-        if (statement.id !== null) scope.bind({ name: statement.id.name, kind: "other" });
+        scope.bind({ name: statement.id.name, kind: "other" });
         break;
       case "TSModuleDeclaration":
-      case "TSImportEqualsDeclaration":
         if (statement.id.type === "Identifier")
           scope.bind({ name: statement.id.name, kind: "other" });
         break;
@@ -260,10 +308,7 @@ export const isType = (node: Node): boolean =>
   node.type.startsWith("TS") && !TYPESCRIPT_VALUES.has(node.type);
 
 /** A function of any form whose body the file holds. */
-export type AnyFunction = Extract<
-  Node,
-  { type: "ArrowFunctionExpression" | "FunctionExpression" | "FunctionDeclaration" }
->;
+export type AnyFunction = ArrowFunctionExpression | FunctionNode;
 
 export const isFunction = (node: Node): node is AnyFunction =>
   node.type === "ArrowFunctionExpression" ||
@@ -341,8 +386,21 @@ function hoistInto(scope: Scope, statement: Node): void {
   hoist(scope, statement);
 }
 
-/** The scope `node` opens over its children, where it opens one. */
+const OPENED = new WeakMap<Node, Scope>();
+
+/**
+ * The scope `node` opens over its children, where it opens one. One node opens
+ * one scope, so that a name is the same binding to whoever comes by it.
+ */
 export function scopeWithin(node: Node, outer: Scope): Scope {
+  const known = OPENED.get(node);
+  if (known !== undefined) return known;
+  const scope = opened(node, outer);
+  if (scope !== outer) OPENED.set(node, scope);
+  return scope;
+}
+
+function opened(node: Node, outer: Scope): Scope {
   switch (node.type) {
     case "FunctionDeclaration":
     case "FunctionExpression":
@@ -352,12 +410,38 @@ export function scopeWithin(node: Node, outer: Scope): Scope {
         scope.bind({ name: node.id.name, kind: "function", node });
       }
       for (const param of node.params) bindPattern(scope, param, { kind: "parameter", path: [] });
+      if (node.type !== "ArrowFunctionExpression" && !scope.names.has("this")) {
+        scope.names.set("this", outer.self ?? { name: "this", kind: "other", scope, changes: [] });
+      }
       if (node.body?.type === "BlockStatement") {
         const body = new Scope(scope);
         declare(body, node.body.body);
         for (const each of node.body.body) hoist(body, each);
         return body;
       }
+      return scope;
+    }
+    case "ObjectExpression": {
+      const hasMethod = node.properties.some(
+        (each) => each.type === "Property" && each.value.type === "FunctionExpression",
+      );
+      if (!hasMethod) return outer;
+      const scope = new Scope(outer);
+      scope.self = {
+        name: "this",
+        kind: "const",
+        scope: outer,
+        value: node,
+        path: [],
+        changes: [],
+      };
+      return scope;
+    }
+    case "ClassDeclaration":
+    case "ClassExpression": {
+      const scope = new Scope(outer);
+      scope.self = { name: "this", kind: "class", scope, node, changes: [] };
+      scope.names.set("this", scope.self);
       return scope;
     }
     case "BlockStatement":
@@ -402,6 +486,11 @@ const declares = (statement: Node): boolean =>
 /** One node as a walk meets it: the scope it stands in, and what stands around it, the nearest last. */
 export type Visit = (node: Node, scope: Scope, around: readonly Node[]) => void;
 
+/** Whether nothing stands in a node: half of a file's nodes are such, so asking spares half of the walk. */
+const isLeaf = (node: Node): boolean =>
+  node.type === "Literal" ||
+  (node.type === "Identifier" && !("typeAnnotation" in node && node.typeAnnotation !== null));
+
 /**
  * Visits every node that holds a value, outermost first. A type is visited
  * itself and not walked into: what it names is erased.
@@ -410,7 +499,7 @@ export function walk(parser: Parser, program: Program, top: Scope, visit: Visit)
   const around: Node[] = [];
   const at = (node: Node, scope: Scope): void => {
     visit(node, scope, around);
-    if (isType(node)) return;
+    if (isLeaf(node) || isType(node)) return;
     const inner = scopeWithin(node, scope);
     around.push(node);
     for (const child of parser.childrenOf(node)) at(child, inner);

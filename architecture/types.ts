@@ -5,9 +5,9 @@
  */
 import type { Node } from "oxc-parser";
 
-import type { Graph } from "./imports.ts";
-import { bare, keyOf } from "./syntax.ts";
-import type { At, Module, Values } from "./values.ts";
+import type { At, Module } from "./facts.ts";
+import { bare, type Binding, type Class, keyOf } from "./syntax.ts";
+import type { Values } from "./values.ts";
 
 /** A type, in the file that writes it. */
 export interface Typing {
@@ -24,11 +24,10 @@ const DEEPEST = 12;
 
 export class Types {
   readonly #values: Values;
-  readonly #graph: Graph;
+  readonly #shapes = new WeakMap<Module, ReadonlyMap<string, Node>>();
 
-  constructor(values: Values, graph: Graph) {
+  constructor(values: Values) {
     this.#values = values;
-    this.#graph = graph;
   }
 
   /** The type an expression was annotated with, or a member of one. */
@@ -37,11 +36,21 @@ export class Types {
     if (node.type === "MemberExpression") {
       const owner = this.of({ ...at, node: node.object });
       const key = keyOf(node.property, node.computed);
-      return owner === undefined || key === undefined ? undefined : this.#member(owner, key);
+      return owner === undefined || key === undefined ? undefined : this.member(owner, key);
     }
-    const binding = node.type === "Identifier" ? at.scope.find(node.name) : undefined;
-    if (binding?.type === undefined) return undefined;
-    return { type: binding.type, module: at.module };
+    const name = node.type === "ThisExpression" ? "this" : undefined;
+    const binding = at.scope.find(node.type === "Identifier" ? node.name : (name ?? ""));
+    return binding === undefined ? undefined : this.ofName(binding, at.module);
+  }
+
+  /** The type a name was annotated with, its own or that of the pattern it was taken out of. */
+  ofName({ type, within, path, kind, node }: Binding, module: Module): Typing | undefined {
+    if (type !== undefined) return { type, module };
+    if (kind === "class" && node !== undefined) return { type: node, module };
+    if (within === undefined || path === undefined) return undefined;
+    let typing: Typing | undefined = { type: within, module };
+    for (const key of path) typing = typing && this.member(typing, key);
+    return typing;
   }
 
   /** Every key a value of a type may have; none given back where the type does not say. */
@@ -97,9 +106,10 @@ export class Types {
     return PLAIN.has(name.name) || isRow ? new Set() : undefined;
   }
 
-  #member({ type, module }: Typing, key: string, depth = 0): Typing | undefined {
+  /** The type of a key of a value of this type; a method is its own. */
+  member({ type, module }: Typing, key: string, depth = 0): Typing | undefined {
     const inner = (each: Node): Typing | undefined =>
-      this.#member({ type: each, module }, key, depth + 1);
+      this.member({ type: each, module }, key, depth + 1);
     if (depth > DEEPEST) return undefined;
     switch (type.type) {
       case "TSParenthesizedType":
@@ -114,10 +124,13 @@ export class Types {
         return typed(type.members, key, module);
       case "TSInterfaceDeclaration":
         return typed(type.body.body, key, module);
+      case "ClassDeclaration":
+      case "ClassExpression":
+        return ofClass(type, key, module);
       case "TSTypeReference": {
         if (type.typeName.type !== "Identifier") return undefined;
         const declared = this.declared(module, type.typeName.name);
-        if (declared !== undefined) return this.#member(declared, key, depth + 1);
+        if (declared !== undefined) return this.member(declared, key, depth + 1);
         const first = type.typeArguments?.params[0];
         return first !== undefined && HOLDS_FIRST.has(type.typeName.name)
           ? inner(first)
@@ -132,26 +145,32 @@ export class Types {
   declared(module: Module, name: string): Typing | undefined {
     const from = module.top.names.get(name)?.from;
     if (from !== undefined) {
-      const file = this.#values.fileOf(module.file, from.specifier);
-      const at = file === undefined ? undefined : this.#graph.declaring(file, from.name);
-      const there = at === undefined ? undefined : this.#values.module(at.file);
+      const at = this.#values.graph.taken(module.file, from.specifier, from.name);
+      const there = at !== undefined && "file" in at ? this.#values.module(at.file) : undefined;
       return there === undefined || at === undefined || there === module
         ? undefined
         : this.declared(there, at.name);
     }
+    const shape = this.#shapesOf(module).get(name);
+    return shape === undefined ? undefined : { type: shape, module };
+  }
+
+  /** The type each name of a file stands for. */
+  #shapesOf(module: Module): ReadonlyMap<string, Node> {
+    const known = this.#shapes.get(module);
+    if (known !== undefined) return known;
+    const shapes = new Map<string, Node>();
     for (const statement of module.program.body) {
       const each =
         statement.type === "ExportNamedDeclaration" && statement.declaration !== null
           ? statement.declaration
           : statement;
-      if (each.type === "TSTypeAliasDeclaration" && each.id.name === name) {
-        return { type: each.typeAnnotation, module };
-      }
-      if (each.type === "TSInterfaceDeclaration" && each.id.name === name) {
-        return { type: each, module };
-      }
+      if (each.type === "TSTypeAliasDeclaration") shapes.set(each.id.name, each.typeAnnotation);
+      else if (each.type === "TSInterfaceDeclaration") shapes.set(each.id.name, each);
+      else if (each.type === "ClassDeclaration" && each.id !== null) shapes.set(each.id.name, each);
     }
-    return undefined;
+    this.#shapes.set(module, shapes);
+    return shapes;
   }
 }
 
@@ -174,9 +193,33 @@ function keysOf(members: readonly Node[]): ReadonlySet<string> | undefined {
 
 function typed(members: readonly Node[], key: string, module: Module): Typing | undefined {
   for (const each of members) {
+    if (each.type === "TSMethodSignature" && keyOf(each.key, each.computed) === key) {
+      return { type: each, module };
+    }
     if (each.type !== "TSPropertySignature" || keyOf(each.key, each.computed) !== key) continue;
     const type = each.typeAnnotation?.typeAnnotation;
     return type === undefined ? undefined : { type, module };
+  }
+  return undefined;
+}
+
+/** What a class says a member of its own is: a property's annotation, a method, or a parameter its constructor keeps. */
+function ofClass(node: Class, key: string, module: Module): Typing | undefined {
+  for (const each of node.body.body) {
+    if (each.type === "MethodDefinition" && each.kind === "constructor") {
+      for (const param of each.value.params) {
+        const held = param.type === "TSParameterProperty" ? param.parameter : undefined;
+        const named = held?.type === "AssignmentPattern" ? held.left : held;
+        if (named?.type !== "Identifier" || named.name !== key) continue;
+        const type = named.typeAnnotation?.typeAnnotation;
+        return type === undefined ? undefined : { type, module };
+      }
+    } else if (each.type === "MethodDefinition" && keyOf(each.key, each.computed) === key) {
+      return { type: each.value, module };
+    } else if (each.type === "PropertyDefinition" && keyOf(each.key, each.computed) === key) {
+      const type = each.typeAnnotation?.typeAnnotation;
+      return type === undefined ? undefined : { type, module };
+    }
   }
   return undefined;
 }

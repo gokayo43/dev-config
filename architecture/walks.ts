@@ -1,5 +1,7 @@
 /** The two walks over run-time imports: which files stand in a circle, and what a file reaches. */
 
+import { must } from "../narrowing.ts";
+
 export type Links = ReadonlyMap<string, readonly string[]>;
 
 /** The items under the key each gives itself. */
@@ -33,7 +35,7 @@ export function circles(links: Links): Map<string, number> {
     return { node, next: 0 };
   };
   const lower = (node: string, to: number | undefined): void => {
-    lowest.set(node, Math.min(lowest.get(node) ?? 0, to ?? 0));
+    lowest.set(node, Math.min(must(lowest.get(node)), must(to)));
   };
   // Tarjan's walk with its own stack, since a chain of imports may be longer than the engine's.
   for (const start of links.keys()) {
