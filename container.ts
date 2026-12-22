@@ -14,8 +14,10 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { closeSync, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
-import { chmod, mkdir, rm } from "node:fs/promises";
+import { chmod, mkdir } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { release } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import type { Writable } from "node:stream";
@@ -24,7 +26,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { docker, dockerAnswer, DockerUnreachable, ended, inspectedImage } from "./docker.ts";
 import { messageOf } from "./errors.ts";
 import { must } from "./narrowing.ts";
-import { reached, runFolder } from "./run-folder.ts";
+import { runFolder } from "./run-folder.ts";
 
 const POLL_MS = 200;
 const DEADLINE_MS = 120_000;
@@ -215,10 +217,13 @@ export function lastLines(fd: number): string {
  * `ready` that resolved without the server never passes for a live one.
  */
 async function requireListener(socket: string): Promise<void> {
+  const connection = createConnection(socket);
   try {
-    await reached(socket);
+    await once(connection, "connect");
   } catch (error) {
     throw new Error("`ready` resolved, but no server listens on the socket", { cause: error });
+  } finally {
+    connection.destroy();
   }
 }
 
@@ -298,11 +303,9 @@ async function madePlace(input: Container): Promise<Place> {
   // Other users of the machine cannot enter the run's own folder, which keeps
   // them from the socket in the one inside it. That one is open to all, because
   // the server runs as the image's own user, and MySQL's entrypoint gives the
-  // folder to that user, which this one must still empty. It goes before the
-  // run's own folder does, whose removal another start may join.
+  // folder to that user, which this one must still empty.
   const mounted = dirname(socket);
   await mkdir(mounted);
-  made.defer(async () => await rm(mounted, { recursive: true, force: true }));
   await chmod(mounted, 0o777);
   const output = unnamedFile(resolve(input.scratch));
   made.defer(() => closeSync(output));

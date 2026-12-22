@@ -4,12 +4,12 @@ import { spawn } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
 import { constants as constants$1, release, tmpdir } from "node:os";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
-import { access, chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as setTimeout$1 } from "node:timers/promises";
-import { text } from "node:stream/consumers";
 import { once } from "node:events";
-import { createConnection, createServer } from "node:net";
+import { createConnection } from "node:net";
+import { text } from "node:stream/consumers";
 // docker.ts
 /** The `docker` command line, as every module here runs it, under Bun and under Node. */
 /** Docker could not be reached at all, which a caller may tell apart from a Docker call that failed. */
@@ -84,97 +84,104 @@ async function inspectedImage(image, format) {
 * A folder of one run, where a server's socket has a short path whatever the
 * caller's own folders are called.
 *
-* It stands in the system's temporary folder, and the run listens on a socket
-* in it for as long as its process lives. The kernel refuses a connection to
-* that from the moment the process is gone, SIGKILL included and in whatever
-* pid namespace it ran, and takes one for a process whose event loop is
-* blocked. So each start asks at the folders it finds there and removes those
-* where nobody listens.
+* It stands in the system's temporary folder, and the run holds an exclusive
+* lock on it (`flock(2)`) for as long as its process lives. The kernel lets go of
+* that when the process is gone, SIGKILL included, and never while the process
+* lives, its event loop blocked or not. So each start tries the lock of the
+* folders it finds there, and removes those it gets. systemd's cleaner of
+* temporary files skips a locked folder and all that is in it as well.
 *
-* Between the making of a folder and the listening in it, it looks like one
-* whose run is gone. It therefore has a name no start looks for until its run
-* listens; a socket goes on answering once its folder is renamed.
+* Between the making of a folder and the lock on it, it looks like one whose run
+* is gone. It therefore has a name no start looks for until it is locked. The
+* lock is on the open folder, so it outlasts the change of name.
 */
 /** What Linux holds of a socket's path: `sun_path` is 108 bytes, its closing zero included. */
 const SOCKET_PATH_BYTES = 107;
-/** How a folder's name begins, before the six letters and digits of `mkdtemp`: once its run listens, and until then. */
+/** How a folder's name begins, before the six letters and digits of `mkdtemp`: once its run holds the lock, and until then. */
 const NAME$1 = "run-container-";
 const UNFINISHED = "run-container.";
 const FORM = /^run-container-[0-9A-Za-z]{6}$/;
-/** The socket a run listens on. Its path is shorter than that of any server's socket, `s/x`, so it fits where those do. */
-const LISTENER = "up";
-/** Resolves where a server listens on the socket, and rejects with the system's error where none does. */
-async function reached(socket) {
-	const connection = createConnection(socket);
-	try {
-		await once(connection, "connect");
-	} finally {
-		connection.destroy();
-	}
-}
 /** The folder to make a run's folder in: the temporary one, or `/tmp` where the path of a socket would not fit in that. */
 async function roomFor(socket) {
 	const bytesIn = (root) => Buffer.byteLength(join(root, `${NAME$1}XXXXXX`, socket));
 	const own = resolve(tmpdir());
 	if (bytesIn(own) <= SOCKET_PATH_BYTES) return own;
-	if (bytesIn("/tmp") <= SOCKET_PATH_BYTES && await isOpen("/tmp")) return "/tmp";
-	throw new Error(`the path of the socket ${basename(socket)} is ${bytesIn(own)} bytes in ${own}, Linux allows ${SOCKET_PATH_BYTES}, and /tmp has no room for it either: give a shorter \`TMPDIR\` or a shorter name in \`socket\``);
+	const name = basename(socket);
+	if (bytesIn("/tmp") > SOCKET_PATH_BYTES) throw new Error(`the path of the socket ${name} is ${bytesIn("/tmp")} bytes even in /tmp, and Linux allows ${SOCKET_PATH_BYTES}: give a shorter name in \`socket\``);
+	if (!await canMakeIn("/tmp")) throw new Error(`the path of the socket ${name} is ${bytesIn(own)} bytes in ${own}, Linux allows ${SOCKET_PATH_BYTES}, and this user cannot write in /tmp, which is used in its place: give a shorter \`TMPDIR\` or a shorter name in \`socket\``);
+	return "/tmp";
 }
-async function isOpen(folder) {
-	return await access(folder, constants.R_OK | constants.W_OK | constants.X_OK).then(() => true, () => false);
+async function canMakeIn(folder) {
+	return await access(folder, constants.W_OK | constants.X_OK).then(() => true, () => false);
+}
+/** Opens a folder, and neither a file nor a link to a folder. A number, since a `FileHandle` that is collected closes. */
+function opened(folder) {
+	return openSync(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
 }
 /**
-* Whether a folder is this user's and nobody listens in it. One without the
-* socket is a removal that was cut short, since a folder has the name only with
-* its listener there. Any other failure to ask is no answer, and the folder
-* stays. Bun reports a full queue as a refusal too, which takes 512 starts while
-* one run's event loop is blocked.
+* Runs `flock` on an open folder. The lock belongs to what both processes have
+* open, so it stays once the command has ended, until this one closes `fd`.
 */
-async function isLeft(folder) {
-	const about = await lstat(folder);
-	if (!about.isDirectory() || about.uid !== process.geteuid?.()) return false;
+async function flock(fd, ...how) {
+	const child = spawn("flock", [...how, "3"], { stdio: [
+		"ignore",
+		"ignore",
+		"pipe",
+		fd
+	] });
+	const [status, said] = await Promise.all([ended(child), text(must(child.stderr))]);
+	return {
+		status,
+		said: said.trim()
+	};
+}
+/** Takes the lock of this run's own folder. */
+async function lock(fd) {
+	const { status, said } = await flock(fd, "-x").catch((error) => {
+		if (!hasCode(error, "ENOENT")) throw error;
+		throw new Error("`flock` is not on PATH, and a run locks its folder with it: install util-linux", { cause: error });
+	});
+	if (status !== 0) throw new Error(`\`flock\` could not lock the run's folder, it ended with ${status}: ${said}`);
+}
+/** Removes a folder of this user whose lock is free, and holds that lock meanwhile. Rejects where it cannot ask. */
+async function removeLeft(folder) {
+	const fd = opened(folder);
 	try {
-		await reached(join(folder, LISTENER));
-		return false;
-	} catch (error) {
-		return hasCode(error, "ECONNREFUSED") || hasCode(error, "ENOENT");
+		if (fstatSync(fd).uid !== process.geteuid?.()) return;
+		const { status } = await flock(fd, "-n", "-x");
+		if (status === 0) await rm(folder, {
+			recursive: true,
+			force: true
+		});
+	} finally {
+		closeSync(fd);
 	}
 }
-/** Removes the folders of runs that are gone, one at a time: Bun reports a process out of file descriptors as a refusal. */
+/** Removes what runs that are gone have left. What it cannot list, ask or remove stays, and fails no start. */
 async function sweep$1(root) {
-	for (const name of await readdir(root)) {
-		if (!FORM.test(name)) continue;
-		const found = join(root, name);
-		try {
-			if (await isLeft(found)) await rm(found, {
-				recursive: true,
-				force: true
-			});
-		} catch {}
-	}
+	for (const name of await readdir(root).catch(() => [])) if (FORM.test(name)) await removeLeft(join(root, name)).catch(() => {});
 }
 /**
 * Makes a folder in which `socket`, a path relative to it, is one a client can
 * connect to, and removes what runs that are gone have left. `between` runs
-* where the folder is made and nobody listens in it yet, which is where a race
-* probe holds a start.
+* where the folder is made and not locked yet, which is where a race probe holds
+* a start.
 */
 async function runFolder(socket, between = async () => {}) {
 	const root = await roomFor(socket);
 	await sweep$1(root);
 	await using made = new AsyncDisposableStack();
-	const server = createServer((asker) => void asker.destroy());
-	made.defer(() => void server.close());
+	const held = made.use(new DisposableStack());
 	const unfinished = await mkdtemp(join(root, UNFINISHED));
 	let path = unfinished;
 	made.defer(async () => await rm(path, {
 		recursive: true,
 		force: true
 	}));
+	const fd = opened(unfinished);
+	held.defer(() => closeSync(fd));
 	await between();
-	server.listen(join(unfinished, LISTENER));
-	await once(server, "listening");
-	server.unref();
+	await lock(fd);
 	const finished = join(root, `${NAME$1}${unfinished.slice(-6)}`);
 	await rename(unfinished, finished);
 	path = finished;
@@ -313,10 +320,13 @@ function lastLines(fd) {
 * `ready` that resolved without the server never passes for a live one.
 */
 async function requireListener(socket) {
+	const connection = createConnection(socket);
 	try {
-		await reached(socket);
+		await once(connection, "connect");
 	} catch (error) {
 		throw new Error("`ready` resolved, but no server listens on the socket", { cause: error });
+	} finally {
+		connection.destroy();
 	}
 }
 /** Resolves once `ms` have passed, and holds no script open once it is disposed. */
@@ -380,10 +390,6 @@ async function madePlace(input) {
 	const socket = join(own.path, beneath);
 	const mounted = dirname(socket);
 	await mkdir(mounted);
-	made.defer(async () => await rm(mounted, {
-		recursive: true,
-		force: true
-	}));
 	await chmod(mounted, 511);
 	const output = unnamedFile(resolve(input.scratch));
 	made.defer(() => closeSync(output));

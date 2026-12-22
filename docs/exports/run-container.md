@@ -71,16 +71,20 @@ not.
 A run that is killed, or ends without disposing, leaves nothing in `scratch`, and
 its folder `run-container-XXXXXX` in the temporary folder. The next start of the
 same user removes that, from whatever checkout, as long as it uses the same
-temporary folder. A folder of a run that still lives stays: each run listens on a
-socket of its own there, `up`, and the next start removes only a folder where the
-kernel refuses a connection to that. A run whose event loop is blocked answers
-there too, for the first 512 starts that ask while it is.
+temporary folder. The folder of a run that still lives stays. Each run holds an
+exclusive lock on its folder (`flock(2)`) until its process is gone, a process
+that is blocked or stopped included, and a start removes only a folder whose lock
+it gets. A folder it cannot ask about stays too.
 
-A run that is killed as it makes its folder, before it listens in it, leaves one
-named `run-container.XXXXXX`, with a dot and with nothing in it but at most that
-socket. No start removes it, since it looks the same as the folder of a run that
-is starting at that moment. It stays until the system clears its temporary
-folder, and can be removed by hand whenever no run is starting.
+`systemd-tmpfiles`, which clears old files from `/tmp` on many systems, skips a
+folder that is locked and all that is in it, so a run that lives for weeks keeps
+its socket. Another cleaner may not look at locks.
+
+A run that is killed as it makes its folder, before it holds the lock, leaves an
+empty one named `run-container.XXXXXX`, with a dot. No start removes it, since it
+looks the same as the folder of a run that is starting at that moment. It stays
+until the system clears its temporary folder, and can be removed by hand whenever
+no run is starting.
 
 One case leaves a container. `docker run` makes one and then starts it, some
 tenths of a second later, or longer on a busy machine. Where the starting process
@@ -111,13 +115,20 @@ reaches its database like any other.
 - **Its path on this machine is short, whatever `scratch` is called.** Linux
   allows 107 bytes. The run's folder is made in the system's temporary folder,
   which `TMPDIR` names and which is `/tmp` otherwise, and the starter adds 24 bytes
-  and the socket's name to its path. Where that is too long, the folder is made in
-  `/tmp`. Where it does not fit there either, the start is refused before a
-  container is made, and asks for a shorter `TMPDIR` or a shorter name in `socket`.
+  and the socket's name to its path. Where it does not fit in `/tmp` either, or
+  this user cannot write there, the start is refused before a container is made,
+  and says which.
+- **A `TMPDIR` that is too long is passed over for `/tmp`**, without a word. For a
+  socket named `db.sock` that is one of more than 76 bytes, and one byte less for
+  each more in the name.
 - **Docker has to see the same temporary folder**, since it mounts the socket's
   folder from there. One installed by snap has a `/tmp` of its own, and so has a
   job in a container that uses the Docker outside it, and there the mount fails
-  or no socket appears. Set `TMPDIR` to a folder that both see at the same path.
+  or no socket appears. Set `TMPDIR` to a folder that both see at the same path,
+  short enough not to be passed over. `folder` in the answer shows which one a run
+  took.
+- **The temporary folder is on this machine alone.** Whether another machine that
+  shares it sees the locks is up to its filesystem.
 - **Docker has to run on this machine's own kernel**, since a socket file does
   not cross into a virtual machine. That is Docker Engine on Linux. Docker
   Desktop and a Docker on another host are refused, and so are macOS and
@@ -276,6 +287,12 @@ the copy belongs to this machine's user, and nobody else may read it.
 
 A name in `env` that the `docker` client reads itself, such as `DOCKER_HOST`,
 `HOME` or `PATH`, reaches the client too.
+
+## What the machine needs
+
+Docker Engine on Linux, which this user may use ([above](#the-socket)), and
+`flock` on `PATH`, which is in util-linux. A start without `flock` is refused
+before a container is made.
 
 It runs under Bun, and under Node 24 or later, which is the first with
 `await using`. The specifier resolves to `dist/run-container.js`, because node
