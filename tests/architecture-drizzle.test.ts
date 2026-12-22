@@ -458,6 +458,11 @@ describe("SQL as text", () => {
       ["write loans"],
     ],
     [
+      "a text that goes on from itself",
+      'let text = "DELETE FROM loans"; text = `${text} WHERE late`; pool.execute(text);',
+      ["write loans"],
+    ],
+    [
       "a text written out of itself",
       'let late = "late"; late = `${late} AND ${late}`; late += late; pool.execute("DELETE FROM loans WHERE " + late);',
       ["write loans"],
