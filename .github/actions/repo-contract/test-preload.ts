@@ -63,9 +63,20 @@ function ownModule(root: string, directory: string, specifier: string): string |
 }
 
 /**
- * Whether loading `specifiers` from `directory` loads what `wanted` knows, itself or
- * through files of the repo that import each other. A file that will not parse
- * loads nothing: `bun test` stops on it.
+ * What the module at `path` imports, and nothing where bun would stop on it: a
+ * file that will not parse, or one that is not there, since Bun's resolver
+ * ignores case and beside `Setup.tsx` answers `./setup` with a `setup.tsx` no
+ * file is (probed, bun 1.4.4).
+ */
+async function importsAt(path: string): Promise<readonly string[]> {
+  if (!(await Bun.file(path).exists())) return [];
+  const imports = await importsOf(path);
+  return imports === "unparsed" ? [] : imports;
+}
+
+/**
+ * Whether loading `specifiers` from `directory` loads what `wanted` knows,
+ * itself or through files of the repo that import each other.
  */
 async function loads(
   root: string,
@@ -73,25 +84,27 @@ async function loads(
   specifiers: readonly string[],
   wanted: (specifier: string) => boolean,
 ): Promise<boolean> {
-  if (specifiers.some(wanted)) return true;
   const reached = new Set<string>();
-  const reach = (from: string, named: readonly string[]): void => {
+  const next = (from: string, named: readonly string[]): string[] => {
+    const fresh: string[] = [];
     for (const specifier of named) {
       const path = ownModule(root, from, specifier);
-      if (path !== undefined) reached.add(path);
+      if (path === undefined || reached.has(path)) continue;
+      reached.add(path);
+      fresh.push(path);
     }
+    return fresh;
   };
-  reach(directory, specifiers);
-  // A set hands its loop what is added while it runs, each file once.
-  for (const path of reached) {
-    // Bun's resolver ignores case, so beside `Setup.tsx` it answers `./setup`
-    // with a `setup.tsx` that is not there, and bun itself stops on it (probed,
-    // bun 1.4.4).
-    if (!(await Bun.file(path).exists())) continue;
-    const imports = await importsOf(path);
-    if (imports === "unparsed") continue;
-    if (imports.some(wanted)) return true;
-    reach(dirname(path), imports);
+  if (specifiers.some(wanted)) return true;
+  // One step of imports at a time, read together: a repo of page tests alone is
+  // walked to its last module.
+  let step = next(directory, specifiers);
+  while (step.length > 0) {
+    const read = await Promise.all(
+      step.map(async (path) => ({ from: dirname(path), imports: await importsAt(path) })),
+    );
+    if (read.some(({ imports }) => imports.some(wanted))) return true;
+    step = read.flatMap(({ from, imports }) => next(from, imports));
   }
   return false;
 }
