@@ -8,6 +8,7 @@
     "url": "git+https://github.com/gokayo43/dev-config.git"
   },
   "bin": {
+    "architecture": "./dist/architecture-command.js",
     "capacity-ramp": "./capacity-ramp.ts",
     "dev-server": "./dev-server.ts",
     "duplicate-code": "./duplicate-code.ts",
@@ -68,6 +69,10 @@
     "./invariant-sweep": {
       "types": "./dist/invariant-sweep.d.ts",
       "default": "./dist/invariant-sweep.js"
+    },
+    "./architecture": {
+      "types": "./dist/architecture.d.ts",
+      "default": "./dist/architecture.js"
     },
     "./count-budget": {
       "types": "./dist/count-budget.d.ts",
@@ -166,6 +171,7 @@
     "lefthook": "2.2.2",
     "mysql2": "3.25.0",
     "next": "16.4.6",
+    "oxc-parser": "0.148.0",
     "oxfmt": "0.79.0",
     "oxlint": "1.94.0",
     "oxlint-tsgolint": "7.0.2007",
@@ -184,6 +190,7 @@
     "eslint-plugin-boundaries": ">=7",
     "fast-check": ">=4",
     "knip": ">=6.38",
+    "oxc-parser": ">=0.148",
     "oxfmt": ">=0.63",
     "oxlint": ">=1.80",
     "oxlint-tsgolint": ">=7"
@@ -208,6 +215,9 @@
       "optional": true
     },
     "knip": {
+      "optional": true
+    },
+    "oxc-parser": {
       "optional": true
     },
     "oxfmt": {
