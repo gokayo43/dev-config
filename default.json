@@ -76,6 +76,11 @@
       "automerge": false
     },
     {
+      "description": "Bun's program for a machine dev-config's bun-tools does not cover, such as Alpine, which a repo pins itself at the version dev-config is on. A newer one there would lint, format and type-check with another Bun than every other machine, so it moves by hand, with the dev-config pin.",
+      "matchPackageNames": ["@oven/bun-*"],
+      "enabled": false
+    },
+    {
       "description": "A library's peer range and its engines range are compatibility claims, not installs. The pin above would rewrite each into one exact version, and a host on any other version the range promised would stop resolving. They keep Renovate's own strategy, which leaves a range alone while the new release is inside it.",
       "matchDepTypes": ["engines", "peerDependencies"],
       "rangeStrategy": "auto"

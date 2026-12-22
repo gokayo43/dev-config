@@ -61,22 +61,48 @@ test("an update that may not merge itself never rides in a group that does", () 
 
 const MANIFEST = record(await Bun.file(new URL("../package.json", import.meta.url)).json());
 
+/** What `rules` decide for the package `name`, the last matching rule winning, as in Renovate. */
+function decided(rules: unknown, name: string): ReturnType<typeof record> {
+  const holding = (isList(rules) ? rules : [])
+    .map(record)
+    .filter(
+      (rule) =>
+        isList(rule["matchPackageNames"]) &&
+        rule["matchPackageNames"].some((pattern) => new Bun.Glob(String(pattern)).match(name)),
+    );
+  return Object.fromEntries(holding.flatMap((rule) => Object.entries(rule)));
+}
+
+const OWN = record(await Bun.file(new URL("../renovate.json", import.meta.url)).json());
+
 // The format check fails on any formatter release that writes a file another
 // way, until someone runs the formatter on the PR's branch and commits what it
-// wrote, which Renovate never does. So the program `format:check` runs is held
-// in a group of its own that does not merge itself, and the week's group never
-// waits on it. The wrong implementation is that formatter left in "non-major
-// dependencies", or the rule following a formatter the repo no longer runs.
-test("the formatter the format check runs gets a PR of its own that never merges itself", () => {
-  const formatter = String(record(MANIFEST["scripts"])["format:check"]).split(" ")[0];
-  const rules = (isList(PRESET["packageRules"]) ? PRESET["packageRules"] : []).map(record);
-  const holding = rules.filter(
-    (rule) => isList(rule["matchPackageNames"]) && rule["matchPackageNames"].includes(formatter),
-  );
-  expect(holding.map((rule) => [rule["groupName"], rule["automerge"]])).toEqual([
-    [formatter, false],
-  ]);
-  expect(holding[0]?.["matchUpdateTypes"]).toBeUndefined();
+// wrote, which Renovate never does. So every package that holds the program
+// `bun-tools` runs is held here in one group that does not merge itself. A repo
+// that pins one of them by hand has it at the version this package is on, and
+// the likeliest wrong implementation states this repo's rule in the preset,
+// where it moves that repo's copy ahead of the pin.
+test.each(Object.keys(record(MANIFEST["optionalDependencies"])))(
+  "%s moves in this repo alone, in a PR that never merges itself",
+  (name) => {
+    expect(decided(PRESET["packageRules"], name)["enabled"]).toBe(false);
+    expect(decided(OWN["packageRules"], name)).toMatchObject({
+      enabled: true,
+      groupName: "bun-tools",
+      automerge: false,
+    });
+  },
+);
+
+// The preset reaches a repo the day it lands, and this package only on the day
+// that repo moves its pin. Until then the repo formats with oxfmt itself. The
+// likeliest wrong implementation drops the rule with the tool, and a release
+// that formats another way then stops the week's group.
+test("oxfmt still moves in a PR of its own for a repo that has not moved to bun-tools", () => {
+  expect(decided(PRESET["packageRules"], "oxfmt")).toMatchObject({
+    groupName: "oxfmt",
+    automerge: false,
+  });
 });
 
 // The top-level strategy pins every range to one exact version, which is right

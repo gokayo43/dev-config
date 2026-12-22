@@ -55,16 +55,6 @@ describe("repo contract", () => {
     ]);
   });
 
-  test("extending the oxlint base without tsgolint is refused", async () => {
-    expect(
-      await contract(
-        manifestWith((contents) => {
-          delete contents.devDependencies["oxlint-tsgolint"];
-        }),
-      ),
-    ).toEqual([containing("oxlint-tsgolint is missing")]);
-  });
-
   test.each([
     ["tsconfig.json", "tsconfig.json is missing"],
     [".oxlintrc.json", ".oxlintrc.json is missing"],
@@ -399,7 +389,7 @@ describe("a manifest that will not parse", () => {
       {
         ...CLEAN,
         "apps/api/package.json": "{ oops",
-        "apps/web/package.json": JSON.stringify({ dependencies: { oxfmt: "^0.61.0" } }),
+        "apps/web/package.json": JSON.stringify({ dependencies: { knip: "^6.38.0" } }),
       },
       [".env.example"],
     );
@@ -408,7 +398,7 @@ describe("a manifest that will not parse", () => {
     );
     expect(problems).toEqual([
       containing("apps/api/package.json: is not valid JSON"),
-      containing("apps/web/package.json: dependencies.oxfmt is declared as '^0.61.0'"),
+      containing("apps/web/package.json: dependencies.knip is declared as '^6.38.0'"),
     ]);
   });
 });
@@ -768,7 +758,7 @@ ${body}
     expect(
       await contract(
         withConfig(
-          `  "options": {\n    // tsgolint is not installable on this runner yet.\n    "typeAware": false\n  },\n  "rules": {}`,
+          `  "options": {\n    // The types of the generated client are not checked in yet.\n    "typeAware": false\n  },\n  "rules": {}`,
         ),
       ),
     ).toEqual([]);

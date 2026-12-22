@@ -4,12 +4,12 @@
 // consumes the plugin, and is the only part of the port a reader of one of
 // those repos can reach. Upstream vendors these
 // rules into each repo; they live in this package instead because oxlint's
-// jsPlugins API is alpha and not semver, so rule code and the oxlint pin have
-// to move as one — which is what this package's release pair already does.
+// jsPlugins API is alpha and not semver, so rule code and the linter's version
+// have to move as one, and this package pins both.
 // Plain JavaScript, not TypeScript: Node refuses to strip types from any file
 // under `node_modules` (ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING), and this
 // directory is inside `node_modules` for every repo that consumes it.
-// `bun check` still checks it here — `checkJs` in this repo's tsconfig.
+// `bun run typecheck` still checks it here — `checkJs` in this repo's tsconfig.
 /** @import { Plugin } from "@oxlint/plugins" */
 
 import {
