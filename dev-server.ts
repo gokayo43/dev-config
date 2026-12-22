@@ -57,7 +57,6 @@ import {
 import {
   type Container,
   containerOf,
-  DockerUnreachable,
   labelledWorktrees,
   ownContainer,
   removeContainer,
@@ -81,6 +80,7 @@ import {
   writePrivate,
   writeRecord,
 } from "./dev-server-registry.ts";
+import { DockerUnreachable } from "./docker.ts";
 import { alive, bootId, type Holder, lock, LockHeld, procStat } from "./file-lock.ts";
 
 /** How long `up` waits for the database and then the first HTTP response, and the variable that shortens it. */
