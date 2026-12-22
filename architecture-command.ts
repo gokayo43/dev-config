@@ -146,6 +146,7 @@ async function run(): Promise<void> {
   print(found.under(list));
 }
 
+// No `await` at the top of this file: it makes the bundler cut the other entries of `dist` into other chunks.
 run().catch((error: unknown) => {
   report([{ message: `architecture: ${messageOf(error)}` }]);
   process.exitCode = 2;
