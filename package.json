@@ -1,6 +1,6 @@
 {
   "name": "@gokayo43/dev-config",
-  "version": "0.87.1",
+  "version": "0.88.0",
   "description": "Shared TypeScript, lint, format, knip, Renovate and Lighthouse configuration for Bun projects.",
   "license": "MIT",
   "repository": {
@@ -32,6 +32,7 @@
     "dev-server-holdings.ts",
     "dev-server-recipe.ts",
     "dev-server-registry.ts",
+    "errors.ts",
     "file-lock.ts",
     "duplicate-code.ts",
     ".github/actions/duplicate-code/duplicate-code.ts",
@@ -44,7 +45,6 @@
     "interleaving.ts",
     "interleaving-runtime.ts",
     "response-schema.ts",
-    "run-container.ts",
     "characterization-net.ts",
     "request-timing-conformance.ts",
     "request-timing-operation.ts",
@@ -127,7 +127,10 @@
     "./property": "./property.ts",
     "./interleaving": "./interleaving.ts",
     "./response-schema": "./response-schema.ts",
-    "./run-container": "./run-container.ts",
+    "./run-container": {
+      "types": "./dist/run-container.d.ts",
+      "default": "./dist/run-container.js"
+    },
     "./characterization-net": "./characterization-net.ts",
     "./bun-test": {
       "types": "./bun-test.d.ts"

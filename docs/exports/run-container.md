@@ -46,6 +46,7 @@ const pool = createPool({ socketPath: database.socket, user: "root", password })
 | `env`        | the container's variables, handed over through docker's environment, so no value is on a command line                                         |
 | `tmpfs`      | container path to size: the data of a test database belongs in memory                                                                         |
 | `files`      | container path to host path, each bind-mounted read-only with the mode it has, so the image's user must be allowed to read it                 |
+| `prepared`   | data that is built once on a machine and kept for later runs ([below](#prepared-data))                                                        |
 | `deadlineMs` | how long the container may take to be ready, two minutes where absent; a pull of the image does not count                                     |
 
 It answers `{ name, socket }`, the container's name and the socket's path on this
@@ -123,6 +124,106 @@ than `deadlineMs`.
 The output is kept until the container ends, in a file without a name under
 `scratch`, so a server that logs without end fills that disk.
 
+## Prepared data
+
+A database spends most of its start on its first one, and a test run then builds
+the same schema again. With `prepared`, the first run on a machine does both and
+keeps the server's data folder. Every later run with the same inputs starts a
+server of its own, in memory, on a copy of that, and never runs `build`:
+
+```ts
+await using database = await startRunContainer({
+  image: "mysql:8.0.42",
+  socket: "/run/sockets/db.sock",
+  command: ["--socket=/run/sockets/db.sock"],
+  scratch,
+  env: { MYSQL_ROOT_PASSWORD: "test" },
+  tmpfs: { "/var/lib/mysql": "1g" },
+  ready,
+  prepared: {
+    data: "/var/lib/mysql",
+    from: [{ path: "migrations" }, { path: "seed.sql" }],
+    folder: join(homedir(), ".cache", "app-test-data"),
+    build: async (socketPath) => await migrateAndSeed(socketPath),
+  },
+});
+```
+
+| Input    | What it is                                                                                                                 |
+| -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `data`   | the container path of the server's data folder, which must be one of the paths of `tmpfs`                                  |
+| `from`   | what `build` depends on: `{ text }`, or `{ path }` of a file or a folder on this machine, whose content and mode count     |
+| `folder` | where the copies are kept, made where it is missing; every checkout of one user can share it                               |
+| `build`  | handed the socket of a fresh server that `ready` accepted; resolves once the server holds the state to keep, still running |
+
+**Which copy a run gets.** A copy is found by a hash of the image's digest,
+`command`, `env`, `files`, `data`, `from` and how this release packs. Any change
+to one of them builds a new copy. A file counts by its content and its mode,
+since MySQL, for one, skips a config file that everyone can write, so two
+checkouts share a copy only where their files have the same modes. Where a
+checkout is on the machine does not count, nor does the order of `env`.
+
+**An input that `from` forgets gives a run the wrong data**, without a word: the
+run starts on what an older version of that input built. Name everything `build`
+reads: the migrations, the seed, the script that applies them, and the lock file
+where a package decides what they do. To test the list, change one input at a
+time and start a run: one that builds writes
+`Building the data of …, to be kept in …`, and an input whose change gives no
+such line is missing. To be sure of one run, give it an empty `folder`.
+
+**What a copy holds** is what the server wrote as it stopped, so a table kept in
+memory alone, or a `SET GLOBAL`, is not in it. The run that builds also starts
+from the copy, so it sees the same as every later one.
+
+**`ready` must refuse the temporary server of a first start**
+([above](#when-it-is-ready)), or `build` runs against one that is about to go. On
+Postgres `show listen_addresses` is empty on the temporary server alone.
+
+**Give the server a password that is written in the code.** One made per run is
+another input per run, so no run would find a copy. No other user reaches the
+socket. A copy holds the hashes of its passwords and is readable by its owner
+alone (mode 600).
+
+**Several runs at once** do not wait for each other. Runs that miss the same copy
+at the same moment each build it, and the first one done keeps its own. A run that
+is killed while it builds leaves nothing a later run would use: a copy gets its
+name only once it is whole and on the disk. What it does leave, a part of a copy,
+goes with the first build that comes more than an hour later, so a `build` ends
+within the hour.
+
+**Where a copy cannot be kept**, as in a folder that cannot be written, on a full
+disk, or with a server that does not stop cleanly, the run writes
+`Building the data of … for this run alone: …` with the reason, builds it in its
+own container and goes on. A `build` that fails is no such case, and rejects.
+
+A run that finds out only once it packs has built by then, and **builds twice**.
+Three kinds of image or `command` make that so on every run, and are better off
+without `prepared`:
+
+- an image without `tar`;
+- a first process that does not run as root;
+- a server wrapped in a shell that turns its status. `sh -c "server; exit 3"`
+  does, and so does any shell that does not `exec` the server, since the stop
+  signal then ends the shell.
+
+**A start from a copy that fails** names the copy's path under the container's
+output. Where the copy itself is broken, remove that file, and the next run
+builds it again.
+
+**A folder keeps five copies**, those that a run took last. A build that makes
+more removes the others, and a run that is starting from one of those keeps the
+file until it is ready. Any other file in the folder is left alone. A copy is the
+size of the data folder: with 150 small tables, 219 MB for MySQL 8.0, 173 for
+MariaDB 11.8 and 51 for Postgres 17, most of it the server's own log files.
+Removing the whole folder is safe whenever no run is starting.
+
+**Deadlines.** `deadlineMs` bounds the start, then `build`, then the stop and the
+packing, each on its own.
+
+The server is stopped with the signal its image names, `SIGTERM` where it names
+none, and has to end with status 0. The official images of MySQL, MariaDB and
+Postgres do, and skip their first start where the data folder holds a server.
+
 ## Working inside the container
 
 `name` is the container's name, for whatever a client on this machine cannot do:
@@ -150,8 +251,14 @@ keeps the password off the command line.
 ## What the image needs
 
 `sh` and `rm`, which every image built on a distribution has, Alpine included,
-and an image with neither rejects with Docker's own error. A name in `env` that
-the `docker` client reads itself, such as `DOCKER_HOST`, `HOME` or `PATH`,
-reaches the client too.
+and an image with neither rejects with Docker's own error. `prepared` also needs
+`tar`, and a first process that runs as root, as it does in the official images:
+the copy belongs to this machine's user, and nobody else may read it.
 
-It runs under Bun: `bun test`, or a script Bun starts.
+A name in `env` that the `docker` client reads itself, such as `DOCKER_HOST`,
+`HOME` or `PATH`, reaches the client too.
+
+It runs under Bun, and under Node 24 or later, which is the first with
+`await using`. The specifier resolves to `dist/run-container.js`, because node
+refuses to strip types under `node_modules`; the source is
+`run-container.ts`, `container.ts` and `prepared-data.ts`.

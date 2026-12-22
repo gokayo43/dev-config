@@ -17,22 +17,10 @@ import { must, rejectionOf } from "../narrowing.ts";
 import { startRunContainer } from "../run-container.ts";
 import { standIn } from "./docker-stand-in.ts";
 import { heard } from "./proc-reading.ts";
-import { until, REDIS, redisAnswers } from "./run-container-fixture.ts";
+import { containers, lines, REDIS, redisAnswers, until } from "./run-container-fixture.ts";
 import { scratch } from "./tree.ts";
 
 const STARTER = join(import.meta.dir, "run-container-starter.ts");
-
-async function lines(...command: readonly string[]): Promise<string[]> {
-  const text = await new Response(Bun.spawn([...command], { stderr: "inherit" }).stdout).text();
-  return text.split("\n").filter((line) => line !== "");
-}
-
-/** The containers, stopped ones too, whose name, command line or mounted folders hold `mark`. */
-async function containers(mark: string): Promise<string[]> {
-  const format = "{{.Names}} {{.Command}} {{.Mounts}}";
-  const all = await lines("docker", "container", "ls", "--all", "--no-trunc", "--format", format);
-  return all.filter((line) => line.includes(mark));
-}
 
 async function inspected(name: string, format: string): Promise<string[]> {
   return await lines("docker", "container", "inspect", "--format", format, name);

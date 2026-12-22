@@ -161,6 +161,11 @@ stop it to stay under the machine's cap. Every `dev-server` command about the
 boot's worktree renews it (`status` and `sweep` are about every boot, and renew
 none), and an expired lease stops nothing on its own.
 
+**Prepared data** — what a run container's server holds once a repo has built it:
+the schema, the seed and the users its tests start from. It is built once on a
+machine and kept as a **copy**, which belongs to exactly the inputs it was built
+from, and every run works on data of its own that starts out equal to it.
+
 **Route table** — the routes an app serves, named by the app itself as its
 router registered them (`/presets/:id`, not `/presets/42`). Only the router
 knows which route answered a URL, so it is the only honest source, and both

@@ -26,7 +26,8 @@ import {
 } from "./dev-server-derive.ts";
 import { type Files, forget, writePrivate } from "./dev-server-registry.ts";
 import { docker as runDocker, dockerAnswer, DockerUnreachable } from "./docker.ts";
-import { alive, hasCode, type Holder, ours, procStat, type ProcStat } from "./file-lock.ts";
+import { hasCode, messageOf } from "./errors.ts";
+import { alive, type Holder, ours, procStat, type ProcStat } from "./file-lock.ts";
 
 /** How long a child is given after SIGTERM, and its group after SIGKILL, before the stop is refused. */
 const STOP_TIMEOUT_MS = 10_000;
@@ -56,18 +57,20 @@ let reached: Promise<readonly string[] | DockerUnreachable> | undefined;
 async function reach(): Promise<readonly string[] | DockerUnreachable> {
   const tried: string[] = [];
   for (const command of [["docker"], ["sudo", "-n", "docker"]] as const) {
-    const [program] = command;
-    if (Bun.which(program) === null) {
-      tried.push(`\`${program}\` is not on PATH`);
-      continue;
+    try {
+      const { code, stderr } = await dockerAnswer(
+        ["version", "--format", "{{.Server.Version}}"],
+        command,
+      );
+      if (code === 0) return command;
+      const said = stderr.split("\n").at(-1) ?? "";
+      tried.push(
+        `\`${command.join(" ")} version\` exited ${code}${said === "" ? "" : `: ${said}`}`,
+      );
+    } catch (error) {
+      if (!(error instanceof DockerUnreachable)) throw error;
+      tried.push(error.why);
     }
-    const { code, stderr } = await dockerAnswer(
-      ["version", "--format", "{{.Server.Version}}"],
-      command,
-    );
-    if (code === 0) return command;
-    const said = stderr.split("\n").at(-1) ?? "";
-    tried.push(`\`${command.join(" ")} version\` exited ${code}${said === "" ? "" : `: ${said}`}`);
   }
   return new DockerUnreachable(tried.join("; "));
 }
@@ -163,9 +166,7 @@ export async function startDatabase(input: {
     const now = await containerOf(input.registry, input.worktree);
     const state = now.kind === "none" ? "gone" : now.container.state;
     if (state !== "running" || Date.now() >= input.deadline) {
-      const said = await docker(["logs", "--tail", String(FAILURE_LINES), id]).catch(
-        (error: unknown) => (error instanceof Error ? error.message : String(error)),
-      );
+      const said = await docker(["logs", "--tail", String(FAILURE_LINES), id]).catch(messageOf);
       throw new Error(
         `Postgres in ${containerName(input.worktree)} ${state === "running" ? "did not answer in time" : `is ${state}`}; its last log lines:\n${said}`,
       );
