@@ -16,6 +16,7 @@ fail — it stops existing. `repo-contract` reads them and says so.
 | `bun.lock` resolves an `oxlint-tsgolint` inside the range every resolved `oxlint` declares for it                                                                        | bun installs a pair outside that range without a warning, and the type-aware rules run on a binary that oxlint release was not built against                 |
 | `tsconfig.json` extends this repo, `.oxlintrc.json` extends this repo, the knip config imports `knip.base.ts`                                                            | a repo that stopped inheriting stops inheriting silently                                                                                                     |
 | `bunfig.toml` declares a window of 3 days or more, exact exclusions, `exact`, and a coverage floor a run can fail                                                        | the supply-chain window and the coverage floor are per-repo copies with no `extends` to hold them                                                            |
+| each `bunfig.toml` that `bun test` reads preloads [`to-match-object`](../exports/to-match-object.md), when the repo has a `bun test` suite                               | without it `toMatchObject` passes two different dates, and no lint rule sees which fields hold one                                                           |
 | every rule, category and option `.oxlintrc.json` switches off carries a reason above it                                                                                  | a switch-off nobody wrote a reason for reads the same as one added to get a run green                                                                        |
 | every check of `tsconfig.base.json` a tracked `tsconfig*.json` sets back carries a reason above it                                                                       | a check set back with no reason reads the same as one set back to get a build green                                                                          |
 | `.oxlintrc.json` `extends` the shared bases and nothing else, each once, and no oxlint config sits below the root                                                        | a second config is read after the root's and wins over it, in a file this gate never opens                                                                   |
@@ -30,9 +31,9 @@ fail — it stops existing. `repo-contract` reads them and says so.
 
 ## What decides which rules run
 
-The gate reads one lint config and one bunfig, so the contract's job is to make
-those two files the whole answer. Each rule below closes a way the answer could
-live somewhere the gate never opens.
+The gate reads one lint config, and one bunfig for everything but the test
+preload, so the contract's job is to make those two files the whole answer. Each
+rule below closes a way the answer could live somewhere the gate never opens.
 
 **The coverage floor is graded by what bun does with it, not by whether it is
 there.** It has to be a number above 0, or a table whose every key is one of the
@@ -72,6 +73,26 @@ alike, `@types/bun` stays held (probed, bun 1.4.0). A pattern there is an
 exemption its author believes in and bun never applies, so the urgent patch it
 was written for still fails to install. A value that is not a list is left to
 bun, which refuses it at every install.
+
+**The test preload is read where bun reads it.** Bun takes `[test] preload` from
+the `bunfig.toml` of the directory it runs in, and from no other (probed, bun
+1.4.4), so the rule is asked of each such directory: every package with a
+`bun test` file of its own, and the root where its `test` script is `bun test`,
+or where it declares none. A `bun test` file has one of the names bun looks for
+(`.test`, `_test`, `.spec` or `_spec` before the extension) and imports
+`bun:test`, itself or through the repo's own files. So a repo of Playwright
+specs or Vitest page tests alone owes nothing, and neither does a suite that
+uses bun's globals and never imports `bun:test`: the gate cannot tell whose
+globals those are.
+
+A preload loads the repair when it is the installed file, is the export's name,
+or is a file of the repo that imports the export, directly or through other
+files of the repo. Imports are read by `Bun.Transpiler`'s `scanImports`, as
+[below](#going-live), so the name in a comment or a string is not one. The walk
+follows relative paths and the aliases `@/` and `~/`, and no package name, a
+workspace package's included, because the gate runs before the install. What it
+cannot see is whether an `import()` it finds ever runs. The diagnostic gives the
+whole `preload` line to write, with the entries the repo already has.
 
 `coveragePathIgnorePatterns` is deliberately not graded, though it can excuse a
 file from the floor as surely as a low threshold can. Each entry is a line in

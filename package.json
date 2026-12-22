@@ -37,6 +37,7 @@
     ".github/actions/_lib/change-set.ts",
     ".github/actions/_lib/comments.ts",
     "limiter-conformance.ts",
+    "to-match-object.ts",
     "property.ts",
     "interleaving.ts",
     "interleaving-runtime.ts",
@@ -119,6 +120,7 @@
       "types": "./dev-server-recipe.ts"
     },
     "./limiter-conformance": "./limiter-conformance.ts",
+    "./to-match-object": "./to-match-object.ts",
     "./property": "./property.ts",
     "./interleaving": "./interleaving.ts",
     "./response-schema": "./response-schema.ts",

@@ -80,6 +80,7 @@ through `files` and `exports`, and each has a page of its own:
 | [`response-schema`](docs/exports/response-schema.md)              | the API's own suite                     | every Elysia route declares a `response` schema, or is a named skip                                                                                      |
 | [`characterization-net`](docs/exports/characterization-net.md)    | a golden suite and its updater          | the harness rules that keep a large golden net honest                                                                                                    |
 | [`narrowing`](docs/exports/narrowing.md)                          | any suite or spec                       | `only`, `nth`, `must` and `rejectionOf`: a value the compiler could not prove present, or a throw naming what was found                                  |
+| [`to-match-object`](docs/exports/to-match-object.md)              | `[test] preload` in `bunfig.toml`       | `toMatchObject` tells apart two different dates, errors, maps or sets, which Bun's own calls a match                                                     |
 | [`bun-test`](docs/exports/bun-test.md)                            | `compilerOptions.types`                 | `.resolves` and `.rejects` chains typed as promises, so an await of one passes `await-thenable` and a missing one is reported                            |
 | [`css-custom-properties`](docs/exports/css-custom-properties.md)  | `compilerOptions.types`                 | any `--name` as a key of React's `CSSProperties`, so a runtime value reaches `style` without a cast                                                      |
 
@@ -1421,9 +1422,14 @@ each repo:
 
 ```toml
 [test]
+preload = ["./node_modules/@gokayo43/dev-config/to-match-object.ts"]
 coverageThreshold = { lines = 0.75, functions = 0.75 }
 coverageSkipTestFiles = true
 ```
+
+The preload makes [`toMatchObject` compare dates](docs/exports/to-match-object.md),
+which Bun's own does not, and the [repo contract](docs/gates/repo-contract.md)
+refuses a suite that does not load it.
 
 The threshold is declared here and applied by the `--coverage` the
 [test-suite](docs/gates/test-suite.md) action passes — which is also why

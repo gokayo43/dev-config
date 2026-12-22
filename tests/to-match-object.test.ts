@@ -1,0 +1,209 @@
+import { describe, expect, test } from "bun:test";
+import { mkdir, symlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+import { plainly, record } from "../.github/actions/_lib/gate.ts";
+import { must } from "../narrowing.ts";
+import { scratch, SPAWNED_CASE_MS } from "./tree.ts";
+
+/**
+ * `toMatchObject` as this suite's own preload leaves it, and beside it, in a
+ * process of their own, Bun's matcher with and without the one line a
+ * consuming repo writes.
+ */
+
+const DAY = new Date("2026-01-01T09:00:00Z");
+const NEXT = new Date("2026-01-02T09:00:00Z");
+
+class Parcel {
+  readonly at: Date;
+  constructor(at: Date) {
+    this.at = at;
+  }
+}
+
+/** A value that holds itself, so a walk without an end is a stack overflow here. */
+function cyclic(at: Date) {
+  const value: { at: Date; self?: unknown } = { at };
+  value.self = { back: value };
+  return value;
+}
+
+/* Each pair is one Bun's own `toMatchObject` calls a match. The last column is
+   where the failure says they differ. */
+const DIFFERENT = [
+  ["dates", { at: DAY }, { at: NEXT }, "At at:"],
+  ["dates, compared whole", DAY, NEXT, "Expected: 2026-01-02T09:00:00.000Z"],
+  ["dates in a list", { lines: [1, { at: DAY }] }, { lines: [1, { at: NEXT }] }, "At lines[1].at:"],
+  ["dates in a nested object", { a: { b: { at: DAY } } }, { a: { b: { at: NEXT } } }, "At a.b.at:"],
+  ["dates in a class's object", new Parcel(DAY), new Parcel(NEXT), "At at:"],
+  ["dates under a symbol", { [Symbol.for("at")]: DAY }, { [Symbol.for("at")]: NEXT }, "(at)]"],
+  ["dates beside a cycle", { a: 1, b: cyclic(DAY) }, { a: 1, b: cyclic(NEXT) }, "At b.at:"],
+  ["errors", { cause: new Error("a") }, { cause: new Error("b") }, "Expected: [Error: b]"],
+  ["maps", { units: new Map([["A", 1]]) }, { units: new Map([["A", 2]]) }, "units"],
+  ["maps of dates", { seen: new Map([["A", DAY]]) }, { seen: new Map([["A", NEXT]]) }, "seen"],
+  ["sets", { skus: new Set(["A"]) }, { skus: new Set(["B"]) }, "skus"],
+  ["sets of dates", { days: new Set([DAY]) }, { days: new Set([NEXT]) }, "days"],
+  ["kinds, an object and a date", { at: {} }, { at: DAY }, "At at:"],
+] as const;
+
+describe("toMatchObject under the preload", () => {
+  test.each(DIFFERENT)("tells apart two %s", (_what, received, expected, where) => {
+    expect(() => {
+      expect(received).toMatchObject(expected);
+    }).toThrow(where);
+    expect(received).not.toMatchObject(expected);
+  });
+
+  // Kills a repair that compares by identity.
+  test("matches equal values that are not the same object", () => {
+    const held = (at: Date) => ({
+      at: new Date(at),
+      cause: new Error("late", { cause: new Date(at) }),
+      lines: [{ at: new Date(at) }],
+      seen: new Map([["A", new Date(at)]]),
+      days: new Set([new Date(at)]),
+      parcel: new Parcel(new Date(at)),
+      loop: cyclic(new Date(at)),
+    });
+    expect({ ...held(DAY), units: 3 }).toMatchObject(held(DAY));
+  });
+
+  // Kills a walk that compares a matcher as it does a value, and, by the last
+  // case, one that runs after Bun's own has written the matcher into what it
+  // was handed, where `sent` and `seen` are one object.
+  test("a matcher stands where a date does", () => {
+    const aDate: unknown = expect.any(Date);
+    const withDay: unknown = expect.objectContaining({ at: new Date(DAY) });
+    const withNext: unknown = expect.objectContaining({ at: NEXT });
+    const parcel = { at: DAY, units: 3 };
+    expect({ at: DAY }).toMatchObject({ at: aDate });
+    expect({ at: 1 }).not.toMatchObject({ at: aDate });
+    expect({ parcel }).toMatchObject({ parcel: withDay });
+    expect({ parcel }).not.toMatchObject({ parcel: withNext });
+    expect({ seen: new Map([["A", DAY]]) }).toMatchObject({ seen: new Map([["A", aDate]]) });
+    expect({ sent: parcel, seen: parcel }).toMatchObject({
+      sent: { at: aDate },
+      seen: { at: new Date(DAY) },
+    });
+  });
+
+  // Kills a repair blind to `.not`, whose match under `.not` passes.
+  test("`.not` fails on a match, in Bun's own words", () => {
+    expect(() => {
+      expect({ at: DAY }).not.toMatchObject({ at: new Date(DAY) });
+    }).toThrow("Expected: not {");
+  });
+
+  test("`.resolves` and `.rejects` read the settled value", async () => {
+    const late = () => Promise.reject(Object.assign(new Error("late"), { at: DAY }));
+    await expect(Promise.resolve({ at: DAY })).resolves.toMatchObject({ at: new Date(DAY) });
+    await expect(Promise.resolve({ at: DAY })).resolves.not.toMatchObject({ at: NEXT });
+    await expect(late()).rejects.toMatchObject({ message: "late", at: new Date(DAY) });
+    await expect(late()).rejects.not.toMatchObject({ at: NEXT });
+  });
+});
+
+/** What a suite of a consuming repo prints: per case, `match` or what the failure said. */
+const SUITE = `
+import { expect, test } from "bun:test";
+
+const failed = (code) => Object.assign(new Error("a"), { code });
+const plain = { a: 1, list: [1, { b: "x" }], at: new Date(1) };
+const cases = {
+  "two dates": () => expect({ at: new Date(1) }).toMatchObject({ at: new Date(2) }),
+  "a subset": () => expect(plain).toMatchObject({ list: [1, { b: "x" }] }),
+  "a different field": () => expect(plain).toMatchObject({ a: 2, at: new Date(1) }),
+  "a longer list": () => expect(plain).toMatchObject({ list: [1] }),
+  "a missing field": () => expect(plain).toMatchObject({ c: undefined }),
+  "a missing date": () => expect({}).toMatchObject({ at: new Date(1) }),
+  "text for a date": () => expect({ at: "x" }).toMatchObject({ at: new Date(1) }),
+  "null for a map": () => expect({ at: null }).toMatchObject({ at: new Map() }),
+  "a date for an object": () => expect(plain).toMatchObject({ at: {} }),
+  "a matcher refused": () => expect(plain).toMatchObject({ a: expect.any(String) }),
+  "a match under not": () => expect(plain).not.toMatchObject({ a: 1 }),
+  "a difference under not": () => expect(plain).not.toMatchObject({ a: 2 }),
+  "a number": () => expect(1).toMatchObject({}),
+  "a number under not": () => expect(1).not.toMatchObject({}),
+  "null under not": () => expect(null).not.toMatchObject({ at: new Date(1) }),
+  "null for a pattern under not": () => expect({}).not.toMatchObject(null),
+  "an error's other field": () => expect({ e: failed(1) }).toMatchObject({ e: failed(2) }),
+  "a number for a pattern": () => expect({}).toMatchObject(1),
+  "a number for a pattern under not": () => expect({}).not.toMatchObject(1),
+};
+
+test("cases", () => {
+  const said = {};
+  for (const [name, run] of Object.entries(cases)) {
+    try {
+      run();
+      said[name] = "match";
+    } catch (error) {
+      said[name] = error.message;
+    }
+  }
+  console.log("said=" + JSON.stringify(said));
+});
+`;
+
+const TWO_DATES = "two dates";
+
+/** The cases as a consuming repo's own `bun test` answers them, under the bunfig given. */
+async function consumerSays(bunfig: string): Promise<Map<string, string>> {
+  const root = await scratch();
+  const scope = join(root, "node_modules", "@gokayo43");
+  await mkdir(scope, { recursive: true });
+  await symlink(dirname(import.meta.dir), join(scope, "dev-config"));
+  await Bun.write(join(root, "package.json"), "{}");
+  await Bun.write(join(root, "bunfig.toml"), bunfig);
+  await Bun.write(join(root, "consumer.test.ts"), SUITE);
+  const proc = Bun.spawn([process.execPath, "test"], {
+    cwd: root,
+    env: plainly(process.env),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err, status] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ]);
+  expect(status, `${out}${err}`).toBe(0);
+  const said = Object.entries(record(JSON.parse(must(/^said=(.*)$/mu.exec(out)?.[1]))));
+  return new Map(said.map(([name, answer]) => [name, String(answer)]));
+}
+
+const BUNS_OWN = "[test]\n";
+const REPAIRED = '[test]\npreload = ["./node_modules/@gokayo43/dev-config/to-match-object.ts"]\n';
+
+describe("a consuming repo's suite", () => {
+  // Bun's defect, held here so that its repair is noticed. RED MEANS BUN HAS
+  // REPAIRED IT (oven-sh/bun#44405). Then these go together, in one change:
+  // to-match-object.ts and its `exports` and `files` entries, its line in
+  // bunfig.toml, the repo contract's test-preload.ts and its suite, both
+  // pages' text and README's and CONTEXT.md's, and this file.
+  test(
+    "Bun's own toMatchObject calls two different dates equal; red means Bun repaired it and the export and its check go",
+    async () => {
+      expect((await consumerSays(BUNS_OWN)).get(TWO_DATES)).toBe("match");
+    },
+    SPAWNED_CASE_MS,
+  );
+
+  // Bun's own is the oracle for every case but the repaired one, and the line
+  // the page asks for is the only thing between the two runs. Each answer ends
+  // in Bun's own rather than being it, because bun 1.4.4 puts a line of its own
+  // above what a replaced matcher says. Kills a repair that takes Bun's refusal
+  // of a number for a difference, which `.not` passes.
+  test(
+    "the one line in bunfig.toml changes that answer and no other",
+    async () => {
+      const [own, repaired] = await Promise.all([consumerSays(BUNS_OWN), consumerSays(REPAIRED)]);
+      expect(repaired.get(TWO_DATES)).toContain("At at:");
+      own.delete(TWO_DATES);
+      expect(own.size).toBe(18);
+      for (const [name, said] of own) expect(repaired.get(name), name).toEndWith(said);
+    },
+    SPAWNED_CASE_MS,
+  );
+});

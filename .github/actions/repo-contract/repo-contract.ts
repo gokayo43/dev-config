@@ -27,6 +27,7 @@ import { checkOffReasons } from "./lint-switch-offs.ts";
 import { checkLifecycle, checkLive, lifecycleAtBase, ownsDatabase } from "./live.ts";
 import { checkRequestTiming } from "./request-timing.ts";
 import { checkTypeAwarePair } from "./lockfile.ts";
+import { checkTestPreload } from "./test-preload.ts";
 import { checkWeakenedFlags } from "./tsconfig-flags.ts";
 import { checkTypecheck } from "./typecheck.ts";
 
@@ -614,6 +615,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     weakened,
     typeAwarePair,
     bunfig,
+    testPreload,
     lefthook,
     secrets,
     docs,
@@ -632,6 +634,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     checkWeakenedFlags(root),
     checkTypeAwarePair(root),
     checkBunfig(root),
+    checkTestPreload(root, all.read),
     checkLefthook(root),
     exempt("secrets") ? none : checkSecrets(root),
     exempt("docs-spine") ? none : checkDocs(root),
@@ -680,6 +683,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     ...weakened,
     ...typeAwarePair,
     ...bunfig,
+    ...testPreload,
     ...lefthook,
     ...secrets,
     ...docs,
