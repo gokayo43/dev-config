@@ -25,6 +25,7 @@
     "capacity-ramp.js",
     ".github/actions/_lib/k6.sh",
     ".github/actions/_lib/pinned-tool.sh",
+    "docker.ts",
     "dev-server.ts",
     "dev-server-derive.ts",
     "dev-server-holdings.ts",

@@ -25,6 +25,7 @@ import {
   WORKTREE_LABEL,
 } from "./dev-server-derive.ts";
 import { type Files, forget, writePrivate } from "./dev-server-registry.ts";
+import { docker as runDocker, dockerAnswer, DockerUnreachable } from "./docker.ts";
 import { alive, hasCode, type Holder, ours, procStat, type ProcStat } from "./file-lock.ts";
 
 /** How long a child is given after SIGTERM, and its group after SIGKILL, before the stop is refused. */
@@ -45,18 +46,6 @@ export type Ownership =
   | { readonly kind: "foreign"; readonly container: Container };
 
 /**
- * Docker could not be reached at all, neither as `docker` nor as `sudo -n
- * docker`. A command that can do its work without containers, such as `sweep`
- * collecting records, tells this apart from a Docker call that failed.
- */
-export class DockerUnreachable extends Error {
-  constructor(why: string) {
-    super(`Docker cannot be reached: ${why}`);
-    this.name = "DockerUnreachable";
-  }
-}
-
-/**
  * The one answer to "can Docker be reached, and how": `docker` where this user
  * may, `sudo -n docker` otherwise, or the reason neither answers. Asked once
  * per invocation, and only by a command that has a container to ask about, so
@@ -72,14 +61,12 @@ async function reach(): Promise<readonly string[] | DockerUnreachable> {
       tried.push(`\`${program}\` is not on PATH`);
       continue;
     }
-    const proc = Bun.spawn([...command, "version", "--format", "{{.Server.Version}}"], {
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "pipe",
-    });
-    const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+    const { code, stderr } = await dockerAnswer(
+      ["version", "--format", "{{.Server.Version}}"],
+      command,
+    );
     if (code === 0) return command;
-    const said = stderr.trim().split("\n").at(-1) ?? "";
+    const said = stderr.split("\n").at(-1) ?? "";
     tried.push(`\`${command.join(" ")} version\` exited ${code}${said === "" ? "" : `: ${said}`}`);
   }
   return new DockerUnreachable(tried.join("; "));
@@ -89,21 +76,7 @@ async function docker(args: readonly string[]): Promise<string> {
   reached ??= reach();
   const command = await reached;
   if (command instanceof DockerUnreachable) throw command;
-  const proc = Bun.spawn([...command, ...args], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  if (code !== 0) {
-    const said = stderr.trim() === "" ? stdout.trim() : stderr.trim();
-    throw new Error(`\`docker ${args[0]}\` exited ${code}: ${said === "" ? "(no output)" : said}`);
-  }
-  return stdout.trim();
+  return await runDocker(args, command);
 }
 
 /**
