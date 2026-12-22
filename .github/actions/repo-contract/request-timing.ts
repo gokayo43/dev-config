@@ -9,6 +9,7 @@
  */
 import type { Manifest, Problem } from "../_lib/gate.ts";
 import { record, repoFiles } from "../_lib/gate.ts";
+import { importsOf } from "./imports.ts";
 import { SHIPPED_FIELDS } from "./live.ts";
 
 /**
@@ -55,51 +56,23 @@ function shipping(
 }
 
 /**
- * What a test file's imports came to: which of the kit and its Effect check
- * it imports, or that it would not parse.
- */
-type Imports = readonly string[] | "unparsed";
-
-/**
- * Which of the kit and its Effect check a test file imports, asked of Bun's
- * own parser rather than of the file's bytes: a specifier in a comment or a
- * string is no import, and a type-only import is erased and runs nothing. `scanImports` and never
- * `scan`, which evaluates the Bun macros a file imports, running code from the
- * tree under review inside the gate (probed, bun 1.4.4). It reads paths, not
- * bindings, so it cannot tell `requestTimingConforms` from the route-tree
- * check. A file that will not parse is reported back, since what it imports is
- * then unknown rather than "nothing".
- */
-async function importsOf(root: string, file: string): Promise<Imports> {
-  const loader = file.endsWith(".tsx") ? "tsx" : "ts";
-  const text = await Bun.file(`${root}/${file}`).text();
-  try {
-    const imports = new Bun.Transpiler({ loader }).scanImports(text);
-    return [KIT, EFFECT_CHECK].filter((wanted) => imports.some(({ path }) => path === wanted));
-  } catch {
-    return "unparsed";
-  }
-}
-
-/**
  * The test files that import the kit, the ones that import its Effect check,
- * and the ones that would not parse.
+ * and the ones that would not parse. It reads paths, not bindings, so it cannot
+ * tell `requestTimingConforms` from the route-tree check.
  */
 async function conformanceTests(
   root: string,
 ): Promise<{ kit: string[]; effect: string[]; unparsed: string[] }> {
   const files = await repoFiles(root, TESTS);
   const read = await Promise.all(
-    files.map(async (file) => ({ file, imports: await importsOf(root, file) })),
+    files.map(async (file) => ({ file, imports: await importsOf(`${root}/${file}`) })),
   );
   const importing = (wanted: string): string[] =>
-    read
-      .filter(({ imports }) => imports !== "unparsed" && imports.includes(wanted))
-      .map(({ file }) => file);
+    read.filter(({ imports }) => imports?.includes(wanted)).map(({ file }) => file);
   return {
     kit: importing(KIT),
     effect: importing(EFFECT_CHECK),
-    unparsed: read.filter(({ imports }) => imports === "unparsed").map(({ file }) => file),
+    unparsed: read.filter(({ imports }) => imports === undefined).map(({ file }) => file),
   };
 }
 

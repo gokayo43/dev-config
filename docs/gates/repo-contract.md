@@ -5,35 +5,36 @@ an `extends` path, a `[test]` block, a hook definition. Each of those can be
 deleted, renamed or never written, and when one is, the gate it feeds does not
 fail — it stops existing. `repo-contract` reads them and says so.
 
-| Fact                                                                                                                                                                     | Why it is load-bearing                                                                                                                                          |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packageManager` reads `bun@<version>`, one exact version, and 1.4.4 or later where `typecheck` runs `bun check --no-script`                                             | `setup-bun` takes the runner's Bun from it, so CI and the dev machine cannot drift, and 1.4.4 is the release that added the flag                                |
-| No `package-lock.json` / `pnpm-lock.yaml` / `yarn.lock`                                                                                                                  | a second lockfile installs a second dependency tree                                                                                                             |
-| Every spec outside `peerDependencies` resolves to one thing                                                                                                              | a lockfile refresh must not be able to change what is installed                                                                                                 |
-| Every `peerDependencies` range refuses some version                                                                                                                      | a range that accepts everything says what declaring no peer says, and `bun add` writes one                                                                      |
-| `bun run typecheck` reaches `bun-tools check` or `bun check --no-script`, directly or through package scripts                                                            | it is check.yml's typecheck lane; without the flag `bun check` runs the repo's own `check` script, which runs `typecheck`, and `bun-tools` adds the flag itself |
-| `bun run lint` reaches `bun-tools lint`, directly or through package scripts                                                                                             | it is check.yml's lint lane, and the one linter version the shared bases are kept against                                                                       |
-| no manifest lists `oxlint`, `oxlint-tsgolint` or `oxfmt`                                                                                                                 | `bun-tools` replaces them, and a second copy at another version answers differently from the gate                                                               |
-| `bunfig.toml` has no `[lint]` table                                                                                                                                      | Bun reads it beside `.oxlintrc.json` and it wins, so a rule switched off there is one no check here reads                                                       |
-| `tsconfig.json` extends this repo, `.oxlintrc.json` extends this repo, the knip config imports `knip.base.ts`                                                            | a repo that stopped inheriting stops inheriting silently                                                                                                        |
-| `bunfig.toml` declares a window of 3 days or more, exact exclusions, `exact`, and a coverage floor a run can fail                                                        | the supply-chain window and the coverage floor are per-repo copies with no `extends` to hold them                                                               |
-| every rule, category and option `.oxlintrc.json` switches off carries a reason above it                                                                                  | a switch-off nobody wrote a reason for reads the same as one added to get a run green                                                                           |
-| every check of `tsconfig.base.json` a tracked `tsconfig*.json` sets back carries a reason above it                                                                       | a check set back with no reason reads the same as one set back to get a build green                                                                             |
-| `.oxlintrc.json` `extends` the shared bases and nothing else, each once, and no oxlint config sits below the root                                                        | a second config is read after the root's and wins over it, in a file this gate never opens                                                                      |
-| `.oxlintrc.json` extends `design-system.base.json`, when any manifest depends on `tailwindcss`                                                                           | without it a page using a raw colour, an arbitrary value or a restyled shared component passes lint                                                             |
-| `lefthook.yml` scans staged files with gitleaks pre-commit, runs nothing pre-push, and nothing merges into it                                                            | a committed key is burned, the chain runs once on the state that lands, at landing or in CI, and the gate reads only that file                                  |
-| `.env` untracked and ignored, `.env.example` tracked, neither `.env.example` nor `.env.enc` caught by a pattern                                                          | a blanket `.env.*` rule silently deletes the two files that have to ship                                                                                        |
-| `CONTEXT.md` (or `CONTEXT-MAP.md`), `CLAUDE.md`                                                                                                                          | the docs spine                                                                                                                                                  |
-| `db:migrate` exists, when `database` is anything but `none`                                                                                                              | whichever gate replays this repo's migrations replays them through it                                                                                           |
-| a job `uses:` this repo's `check.yml` at a 40-hex SHA                                                                                                                    | a tag is a name someone else can repoint                                                                                                                        |
-| `ci.yml` has a top-level `concurrency` block with `cancel-in-progress: true` and a `group` naming `github.ref` and `github.event_name` inside `${{ }}`, `ci-call` or not | a run a newer push replaced holds a runner until it finishes, and the event keeps a push and a nightly from cancelling each other                               |
-| `lifecycle` reads `"dev"` or `"live"`, and never moves back down                                                                                                         | it is what every rule under "Going live" below reconfigures off                                                                                                 |
+| Fact                                                                                                                                                                     | Why it is load-bearing                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `packageManager` reads `bun@<version>`, one exact version, and 1.4.4 or later where `typecheck` runs `bun check --no-script`                                             | `setup-bun` takes the runner's Bun from it, so CI and the dev machine cannot drift, and no Bun before 1.4.4 has the flag          |
+| No `package-lock.json` / `pnpm-lock.yaml` / `yarn.lock`                                                                                                                  | a second lockfile installs a second dependency tree                                                                               |
+| Every spec outside `peerDependencies` resolves to one thing                                                                                                              | a lockfile refresh must not be able to change what is installed                                                                   |
+| Every `peerDependencies` range refuses some version                                                                                                                      | a range that accepts everything says what declaring no peer says, and `bun add` writes one                                        |
+| `bun run typecheck` reaches `bun-tools check` or `bun check --no-script`, directly or through package scripts                                                            | it is check.yml's typecheck lane; a bare `bun check` runs the repo's own `check` script, which runs `typecheck`                   |
+| `bun run lint` reaches `bun-tools lint`, directly or through package scripts                                                                                             | it is check.yml's lint lane, and the one linter version the shared bases are kept against                                         |
+| no manifest lists `oxlint`, `oxlint-tsgolint` or `oxfmt`                                                                                                                 | `bun-tools` replaces them, and a second copy at another version answers differently from the gate                                 |
+| `bunfig.toml` has no `[lint]` table                                                                                                                                      | Bun reads it beside `.oxlintrc.json` and it wins, so a rule switched off there is one no check here reads                         |
+| `tsconfig.json` extends this repo, `.oxlintrc.json` extends this repo, the knip config imports `knip.base.ts`                                                            | a repo that stopped inheriting stops inheriting silently                                                                          |
+| `bunfig.toml` declares a window of 3 days or more, exact exclusions, `exact`, and a coverage floor a run can fail                                                        | the supply-chain window and the coverage floor are per-repo copies with no `extends` to hold them                                 |
+| `bunfig.toml` preloads [`to-match-object`](../exports/to-match-object.md), in the root and in each package whose tests run on Bun                                        | without it `toMatchObject` passes two different dates, and no lint rule sees which fields hold one                                |
+| every rule, category and option `.oxlintrc.json` switches off carries a reason above it                                                                                  | a switch-off nobody wrote a reason for reads the same as one added to get a run green                                             |
+| every check of `tsconfig.base.json` a tracked `tsconfig*.json` sets back carries a reason above it                                                                       | a check set back with no reason reads the same as one set back to get a build green                                               |
+| `.oxlintrc.json` `extends` the shared bases and nothing else, each once, and no oxlint config sits below the root                                                        | a second config is read after the root's and wins over it, in a file this gate never opens                                        |
+| `.oxlintrc.json` extends `design-system.base.json`, when any manifest depends on `tailwindcss`                                                                           | without it a page using a raw colour, an arbitrary value or a restyled shared component passes lint                               |
+| `lefthook.yml` scans staged files with gitleaks pre-commit, runs nothing pre-push, and nothing merges into it                                                            | a committed key is burned, the chain runs once on the state that lands, at landing or in CI, and the gate reads only that file    |
+| `.env` untracked and ignored, `.env.example` tracked, neither `.env.example` nor `.env.enc` caught by a pattern                                                          | a blanket `.env.*` rule silently deletes the two files that have to ship                                                          |
+| `CONTEXT.md` (or `CONTEXT-MAP.md`), `CLAUDE.md`                                                                                                                          | the docs spine                                                                                                                    |
+| `db:migrate` exists, when `database` is anything but `none`                                                                                                              | whichever gate replays this repo's migrations replays them through it                                                             |
+| a job `uses:` this repo's `check.yml` at a 40-hex SHA                                                                                                                    | a tag is a name someone else can repoint                                                                                          |
+| `ci.yml` has a top-level `concurrency` block with `cancel-in-progress: true` and a `group` naming `github.ref` and `github.event_name` inside `${{ }}`, `ci-call` or not | a run a newer push replaced holds a runner until it finishes, and the event keeps a push and a nightly from cancelling each other |
+| `lifecycle` reads `"dev"` or `"live"`, and never moves back down                                                                                                         | it is what every rule under "Going live" below reconfigures off                                                                   |
 
 ## What decides which rules run
 
-The gate reads one lint config and one bunfig, so the contract's job is to make
-those two files the whole answer. Each rule below closes a way the answer could
-live somewhere the gate never opens.
+The gate reads one lint config, and one bunfig for everything but the test
+preload, so the contract's job is to make those two files the whole answer. Each
+rule below closes a way the answer could live somewhere the gate never opens.
 
 **The coverage floor is graded by what bun does with it, not by whether it is
 there.** It has to be a number above 0, or a table whose every key is one of the
@@ -73,6 +74,26 @@ alike, `@types/bun` stays held (probed, bun 1.4.0). A pattern there is an
 exemption its author believes in and bun never applies, so the urgent patch it
 was written for still fails to install. A value that is not a list is left to
 bun, which refuses it at every install.
+
+**The test preload is read where bun reads it.** Bun takes `[test] preload` from
+the `bunfig.toml` of the directory it runs in, and from no other (probed, bun
+1.4.4). So the line is asked of each package on Bun's runner, and of the root
+whenever any package is, since a run from the root may sit behind a wrapper
+script no manifest shows. Where the root never runs `bun test`, the line there
+costs nothing.
+
+A package is on Bun's runner when a test file of its own imports `bun:test`, or
+when it has a test file and its `test` script runs `bun test`. A test file has
+one of the names bun looks for: `.test`, `_test`, `.spec` or `_spec` before the
+extension. Its imports are read as [the timing test's are](#going-live), so a
+commented-out one does not count. A file that will not parse counts as importing
+nothing, because bun stops on it too. The one suite this does not see is one
+whose every test file takes the runner from a helper, or from bun's globals, in
+a package whose `test` script is not `bun test`.
+
+The line is met by the export's installed file or by its name, and by nothing
+else: a preload file that imports it is not followed. The diagnostic gives the
+whole `preload` line to write, with the entries the repo already has.
 
 `coveragePathIgnorePatterns` is deliberately not graded, though it can excuse a
 file from the floor as surely as a low threshold can. Each entry is a line in
@@ -428,11 +449,12 @@ target ships.
 A repo that has one owes three separate things, because each is a different file
 to fix. The runner has to be **declared** — `devDependencies` or `dependencies`,
 in any manifest in the workspace. At least one `*.spec.ts` or `*.spec.tsx` has to
-import `@gokayo43/dev-config/invariant-sweep`, which is what makes every page
-its specs visit checked for console errors, uncaught errors and sideways scroll;
-a spec on Playwright's own `test` passes while noticing none of it, and the base
-config's `no-restricted-imports` refuses that import for the same reason. And
-`ci.yml` has to run the suite.
+import `@gokayo43/dev-config/invariant-sweep`, read as the timing test below is
+and so not in a comment, which is what makes every page its specs visit checked
+for console errors, uncaught errors and sideways scroll; a spec on Playwright's
+own `test` passes while noticing none of it, and the base config's
+`no-restricted-imports` refuses that import for the same reason. And `ci.yml` has
+to run the suite.
 
 How many flows the suite has is deliberately not graded. E2E is few and
 structural (testing.md), so a floor on flow count would be this gate asking for

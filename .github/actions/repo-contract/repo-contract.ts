@@ -27,6 +27,7 @@ import {
 import { checkOffReasons } from "./lint-switch-offs.ts";
 import { checkLifecycle, checkLive, lifecycleAtBase, ownsDatabase } from "./live.ts";
 import { checkRequestTiming } from "./request-timing.ts";
+import { checkTestPreload } from "./test-preload.ts";
 import { checkWeakenedFlags } from "./tsconfig-flags.ts";
 import { checkTypecheck } from "./typecheck.ts";
 
@@ -286,12 +287,7 @@ function checkReleaseAgeExcludes(excludes: unknown): Problem[] {
     }));
 }
 
-async function checkBunfig(root: string): Promise<Problem[]> {
-  // The same read every other config here gets, in the dialect this one is
-  // written in. `Bun.TOML.parse` throws on a malformed file, and a bare throw
-  // leaves the step with a parse error naming no file and takes every finding
-  // the other checks had already produced with it.
-  const bunfig = await readConfig(root, "bunfig.toml", "TOML");
+function checkBunfig(bunfig: ConfigFile): Problem[] {
   if (bunfig.contents === undefined) return [...bunfig.problems];
 
   const config = bunfig.contents;
@@ -601,6 +597,14 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
   const reading = readConfig(root, ".oxlintrc.json");
   const linting = reading.then((file) => readLintConfig(file, exempt("config-lineage")));
 
+  // One read of the root's bunfig, two subjects asking about it: the policy it
+  // declares, and the preload its own `bun test` run takes. The same read every
+  // other config here gets, in the dialect this one is written in.
+  // `Bun.TOML.parse` throws on a malformed file, and a bare throw leaves the
+  // step with a parse error naming no file and takes every finding the other
+  // checks had already produced with it.
+  const readingBunfig = readConfig(root, "bunfig.toml", "TOML");
+
   const none = Promise.resolve<Problem[]>([]);
   // Asked once, of a live repo only: every rule reading it is a live rule.
   const owning = declared.is === "live" ? ownsDatabase(root, all.read) : Promise.resolve(undefined);
@@ -613,6 +617,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     offReasons,
     weakened,
     bunfig,
+    testPreload,
     lefthook,
     secrets,
     docs,
@@ -629,7 +634,8 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     checkNestedConfigs(root),
     reading.then(checkOffReasons),
     checkWeakenedFlags(root),
-    checkBunfig(root),
+    readingBunfig.then(checkBunfig),
+    readingBunfig.then(async (file) => await checkTestPreload(root, all.read, file)),
     checkLefthook(root),
     exempt("secrets") ? none : checkSecrets(root),
     exempt("docs-spine") ? none : checkDocs(root),
@@ -679,6 +685,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     ...offReasons,
     ...weakened,
     ...bunfig,
+    ...testPreload,
     ...lefthook,
     ...secrets,
     ...docs,

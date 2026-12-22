@@ -48,6 +48,8 @@ const MANIFEST: PackageJson = {
 
 const THRESHOLD = "{ lines = 0.75, functions = 0.75 }";
 
+const PRELOAD = 'preload = ["./node_modules/@gokayo43/dev-config/to-match-object.ts"]\n';
+
 /** The three parts of the clean tree's bunfig a case may write differently. */
 interface Bunfig {
   readonly window?: string;
@@ -58,7 +60,7 @@ interface Bunfig {
 function bunfig({
   window = "minimumReleaseAge = 259200\n",
   pinning = "exact = true\n",
-  test = `coverageThreshold = ${THRESHOLD}\n`,
+  test = `coverageThreshold = ${THRESHOLD}\n${PRELOAD}`,
 }: Bunfig = {}): string {
   return `[install]\n${window}${pinning}\n[test]\n${test}`;
 }
