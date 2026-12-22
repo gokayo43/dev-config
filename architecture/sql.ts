@@ -9,6 +9,9 @@ import { must, nth } from "../narrowing.ts";
 /** Text, or the value a template puts between two texts, with where it is written. */
 export type Piece<T> = { readonly by: T } & ({ readonly text: string } | { readonly hole: T });
 
+/** Stands between two texts of which the program writes one, where the second begins a statement. */
+export const OTHERWISE = "\u0001";
+
 /** A table as the text names it. */
 export type Named<T> = { readonly name: string } | { readonly hole: T };
 
@@ -270,6 +273,11 @@ class Reader<T> {
     return token?.is === "mark" && token.text === mark;
   }
 
+  /** Whether a statement ends here before the text does. */
+  #isEnd(at: number): boolean {
+    return this.#isMark(at, ";") || this.#isMark(at, OTHERWISE);
+  }
+
   #mark(mark: string): void {
     this.#at += 1;
     if (mark === "(") {
@@ -279,6 +287,10 @@ class Reader<T> {
     } else if (mark === ";") {
       while (this.#frames.length > 0) this.#close();
       this.#frames.push(frame());
+    } else if (mark === OTHERWISE) {
+      const { inFunction } = this.#frame;
+      this.#close();
+      this.#frames.push(frame(inFunction));
     } else if (mark === ",") {
       const { changing, listing } = this.#frame;
       if (changing?.setting === true) this.#target(changing.targets);
@@ -289,7 +301,7 @@ class Reader<T> {
   #word(word: string): void {
     const here = this.#frame;
     const before = this.#upper(this.#at - 1);
-    const first = this.#at === 0 || this.#isMark(this.#at - 1, ";");
+    const first = this.#at === 0 || this.#isEnd(this.#at - 1);
     const start = this.#at;
     this.#at += 1;
     if (ENDS.has(word)) here.listing = false;
@@ -421,7 +433,7 @@ class Reader<T> {
 
   /** The other tables an ALTER names: the one it swaps a partition with, and the name it gives. */
   #alteration(): void {
-    while (this.#at < this.#tokens.length && !this.#isMark(this.#at, ";")) {
+    while (this.#at < this.#tokens.length && !this.#isEnd(this.#at)) {
       const word = this.#upper(this.#at);
       const next = this.#upper(this.#at + 1) ?? "";
       this.#at += 1;
@@ -449,7 +461,7 @@ class Reader<T> {
 
   /** Goes on to the end of the statement. */
   #pass(): void {
-    while (this.#at < this.#tokens.length && !this.#isMark(this.#at, ";")) this.#at += 1;
+    while (this.#at < this.#tokens.length && !this.#isEnd(this.#at)) this.#at += 1;
   }
 
   /** `DELETE FROM t`, and `DELETE a, b FROM t AS a JOIN …`, which names what it deletes from first. */

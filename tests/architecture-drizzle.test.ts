@@ -458,6 +458,21 @@ describe("SQL as text", () => {
       ["write loans"],
     ],
     [
+      "either of two changes",
+      'pool.execute(late ? "UPDATE loans SET late = 1" : "UPDATE books SET late = 1");',
+      ["write books", "write loans"],
+    ],
+    [
+      "a read or a change",
+      'pool.execute(late ? "SELECT 1 FROM loans -- all" : "DELETE FROM books");',
+      ["read loans", "write books"],
+    ],
+    [
+      "either of two reads, in a list of tables",
+      "db.execute(sql`SELECT 1 FROM (${late ? sql`SELECT 1 FROM loans` : sql`SELECT 1`}) a, books`);",
+      ["read books", "read loans"],
+    ],
+    [
       "a text that goes on from itself",
       'let text = "DELETE FROM loans"; text = `${text} WHERE late`; pool.execute(text);',
       ["write loans"],

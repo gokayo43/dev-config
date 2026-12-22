@@ -3,7 +3,7 @@ import type { Node } from "oxc-parser";
 
 import type { Clients } from "./clients.ts";
 import type { At, ModuleFacts } from "./facts.ts";
-import { beginsStatement, type Piece, readsAsSql, readSql, type SqlUse } from "./sql.ts";
+import { beginsStatement, OTHERWISE, type Piece, readsAsSql, readSql, type SqlUse } from "./sql.ts";
 import { bare, calledName, type Call, isFunction, keyOf, said } from "./syntax.ts";
 import { isNothing, type Tally } from "./tables.ts";
 import type { Found } from "./answers.ts";
@@ -463,9 +463,14 @@ function textsOf(node: Node): string[] {
   }
 }
 
-/** Texts of which one is written, each apart from the next. */
+/** Texts of which one is written, each apart from the next; the new line ends a comment. */
 const apart = (sides: readonly Pieces[], by: At): Pieces =>
-  sides.flatMap((side, index): Pieces => (index === 0 ? side : [{ text: " ", by }, ...side]));
+  sides.flatMap((side, index): Pieces => {
+    if (index === 0) return side;
+    const first = side.find((piece) => !("text" in piece) || piece.text.trim() !== "");
+    const isStatement = first !== undefined && "text" in first && beginsStatement(first.text);
+    return [{ text: isStatement ? `\n${OTHERWISE}` : "\n", by }, ...side];
+  });
 
 /** Whether a value can be no text: a number, a literal of another kind, a query a builder makes. */
 function isNoText(found: Found): boolean {
