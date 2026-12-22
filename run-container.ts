@@ -183,18 +183,29 @@ async function requireListener(socket: string): Promise<void> {
 }
 
 /**
- * Asks until an answer comes, with a pause after each refusal, and gives up the
- * moment `stopped` resolves, in an attempt or in a pause. Answers why it gave
- * up, with the last refusal, or nothing once it was answered.
+ * Asks `ready` until it resolves, with a pause after each refusal, and gives up
+ * the moment the container ends or the deadline passes, in an attempt or in a
+ * pause. Answers why it gave up, with the last refusal, or nothing once the
+ * server is ready.
  */
-async function untilAnswered(
-  ask: () => Promise<void>,
-  stopped: Promise<string>,
+async function untilReady(
+  { ready, deadlineMs = DEADLINE_MS }: RunContainerInput,
+  socket: string,
+  exited: Promise<number>,
 ): Promise<string | undefined> {
+  const late = Promise.withResolvers<string>();
+  const timer = setTimeout(() => {
+    const found = existsSync(socket) ? "the socket was there" : "there was no socket";
+    late.resolve(`was not ready within ${deadlineMs} ms; ${found} at ${socket}`);
+  }, deadlineMs);
+  const ended = exited.then((code) => `ended with status ${code} before it was ready`);
+  const stopped = Promise.race([late.promise, ended]).then((why) => ({ why }));
+
   let refusal = "";
   const answered = async (): Promise<boolean> => {
     try {
-      await ask();
+      await ready(socket);
+      await requireListener(socket);
       return true;
     } catch (error) {
       refusal = `; the last attempt failed with "${error instanceof Error ? error.message : String(error)}"`;
@@ -202,12 +213,10 @@ async function untilAnswered(
       return false;
     }
   };
-  const stop = stopped.then((why) => ({ why }));
-  for (;;) {
-    const outcome = await Promise.race([stop, answered()]);
-    if (outcome === true) return undefined;
-    if (outcome !== false) return `${outcome.why}${refusal}`;
-  }
+  let outcome: boolean | { readonly why: string } = false;
+  while (outcome === false) outcome = await Promise.race([stopped, answered()]);
+  clearTimeout(timer);
+  return outcome === true ? undefined : `${outcome.why}${refusal}`;
 }
 
 /** Resolves once Docker has no container of that name, which a `docker run` that was itself killed does not wait for. */
@@ -224,11 +233,45 @@ async function untilRemoved(name: string): Promise<void> {
   }
 }
 
+/** What a container is given on this machine, gone once it is disposed. */
+interface Place extends AsyncDisposable {
+  /** The folder mounted where the server makes its socket. */
+  readonly folder: string;
+  readonly socket: string;
+  /** The open file that takes the container's output. */
+  readonly output: number;
+}
+
+async function madePlace(input: RunContainerInput): Promise<Place> {
+  await using made = new AsyncDisposableStack();
+  // `mkdtemp` makes a folder only its owner can enter, which keeps other users
+  // of the machine from the socket in the folder inside it. That one is open
+  // to all, because the server runs as the image's own user, and MySQL's
+  // entrypoint gives the folder to that user, which this one must still empty.
+  const own = await mkdtemp(join(resolve(input.scratch), "r-"));
+  made.defer(async () => await rm(own, { recursive: true, force: true }));
+  const folder = join(own, "s");
+  const socket = join(folder, posix.basename(input.socket));
+  requireShortPath(socket);
+  const output = unnamedFile(own);
+  made.defer(() => closeSync(output));
+  await mkdir(folder);
+  await chmod(folder, 0o777);
+  const kept = made.move();
+  return {
+    folder,
+    socket,
+    output,
+    [Symbol.asyncDispose]: async () => await kept.disposeAsync(),
+  };
+}
+
 /** The one `docker run`, whose container lives until the stdin of the client answered here closes. */
 function run(
   input: RunContainerInput,
-  mounted: { readonly name: string; readonly folder: string; readonly output: number },
   command: readonly string[],
+  name: string,
+  { folder, output }: Place,
 ) {
   const { env = {}, tmpfs = {}, files = {} } = input;
   const inside = posix.dirname(input.socket);
@@ -239,12 +282,12 @@ function run(
       "--rm",
       "--interactive",
       "--pull=never",
-      `--name=${mounted.name}`,
+      `--name=${name}`,
       "--network=none",
       ...Object.keys(env).map((variable) => `--env=${variable}`),
       ...Object.entries(tmpfs).map(([path, size]) => `--tmpfs=${path}:size=${size}`),
       ...Object.entries(files).map(([path, host]) => bindMount(host, path, "readonly")),
-      bindMount(mounted.folder, inside),
+      bindMount(folder, inside),
       "--entrypoint=sh",
       input.image,
       "-c",
@@ -256,8 +299,8 @@ function run(
     {
       env: { ...process.env, ...env },
       stdin: "pipe",
-      stdout: mounted.output,
-      stderr: mounted.output,
+      stdout: output,
+      stderr: output,
       // A process group of its own: a Ctrl-C in the terminal reaches this
       // process alone, which then decides when the container goes.
       detached: true,
@@ -276,22 +319,9 @@ export async function startRunContainer(input: RunContainerInput): Promise<RunCo
   const command = await commandOf(input);
 
   await using started = new AsyncDisposableStack();
-  // `mkdtemp` makes a folder only its owner can enter, which keeps other users
-  // of the machine from the socket in the folder inside it. That one is open
-  // to all, because the server runs as the image's own user, and MySQL's
-  // entrypoint gives the folder to that user, which this one must still empty.
-  const own = await mkdtemp(join(resolve(input.scratch), "r-"));
-  started.defer(async () => await rm(own, { recursive: true, force: true }));
-  const folder = join(own, "s");
-  const socket = join(folder, posix.basename(input.socket));
-  requireShortPath(socket);
-  const output = unnamedFile(own);
-  started.defer(() => closeSync(output));
-  await mkdir(folder);
-  await chmod(folder, 0o777);
-
+  const place = started.use(await madePlace(input));
   const name = `run-container-${randomUUID()}`;
-  const client = run(input, { name, folder, output }, command);
+  const client = run(input, command, name, place);
   const end = async () => {
     client.ref();
     await client.stdin.end();
@@ -302,31 +332,19 @@ export async function startRunContainer(input: RunContainerInput): Promise<RunCo
     await untilRemoved(name);
   });
 
-  const { deadlineMs = DEADLINE_MS } = input;
-  const late = Promise.withResolvers<string>();
-  const timer = setTimeout(() => {
-    const found = existsSync(socket) ? "the socket was there" : "there was no socket";
-    late.resolve(`was not ready within ${deadlineMs} ms; ${found} at ${socket}`);
-  }, deadlineMs);
-  const failure = await untilAnswered(
-    async () => {
-      await input.ready(socket);
-      await requireListener(socket);
-    },
-    Promise.race([
-      late.promise,
-      client.exited.then((code) => `ended with status ${code} before it was ready`),
-    ]),
-  );
-  clearTimeout(timer);
+  const failure = await untilReady(input, place.socket, client.exited);
   if (failure !== undefined) {
     // Its output is whole only once the client has copied the last of it.
     await end();
-    throw new Error(`${input.image} ${failure}; its last output:\n${lastLines(output)}`);
+    throw new Error(`${input.image} ${failure}; its last output:\n${lastLines(place.output)}`);
   }
 
   // An undisposed container holds no script open: the script ends, and the container with it.
   client.unref();
   const running = started.move();
-  return { name, socket, [Symbol.asyncDispose]: async () => await running.disposeAsync() };
+  return {
+    name,
+    socket: place.socket,
+    [Symbol.asyncDispose]: async () => await running.disposeAsync(),
+  };
 }
