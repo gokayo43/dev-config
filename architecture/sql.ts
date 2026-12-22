@@ -624,7 +624,7 @@ class Reader<T> {
   }
 
   #close(): void {
-    const { changing } = this.#frames.pop() ?? {};
+    const { changing } = must(this.#frames.pop());
     if (changing === undefined) return;
     const { tables, targets } = changing;
     const [only] = tables;

@@ -11,15 +11,15 @@ import {
   record,
 } from "fast-check";
 
-import type { Architecture, Subject } from "../architecture/map.ts";
+import type { Architecture } from "../architecture/map.ts";
 import { check } from "../property.ts";
 import { judged, linesOf, SCHEMA } from "./architecture-library.ts";
 import type { Tree } from "./tree.ts";
 
 const OK = "export {};";
-const cut = (title: string, tables: readonly string[], uses: readonly string[] = []): Subject => ({
+const cut = (title: string, tables: readonly string[], uses: readonly string[] = []) => ({
   title,
-  paths: [`src/${title.toLowerCase()}/`],
+  paths: [`src/${title.toLowerCase()}/`] as const,
   tables,
   uses,
 });
@@ -30,9 +30,10 @@ function found(map: Architecture, tree: Tree): string[] {
   return linesOf(judgement);
 }
 
+const NOTES = [{ tables: ["notes"], why: "every subject reads them" }];
 const DRIZZLE: Architecture = {
   base: ["src/base/"],
-  tables: { reader: "drizzle", base: ["notes"] },
+  tables: { reader: "drizzle", base: NOTES },
   subjects: {
     books: cut("Books", ["books", "shelves"]),
     desk: { ...cut("Desk", [], ["books"]), uncut: true },
@@ -163,6 +164,8 @@ const BOOKS_STORE: Tree = {
     export const rows = (db, empty): Emptied => all.list(db).then(empty);
     export const tidy = (db) => all.empty(db);
     export class Keeper { clear(db) { return tidy(db); } }
+    export const sweeps = {};
+    sweeps.all = (db) => tidy(db);
   `,
   "src/books/store/every.ts": 'export * from "./shelves"; export * as rowsOf from "./rows";',
 };
@@ -174,8 +177,8 @@ describe("a door of a cut subject", () => {
   const map: Architecture = {
     ...DRIZZLE,
     tables: {
-      ...DRIZZLE.tables,
       reader: "drizzle",
+      base: NOTES,
       helpers: [{ name: "patch", table: { argument: 1 }, does: "write" }],
     },
   };
@@ -197,6 +200,7 @@ describe("a door of a cut subject", () => {
     ["one handed on by another file of the store", "{ empty }", "../store/every", SHELVES],
     ["one that writes by another file's", "{ tidy }", "../store/rows", ROWS],
     ["a class with a method that writes", "{ Keeper }", "../store/rows", ROWS],
+    ["an object given a method that writes later", "{ sweeps }", "../store/rows", ROWS],
     ["a whole file under one name", "{ rowsOf }", "../store/every", ROWS],
     ["the whole of a file", "* as store", "../store/rows", ROWS],
   ])("takes no writing name: %s", (_, clause, from, declared) => {
@@ -245,6 +249,8 @@ const prisma: Tree = {
     export const latest = [{ id: "desc" }] satisfies Prisma.LoanOrderByWithRelationInput[];
     export const of = (id: number): Prisma.LoanWhereInput => ({ memberId: id });
     export const loose = { id: true };
+    export const one: Prisma.LoanWhereUniqueInput = { id: 1 };
+    export const each: { select: Prisma.LoanSelect } = { select: card };
   `,
   "src/loans/store.ts": "export const f = (db) => db.loan.create({ data: {} });",
   // The one that takes what the front hands out, or the hand-out would be a finding in every case.
@@ -286,9 +292,11 @@ describe("Prisma's models", () => {
     ["with one part named and one by hand", "{ select: card, where: { id: 1 } }", false],
     ["with a select by hand", "{ select: { id: true } }", false],
     ["with a constant of the front that no type names", "{ select: loose }", false],
+    ["with a named select and one row by its key", "{ select: card, where: one }", false],
+    ["with a constant that holds a piece", "{ select: each.select }", false],
     ["with a named select and more beside it", "{ select: { ...card, book: true } }", false],
   ])("a foreign read %s", (_, args, right) => {
-    const source = `import { card, latest, loose, of } from "~/loans"; export const f = (db) => db.loan.findMany(${args});`;
+    const source = `import { card, each, latest, loose, of, one } from "~/loans"; export const f = (db) => db.loan.findMany(${args});`;
     expect(found(PRISMA, { ...prisma, "src/desk/a.ts": source })).toEqual(
       right ? [] : ["read src/desk/a.ts -> Loan"],
     );
@@ -321,7 +329,7 @@ describe("no entry of the map excuses a foreign write", () => {
       'import { books } from "~/books"; export const f = (db) => [db.select().from(books), db.delete(books)];';
     expect(
       found(
-        { ...DRIZZLE, tables: { reader: "drizzle", base: ["notes"], helpers } },
+        { ...DRIZZLE, tables: { reader: "drizzle", base: NOTES, helpers } },
         { ...drizzle, "src/desk/a.ts": source },
       ),
     ).toEqual(["write src/desk/a.ts -> books"]);
@@ -388,8 +396,6 @@ describe("no entry of the map excuses a foreign write", () => {
         constantFrom(...WRITES),
         entries,
         (source, { joints, handlers, helpers, outside, sql, fronts }) => {
-          const { books, desk } = DRIZZLE.subjects;
-          if (books === undefined || desk === undefined) throw new Error("the map lost a subject");
           const { findings } = judged(
             {
               ...DRIZZLE,
@@ -397,12 +403,19 @@ describe("no entry of the map excuses a foreign write", () => {
               outside,
               tables: {
                 reader: "drizzle",
-                base: ["notes"],
+                base: NOTES,
                 handlers,
                 helpers: [SWEEP, ...helpers],
                 sql,
               },
-              subjects: { books, desk: { ...desk, ...(fronts === undefined ? {} : { fronts }) } },
+              subjects: {
+                ...DRIZZLE.subjects,
+                desk: {
+                  ...cut("Desk", [], ["books"]),
+                  uncut: true,
+                  ...(fronts === undefined ? {} : { fronts }),
+                },
+              },
             },
             { ...drizzle, "src/desk/a.ts": source },
           );

@@ -3,6 +3,7 @@
  * one door to the parser, and the scopes that tell an imported name from a
  * parameter that happens to share it.
  */
+import { must } from "../narrowing.ts";
 import type {
   ArrowFunctionExpression,
   Expression,
@@ -49,7 +50,7 @@ export async function loadParser(
     },
     childrenOf: (node) => {
       const children: Node[] = [];
-      for (const key of visitorKeys[node.type] ?? []) {
+      for (const key of must(visitorKeys[node.type])) {
         // oxlint-disable-next-line typescript/consistent-type-assertions -- the parser's own table of keys says which fields of a node hold nodes, and no type of the union can be indexed by it
         const value = (node as unknown as Record<string, Node | (Node | null)[] | null>)[key];
         if (value === null || value === undefined) continue;

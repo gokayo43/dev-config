@@ -3,36 +3,48 @@
  * types `architecture.ts` is written in, the patterns it is written with, and
  * the errors a map can hold before any file is read.
  */
+import { nth } from "../narrowing.ts";
 
 /** A folder (ends in `/`), a file, or a glob: `*` inside one name, `**` across folders, `{a,b}`. */
 export type PathPattern = string;
 
-/** A module of the repository, or a package by name: `drizzle-orm` covers `drizzle-orm/mysql2`, `node:*` every module of Node's. */
+/** A module of the repository, or a package by name with all below it: `drizzle-orm` covers `drizzle-orm/mysql2`, and `fs` or `node:fs` covers `node:fs/promises`. `node:*` is every module of Node's. */
 export type Target = { readonly file: PathPattern } | { readonly package: string };
 
 /** One subject: its folder, what it may use, and the tables it alone writes. */
-export interface Subject {
+export type Subject = {
   readonly title: string;
-  readonly paths: readonly PathPattern[];
   /** The subjects it may import. */
   readonly uses: readonly string[];
   /** The tables it owns: a Drizzle table by its name in the database, a Prisma one by its model. */
   readonly tables?: readonly string[];
-  /** While `uncut` alone: the files others may import. Without it every file is open, and no table is handed out. */
+} & (Cut | Uncut);
+
+/** A subject whose files lie in the parts the check names. */
+interface Cut {
+  /** One folder, which holds the parts. */
+  readonly paths: readonly [PathPattern];
+  readonly uncut?: never;
+  readonly fronts?: never;
+}
+
+/** A subject whose files are not yet in the parts. */
+interface Uncut {
+  readonly paths: readonly PathPattern[];
+  readonly uncut: true;
+  /** The files others may import. Without it every file is open, and no table is handed out. */
   readonly fronts?: readonly PathPattern[];
-  /** Its files are not yet in the layer folders. */
-  readonly uncut?: true;
 }
 
 /** A function that takes a table, and what it does with it. Arguments count from 1. */
-export interface Helper {
+export interface Helper<Given = TableGiven | ColumnGiven> {
   readonly name: string;
-  readonly table:
-    | { readonly argument: number }
-    | { readonly key: string }
-    | { readonly columnOf: number };
+  readonly table: Given;
   readonly does: "write" | "read";
 }
+
+type TableGiven = { readonly argument: number } | { readonly key: string };
+type ColumnGiven = { readonly columnOf: number };
 
 /** Files that work on any table handed to them at run time. */
 export interface Handler {
@@ -40,16 +52,25 @@ export interface Handler {
   readonly why: string;
 }
 
-export interface Tables {
-  readonly reader: "drizzle" | "prisma";
-  /** Prisma's schema, a file or a folder of `.prisma` files; `prisma/schema.prisma` where left out. */
-  readonly schema?: string;
-  /** Tables the base owns: only the base writes them, and anything may read them. */
-  readonly base?: readonly string[];
-  readonly helpers?: readonly Helper[];
+export type Tables = {
+  /** Tables the base owns, in groups that each say why: only the base writes them, and anything may read them. */
+  readonly base?: readonly { readonly tables: readonly string[]; readonly why: string }[];
   /** Further functions, by name, whose text is SQL. */
   readonly sql?: readonly string[];
   readonly handlers?: readonly Handler[];
+} & (DrizzleTables | PrismaTables);
+
+interface DrizzleTables {
+  readonly reader: "drizzle";
+  readonly schema?: never;
+  readonly helpers?: readonly Helper[];
+}
+
+interface PrismaTables {
+  readonly reader: "prisma";
+  /** The schema, a file or a folder of `.prisma` files; `prisma/schema.prisma` where left out. */
+  readonly schema?: string;
+  readonly helpers?: readonly Helper<TableGiven>[];
 }
 
 export interface Architecture {
@@ -179,9 +200,9 @@ function closeness(pattern: string): readonly [number, number, number] {
   ];
 }
 
-function closer(a: readonly number[], b: readonly number[]): number {
+function closer(a: Claim["closeness"], b: Claim["closeness"]): number {
   for (const [at, value] of a.entries()) {
-    const other = b[at] ?? 0;
+    const other = nth(b, at);
     if (value !== other) return value - other;
   }
   return 0;
@@ -354,15 +375,10 @@ function subjectErrors(map: Architecture, name: string, subject: Subject): MapEr
     }
   }
   if (subject.uncut === true) return errors;
-  if (subject.fronts !== undefined) {
+  const [folder] = subject.paths;
+  if (kindOf(slashed(folder)) !== "folder") {
     errors.push({
-      message: `the subject ${name} is cut and names \`fronts\`: its fronts are index, server and screens in its folder, so take \`fronts\` out`,
-    });
-  }
-  const [folder, ...more] = subject.paths;
-  if (folder === undefined || more.length > 0 || kindOf(slashed(folder)) !== "folder") {
-    errors.push({
-      message: `the subject ${name} is cut, so its \`paths\` is one folder, ending in \`/\`, that holds its parts; mark it \`uncut: true\` until it is`,
+      message: `the subject ${name} is cut, so its \`paths\` is one folder and no pattern; mark it \`uncut: true\` until it lies in one`,
     });
   }
   return errors;

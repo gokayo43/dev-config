@@ -39,6 +39,10 @@ const NODE_MODULES: ReadonlySet<string> = new Set(
   ),
 );
 
+/** The one name of a module of Node's that may be named with `node:` or without; any other package's own. */
+export const packageName = (written: string): string =>
+  NODE_MODULES.has(written) ? `node:${written}` : written;
+
 export const isSource = (path: string): boolean => SOURCE.test(path);
 
 /** How the repository's specifiers are read, from its `tsconfig`. */
@@ -61,8 +65,8 @@ export function resolver(
     if (specifier.startsWith(".")) {
       return fileAt(posix.join(posix.dirname(from), specifier)) ?? { missing: written };
     }
-    if (NODE_MODULES.has(specifier)) return { package: `node:${specifier}` };
-    if (/^(?:node|bun):/.test(specifier)) return { package: specifier };
+    const known = packageName(specifier);
+    if (/^(?:node|bun):/.test(known)) return { package: known };
     for (const { before, after, to } of aliases) {
       const matches =
         after === undefined

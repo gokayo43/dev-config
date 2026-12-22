@@ -1,8 +1,8 @@
 /** The place a map gives each file, and what is wrong with a map before any rule is judged. */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, expectTypeOf, test } from "bun:test";
 import { array, constantFrom, oneof, property, tuple, uniqueArray } from "fast-check";
 
-import { type Architecture, placed } from "../architecture/map.ts";
+import { type Architecture, placed, type Subject, type Tables } from "../architecture/map.ts";
 import { check } from "../property.ts";
 import { judged } from "./architecture-library.ts";
 import type { Tree } from "./tree.ts";
@@ -137,15 +137,9 @@ test("a file is placed once, is a test, or is an error, as trying every pattern 
 
 describe("a map is wrong", () => {
   const OK = "export {};";
-  const right: Architecture = {
-    base: ["src/base/"],
-    subjects: {
-      books: { title: "Books", paths: ["src/books/"], uses: [] },
-      desk: { title: "Desk", paths: ["src/desk/"], uses: ["books"], uncut: true },
-    },
-  };
-  const { books, desk } = right.subjects;
-  if (books === undefined || desk === undefined) throw new Error("the right map lost a subject");
+  const books = { title: "Books", paths: ["src/books/"], uses: [] } as const;
+  const desk = { title: "Desk", paths: ["src/desk/"], uses: ["books"], uncut: true } as const;
+  const right: Architecture = { base: ["src/base/"], subjects: { books, desk } };
   const tree: Tree = { "src/base/a.ts": OK, "src/books/index.ts": OK, "src/desk/a.ts": OK };
   const errorsOf = (map: Partial<Architecture>, more: Tree = {}): string[] =>
     judged({ ...right, ...map }, { ...tree, ...more }).errors.map(({ message }) => message);
@@ -163,21 +157,10 @@ describe("a map is wrong", () => {
       "in none of its parts",
     ],
     [
-      "a cut subject in two folders",
-      {
-        subjects: {
-          ...right.subjects,
-          books: { ...books, paths: ["src/books/", "src/more/"] },
-        },
-      },
-      { "src/more/rules.ts": OK },
-      "one folder",
-    ],
-    [
-      "a cut subject that names fronts",
-      { subjects: { ...right.subjects, books: { ...books, fronts: ["src/books/index.ts"] } } },
+      "a cut subject whose folder is a pattern",
+      { subjects: { ...right.subjects, books: { ...books, paths: ["src/book*/"] } } },
       {},
-      "take `fronts` out",
+      "one folder and no pattern",
     ],
     [
       "a subject that uses one that is none",
@@ -277,4 +260,20 @@ describe("a map is wrong", () => {
     const empties = `import * as all from "../books/tables"; export const f = (db, name) => db.delete(all[name]);`;
     expect(errorsOf(map, { ...tables, "src/desk/a.ts": empties })).toEqual([]);
   });
+});
+
+test("the map's types refuse an entry the check would pass over", () => {
+  type Books<More> = { title: "Books"; uses: [] } & More;
+  // A cut subject's fronts are index, server and screens in its one folder.
+  expectTypeOf<Books<{ paths: ["src/books/"] }>>().toExtend<Subject>();
+  expectTypeOf<Books<{ paths: ["src/books/"]; fronts: ["src/a.ts"] }>>().not.toExtend<Subject>();
+  expectTypeOf<Books<{ paths: ["src/books/", "src/more/"] }>>().not.toExtend<Subject>();
+  // Drizzle declares its tables in source, and Prisma hands no function a column.
+  type Count = { name: "count"; table: { columnOf: 1 }; does: "read" };
+  expectTypeOf<{ reader: "drizzle"; helpers: [Count] }>().toExtend<Tables>();
+  expectTypeOf<{ reader: "drizzle"; schema: "schema.prisma" }>().not.toExtend<Tables>();
+  expectTypeOf<{ reader: "prisma"; schema: "schema.prisma" }>().toExtend<Tables>();
+  expectTypeOf<{ reader: "prisma"; helpers: [Count] }>().not.toExtend<Tables>();
+  // A table of the base says why it is there.
+  expectTypeOf<{ reader: "prisma"; base: [{ tables: ["Note"] }] }>().not.toExtend<Tables>();
 });

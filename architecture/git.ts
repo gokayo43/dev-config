@@ -1,4 +1,8 @@
-/** What the check asks git: which files it tracks, and what the branch started from. */
+/**
+ * What the check asks git: which files it tracks, and what the branch started
+ * from. The other gates ask through `gate.ts`, which runs git by Bun's own
+ * `spawn`, and this check runs under Node as well.
+ */
 import { spawnSync } from "node:child_process";
 
 import { Unable } from "./syntax.ts";

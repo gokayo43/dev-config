@@ -1,4 +1,5 @@
 /** Who may write and read each table, over what the readers found. Nothing here opens a file. */
+import { must } from "../narrowing.ts";
 import { valuesTaken, writersAmong } from "./declarations.ts";
 import { type Facts, type Finding, type Judgement, unread } from "./findings.ts";
 import { type Architecture, type MapError, matcher, type Place } from "./map.ts";
@@ -38,7 +39,7 @@ function ownersOf(
       }
     }
   };
-  own(BASE, map.tables?.base);
+  for (const { tables: owned } of map.tables?.base ?? []) own(BASE, owned);
   for (const [name, { tables: owned }] of Object.entries(map.subjects)) own(name, owned);
   for (const table of tables) {
     if (!owners.has(table)) {
@@ -179,7 +180,7 @@ function judgeDoors({ places, graph, tables, stores }: Facts): Finding[] {
   };
   const files = grouped(
     stores,
-    ([file]) => storeOf(file) ?? "",
+    ([file]) => must(storeOf(file)),
     (each) => each,
   );
   const writers = new Map(

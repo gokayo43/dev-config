@@ -261,6 +261,24 @@ const PAIRS: readonly (readonly [string, Pair])[] = [
     },
   ],
   [
+    "reserved: a package the map names without `node:`",
+    {
+      map: { reserved: [{ package: "fs", by: [], why: "it reads the disk" }] },
+      wrong: { "src/desk/a.ts": 'import "fs";', "src/desk/b.ts": 'import "node:fs/promises";' },
+      lines: ["reserved src/desk/a.ts -> node:fs", "reserved src/desk/b.ts -> node:fs/promises"],
+      right: { "src/desk/a.ts": 'import "fs-extra";' },
+    },
+  ],
+  [
+    "reserved: a module of Bun's, which is a package under Node as well",
+    {
+      map: { reserved: [{ package: "bun:sqlite", by: [], why: "it opens a database" }] },
+      wrong: { "src/desk/a.ts": 'import { Database } from "bun:sqlite"; new Database();' },
+      lines: ["reserved src/desk/a.ts -> bun:sqlite"],
+      right: { "src/desk/a.ts": 'import { $ } from "bun"; $;' },
+    },
+  ],
+  [
     "unreachable: through a file between",
     {
       map: CLIENT,
@@ -277,7 +295,10 @@ const PAIRS: readonly (readonly [string, Pair])[] = [
       given: DATABASE,
       wrong: { "src/desk/a.tsx": `"use client"; import "crypto";` },
       lines: ["unreachable src/desk/a.tsx -> node:crypto"],
-      right: { "src/desk/a.tsx": `"use client"; import "crypto-js";` },
+      // Bun has modules of these names of its own, which are packages all the same.
+      right: {
+        "src/desk/a.tsx": `"use client"; import "crypto-js"; import "ws"; import "undici";`,
+      },
     },
   ],
   [
@@ -315,14 +336,12 @@ const PAIRS: readonly (readonly [string, Pair])[] = [
     },
   ],
   [
-    "a test is judged neither as importer nor as imported",
+    "a test is judged by nobody, so a file that is judged may not take from it",
     {
-      wrong: { "src/books/a.test.ts": "", "src/books/steps.ts": takes("loans") },
-      lines: ["order src/books/steps.ts -> src/loans/index.ts"],
-      right: {
-        "src/books/a.test.ts": `${takes("loans")} import "./gone"; Date.now();`,
-        "src/books/steps.ts": 'import "./a.test";',
-      },
+      given: { "src/books/a.test.ts": `${takes("loans")} import "./gone"; Date.now();` },
+      wrong: { "src/books/steps.ts": 'import "./a.test";' },
+      lines: ["unread src/books/steps.ts -> src/books/a.test.ts"],
+      right: { "src/books/b.test.ts": 'import "./a.test";' },
     },
   ],
 ];
@@ -332,6 +351,18 @@ describe("a rule", () => {
     expect(found({ ...given, ...wrong }, map)).toEqual([...lines]);
     expect(found({ ...given, ...right }, map)).toEqual([]);
   });
+});
+
+test.each([
+  ["a file", 'import "~/base/database";'],
+  ["a package", 'import "node:crypto";'],
+])("the line of a chain that starts with %s is the import's", (_, written) => {
+  const source = `"use client";\n\n${written}`;
+  const { findings } = judged(
+    { ...MAP, ...CLIENT },
+    { ...FILES, ...DATABASE, "src/desk/a.tsx": source },
+  );
+  expect(findings.map(({ rule, line }) => [rule, line])).toEqual([["unreachable", 3]]);
 });
 
 describe("pure", () => {
@@ -349,6 +380,39 @@ describe("pure", () => {
     const source = `export const late = () => ${written};`;
     expect(found({ [rule]: source })).toEqual([`pure ${rule} -> ${line}`]);
     expect(found({ "src/loans/steps.ts": source })).toEqual([]);
+  });
+
+  test.each([
+    [
+      "by name",
+      'import { randomUUID } from "node:crypto"; export const id = () => randomUUID();',
+      "randomUUID",
+    ],
+    [
+      "by another name",
+      'import { randomInt as pick } from "crypto"; export const id = () => pick(9);',
+      "pick",
+    ],
+    [
+      "off its module",
+      'import * as all from "node:crypto"; export const id = () => all.randomBytes(9);',
+      "all.randomBytes",
+    ],
+    [
+      "from a constant",
+      "const { getRandomValues } = crypto; export const id = () => getRandomValues(row);",
+      "getRandomValues",
+    ],
+    ["to hand it on", "export const clock = { now: Date.now };", "Date.now"],
+  ])("a rule that takes the clock or chance %s", (_, source, line) => {
+    expect(found({ [rule]: source })).toEqual([`pure ${rule} -> ${line}`]);
+    expect(found({ "src/loans/steps.ts": source })).toEqual([]);
+  });
+
+  test("a rule that takes a digest of the same module", () => {
+    const source =
+      'import { createHash } from "node:crypto"; export const hash = (text) => createHash(text);';
+    expect(found({ [rule]: source })).toEqual([]);
   });
 
   test("a rule handed the time", () => {

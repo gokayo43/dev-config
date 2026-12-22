@@ -358,7 +358,7 @@ class Drizzle {
     if (isText || this.#rests(at, holds, parent, child, around.slice(0, depth))) return;
     const given = givenTo(at.node, around);
     if (given === undefined) {
-      if (!this.#isKept(at, holds, around)) this.#tally.stop(at);
+      if (!this.#isKept(at, around)) this.#tally.stop(at);
       return;
     }
     this.#given(at, tables, given, around);
@@ -458,7 +458,7 @@ class Drizzle {
   }
 
   /** Whether a value is written into a literal that rests. */
-  #isKept(at: At, holds: Holds, around: readonly Node[]): boolean {
+  #isKept(at: At, around: readonly Node[]): boolean {
     let { parent, child, depth } = standing(at.node, around);
     let isInside = false;
     while (
@@ -470,7 +470,7 @@ class Drizzle {
       isInside = true;
       ({ parent, child, depth } = standing(parent, around.slice(0, depth)));
     }
-    return isInside && this.#rests(at, holds, parent, child, around.slice(0, depth));
+    return isInside && this.#rests(at, "collection", parent, child, around.slice(0, depth));
   }
 
   #isRelations({ node, ...at }: At): boolean {

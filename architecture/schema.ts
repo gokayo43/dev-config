@@ -1,4 +1,5 @@
 /** Prisma's schema as the check needs it: each model, its table and its relations, and what the types Prisma makes of a model are for. */
+import { must } from "../narrowing.ts";
 import { Unable } from "./syntax.ts";
 
 /** A field of a model that leads to another. */
@@ -60,7 +61,7 @@ function joined(body: string): string[] {
   let open = 0;
   for (const written of body.split("\n")) {
     const line = written.trim();
-    if (open > 0) lines.push(`${lines.pop() ?? ""} ${line}`);
+    if (open > 0) lines.push(`${must(lines.pop())} ${line}`);
     else lines.push(line);
     const bare = line.replaceAll(/"(?:[^"\\]|\\.)*"/g, "");
     open += bare.split(/[([]/).length - bare.split(/[)\]]/).length;

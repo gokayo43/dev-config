@@ -2,9 +2,10 @@
  * Which file may import which, and what a chain of imports may reach at run
  * time. Nothing here opens a file.
  */
+import { must, nth } from "../narrowing.ts";
 import { valuesTaken } from "./declarations.ts";
 import { type Facts, type Finding, unread } from "./findings.ts";
-import type { Edge, Graph, PackageEdge } from "./imports.ts";
+import { type Edge, type Graph, type PackageEdge, packageName } from "./imports.ts";
 import {
   type Architecture,
   type MapError,
@@ -254,7 +255,8 @@ const spelled = (target: Target): string =>
 /** Whether a package as it is imported is the one a target names, or a part of it. */
 function isPackage(target: string, imported: string): boolean {
   if (target === "node:*") return imported.startsWith("node:");
-  return imported === target || imported.startsWith(`${target}/`) || imported === `node:${target}`;
+  const name = packageName(target);
+  return imported === name || imported.startsWith(`${name}/`);
 }
 
 function* reservedImports(
@@ -352,12 +354,15 @@ function judgeUnreachable(facts: Facts): Finding[] {
     const within = reaching(links, targets);
     return startsOf(facts, from).flatMap((start) =>
       chains(links, start, targets, within).map((chain): Finding => {
-        const line = graph.edges.find((edge) => edge.from === start && edge.to === chain[1])?.line;
+        const next = nth(chain, 1);
+        const first = [...graph.edges, ...graph.packages].find(
+          (edge) => edge.from === start && next === ("to" in edge ? edge.to : edge.package),
+        );
         return {
           rule: "unreachable",
           from: start,
-          to: chain.at(-1) ?? start,
-          ...(line === undefined ? {} : { line }),
+          to: nth(chain, chain.length - 1),
+          line: must(first).line,
           why: `${why}; it is reached by ${chain.join(" -> ")}`,
           fix: "break the chain at the import that does not belong in it, or take its type alone",
         };
@@ -404,11 +409,11 @@ function judgeReading({ places, modules, graph, unparsed }: Facts): Finding[] {
       ),
     ),
     ...graph.edges
-      .filter(({ to }) => places.get(to)?.in === "outside")
+      .filter(({ to }) => isJudgedNeitherWay(places.get(to)))
       .map(({ from, to, line }) =>
         unread(
           { from, line, text: to },
-          "this file is `outside` in the map, so what it brings in was not judged",
+          `this file is ${places.get(to)?.in === "test" ? "one of the `tests`" : "`outside`"} in the map, so what it brings in was not judged`,
           "give the file a place in the map, or do without the import",
         ),
       ),

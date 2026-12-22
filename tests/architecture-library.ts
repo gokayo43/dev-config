@@ -5,7 +5,7 @@
  */
 import { inspect } from "../architecture/inspect.ts";
 import { type Judgement, lineOf } from "../architecture/findings.ts";
-import { type Architecture, slashed } from "../architecture/map.ts";
+import { type Architecture, slashed, type Tables } from "../architecture/map.ts";
 import { loadParser } from "../architecture/syntax.ts";
 import type { Tree } from "./tree.ts";
 
@@ -80,7 +80,7 @@ model Card {
 export function seen(
   reader: "drizzle" | "prisma",
   source: string,
-  more: { readonly tree?: Tree; readonly tables?: Partial<Architecture["tables"]> } = {},
+  more: { readonly tree?: Tree; readonly tables?: Tables } = {},
 ): string[] {
   const tables =
     reader === "drizzle" ? ["books", "members", "loans"] : ["Book", "Member", "Loan", "Card"];
@@ -94,7 +94,7 @@ export function seen(
         library: { title: "Library", paths: ["src/library/"], uses: [], tables, uncut: true },
         desk: { title: "Desk", paths: ["src/desk/"], uses: ["library"], uncut: true },
       },
-      tables: { reader, ...more.tables },
+      tables: more.tables ?? { reader },
     },
     { ...tree, ...more.tree, "src/desk/sample.ts": source },
   );
