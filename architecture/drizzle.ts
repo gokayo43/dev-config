@@ -11,9 +11,8 @@ import { Clients } from "./clients.ts";
 import { type At, boundNames, type Module, type ModuleFacts } from "./facts.ts";
 import { Fields } from "./fields.ts";
 import { mayHoldSql, SqlText } from "./sql-text.ts";
-import { bare, type Binding, isFunction, keyOf, said } from "./syntax.ts";
+import { bare, type Binding, isFunction, keyOf, said, calledName } from "./syntax.ts";
 import {
-  calledName,
   type Given,
   givenTo,
   helped,
@@ -24,6 +23,8 @@ import {
   type TableUse,
   Tally,
   visitEach,
+  isInNamespace,
+  isKeptAs,
 } from "./tables.ts";
 import { Types } from "./types.ts";
 import { type Found, moduleOf, type Values } from "./values.ts";
@@ -121,7 +122,14 @@ class Drizzle {
       .filter((module) => module !== undefined);
   }
 
-  /** Every file that exports a table, its own or one it hands on; each table is then a name of `db.query`. */
+  /** Whether a value may be a client's `query`, or one of the queries in it. */
+  #isQuery(found: Found): boolean {
+    if (!("at" in found) && !("binding" in found)) return false;
+    const path = "at" in found ? this.#path(found.at) : (found.binding.path ?? []);
+    return path.slice(-2).includes("query");
+  }
+
+  /** Every file that exports a table, its own or one it hands on, or a client's `query`; each table is then a name of `db.query`. */
   #handing(): Set<string> {
     const importers = grouped(
       this.#values.graph.edges.filter(({ runtime }) => runtime),
@@ -131,7 +139,7 @@ class Drizzle {
     const handing = new Set<string>();
     const seen = new Set(
       [...this.#program.facts]
-        .filter(([, { words }]) => words.has("mysqlTable"))
+        .filter(([, { words }]) => words.has("mysqlTable") || words.has("query"))
         .map(([file]) => file),
     );
     for (const file of seen) {
@@ -140,7 +148,7 @@ class Drizzle {
         if (tables.length > 0) {
           this.#queried.set(name, new Set([...(this.#queried.get(name) ?? []), ...tables]));
         }
-        if (this.#tablesWithin(found).length > 0) handing.add(file);
+        if (this.#tablesWithin(found).length > 0 || this.#isQuery(found)) handing.add(file);
       }
       if (handing.has(file)) for (const each of importers.get(file) ?? []) seen.add(each);
     }
@@ -236,11 +244,16 @@ class Drizzle {
         keyOf(node.property, node.computed) ?? "",
       ];
     }
-    const binding = node.type === "Identifier" ? at.scope.find(node.name) : undefined;
-    const isOne = binding?.kind === "const" || binding?.kind === "variable";
+    if (node.type !== "Identifier") return [];
+    const found = this.#values.follow({ ...at, node });
+    if ("at" in found) return found.at.node === node ? [] : this.#path(found.at, depth + 1);
+    if (!("binding" in found)) return [];
+    // What a name was taken out of may be no more than its keys.
+    const { binding, module } = found;
+    const isOne = binding.kind === "const" || binding.kind === "variable";
     if (!isOne || binding.value === undefined || binding.path === undefined) return [];
     return [
-      ...this.#path({ module: at.module, scope: binding.scope, node: binding.value }, depth + 1),
+      ...this.#path({ module, scope: binding.scope, node: binding.value }, depth + 1),
       ...binding.path,
     ];
   }
@@ -250,7 +263,8 @@ class Drizzle {
     switch (node.type) {
       case "Identifier":
       case "ThisExpression":
-        if (!names(node, around)) this.#mention(at, this.#holds(at), around);
+        if (names(node, around)) return;
+        this.#mention(at, this.#holds(at) ?? this.#queriesOf(at, clients), around);
         return;
       case "ImportExpression":
         this.#mention(at, this.#holds(at), around);
@@ -263,6 +277,20 @@ class Drizzle {
         return;
       default:
     }
+  }
+
+  /** Whether a name stands for a client's `query`. */
+  #queriesOf(at: At, clients: Clients): Holds {
+    const isQueries = this.#values.each(at).some((found) => {
+      if ("binding" in found) {
+        const { binding, module } = found;
+        return binding.path?.at(-1) === "query" && clients.holds(binding, module);
+      }
+      if (!("at" in found) || found.at.node.type !== "MemberExpression") return false;
+      const { object, property, computed } = found.at.node;
+      return keyOf(property, computed) === "query" && clients.is({ ...found.at, node: object });
+    });
+    return isQueries ? "query" : undefined;
   }
 
   #member(at: At, node: Member, around: readonly Node[], clients: Clients): void {
@@ -292,17 +320,26 @@ class Drizzle {
     const isFinder =
       path.at(-2) === "query" && FINDERS.has(key ?? "") && this.#queried.has(path.at(-1) ?? "");
     if (!isFinder && (key !== "query" || !clients.is(object))) return;
-    const { parent, child } = standing(node, around);
+    const { parent, child, depth } = standing(node, around);
     const isCalled = parent?.type === "CallExpression" && parent.callee === child;
     const isOwner = parent?.type === "MemberExpression" && parent.object === child;
-    if (isCalled || (!isFinder && (isOwner || this.#isNamed(at, "query", parent)))) return;
+    if (
+      isCalled ||
+      (!isFinder && (isOwner || this.#rests(at, "query", parent, child, around.slice(0, depth))))
+    )
+      return;
     this.#tally.stop(at);
   }
 
-  /** Whether what a member stands on may hold a table at all, told from the name the whole of it begins with. */
+  /** Whether what a member stands on may hold a table at all, told from the names the whole of it begins with. */
   #holdsAny(at: At): boolean {
-    let root = bare(at.node);
-    while (root.type === "MemberExpression") root = bare(root.object);
+    const root = bare(at.node);
+    const holdsAny = (node: Node): boolean => this.#holdsAny({ ...at, node });
+    if (root.type === "MemberExpression") return holdsAny(root.object);
+    if (root.type === "ConditionalExpression") {
+      return holdsAny(root.consequent) || holdsAny(root.alternate);
+    }
+    if (root.type === "LogicalExpression") return holdsAny(root.left) || holdsAny(root.right);
     const isStart =
       root.type === "Identifier" ||
       root.type === "ThisExpression" ||
@@ -343,7 +380,8 @@ class Drizzle {
     const { parent, child, depth } = standing(at.node, around);
     const isOwner = parent?.type === "MemberExpression" && parent.object === child;
     if (holds === "query") {
-      if (!isOwner && !this.#isNamed(at, holds, parent)) this.#tally.stop(at);
+      const rests = this.#rests(at, holds, parent, child, around.slice(0, depth));
+      if (!isOwner && !rests) this.#tally.stop(at);
       return;
     }
     const tables = holds === "collection" ? [] : holds.tables;
@@ -402,7 +440,7 @@ class Drizzle {
     if (this.#isLibrary(callee)) return true;
     // `one(authors)` and `many(loans)`, which `relations` hands to the function it is given.
     return (
-      ["one", "many"].includes(calledName(node, callee) ?? "") &&
+      ["one", "many"].includes(calledName(node, callee.scope) ?? "") &&
       around.some((each) => this.#isRelations({ ...callee, node: each }))
     );
   }
@@ -419,13 +457,7 @@ class Drizzle {
       case "VariableDeclarator":
         return parent.init === child && !isInNamespace(around) && this.#isNamed(at, holds, parent);
       case "AssignmentExpression":
-        return (
-          parent.right === child &&
-          parent.operator === "=" &&
-          parent.left.type === "Identifier" &&
-          at.scope.find(parent.left.name) !== undefined &&
-          around.at(-1)?.type === "ExpressionStatement"
-        );
+        return isKeptAs(at.scope, parent, child, around);
       case "ConditionalExpression":
       case "IfStatement":
         return parent.test === child;
@@ -450,7 +482,14 @@ class Drizzle {
     return boundNames(parent.id).every((name) => {
       const binding = at.scope.find(name);
       if (binding?.path === undefined) return false;
-      if (holds !== "collection") return true;
+      if (holds === "query") {
+        const { scope, value, path } = binding;
+        // One of the queries, and no method of one.
+        return (
+          value !== undefined &&
+          [...this.#path({ module: at.module, scope, node: value }), ...path].at(-2) === "query"
+        );
+      }
       return this.#values
         .named({ binding, module: at.module })
         .every((each) => !("binding" in each) || each.binding !== binding);
@@ -651,7 +690,3 @@ function chained(node: Node, around: readonly Node[]): string[] {
     at = standing(parent, around.slice(0, depth));
   }
 }
-
-/** Whether a declaration is one a TypeScript namespace hands out, under a name this reader does not follow. */
-const isInNamespace = (around: readonly Node[]): boolean =>
-  around.at(-2)?.type === "ExportNamedDeclaration" && around.at(-3)?.type === "TSModuleBlock";

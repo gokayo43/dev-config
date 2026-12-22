@@ -6,7 +6,17 @@ import type { Node } from "oxc-parser";
 
 import type { At, Module, ModuleFacts } from "./facts.ts";
 import type { Helper } from "./map.ts";
-import { bare, type Call, isRead, keyOf, lineAt, said, walk } from "./syntax.ts";
+import {
+  bare,
+  calledName,
+  type Call,
+  isRead,
+  keyOf,
+  lineAt,
+  said,
+  type Scope,
+  walk,
+} from "./syntax.ts";
 import type { Found, Values } from "./values.ts";
 
 /** What either reader is handed: the files that are judged, opened as it asks for them. */
@@ -82,15 +92,6 @@ export function visitEach(
   }
 }
 
-/** The name a call is written with: its last part, and for an import the name its module gave it. */
-export function calledName(callee: Node, at: Pick<At, "scope">): string | undefined {
-  const node = bare(callee);
-  if (node.type === "MemberExpression") return keyOf(node.property, node.computed);
-  if (node.type !== "Identifier") return undefined;
-  const from = at.scope.find(node.name)?.from;
-  return from === undefined || from.name === "*" || from.name === "default" ? node.name : from.name;
-}
-
 /** The call a value is an argument of, whole or inside the literals it is written in. */
 export interface Given {
   readonly call: Call;
@@ -152,7 +153,7 @@ export function helped(
   what: "table" | "column" = "table",
 ): Helper["does"] | undefined {
   if (given === undefined) return undefined;
-  const name = calledName(given.call.callee, at);
+  const name = calledName(given.call.callee, at.scope);
   const entries = helpers.filter((helper) => {
     if (helper.name !== name) return false;
     const { table } = helper;
@@ -196,4 +197,28 @@ export function names(node: Node, around: readonly Node[]): boolean {
     default:
       return !isRead(node, parent);
   }
+}
+
+/** Whether a declaration is one a TypeScript namespace hands out, under a name this reader does not follow. */
+export const isInNamespace = (around: readonly Node[]): boolean =>
+  around.at(-2)?.type === "ExportNamedDeclaration" && around.at(-3)?.type === "TSModuleBlock";
+
+/** Whether a value goes to a plain name and nowhere else, so that each use of the name is met in its turn. */
+export function isKeptAs(
+  scope: Scope,
+  parent: Node | undefined,
+  child: Node,
+  around: readonly Node[],
+): boolean {
+  if (parent?.type === "VariableDeclarator") {
+    return parent.init === child && parent.id.type === "Identifier" && !isInNamespace(around);
+  }
+  return (
+    parent?.type === "AssignmentExpression" &&
+    parent.right === child &&
+    parent.operator === "=" &&
+    parent.left.type === "Identifier" &&
+    scope.find(parent.left.name) !== undefined &&
+    around.at(-1)?.type === "ExpressionStatement"
+  );
 }

@@ -5,8 +5,7 @@
 import type { Node } from "oxc-parser";
 
 import { type At, boundNames, type Module } from "./facts.ts";
-import { bare, type Binding, isFunction, keyOf, scopeWithin } from "./syntax.ts";
-import { calledName } from "./tables.ts";
+import { bare, calledName, type Binding, isFunction, keyOf, scopeWithin } from "./syntax.ts";
 import type { Types, Typing } from "./types.ts";
 import type { Found, Values } from "./values.ts";
 
@@ -16,6 +15,9 @@ const CLIENT = new RegExp(`^(?:get|use|create|make)?(?:${NAMES})$`, "i");
 const RUNNER = new RegExp(`^(?:get|use|create|make)?(?:${NAMES}|pool|conn|connection)$`, "i");
 const CLIENT_TYPE = /(?:Prisma|Transaction|Tx|Db)\w*Client\b|\bMySql\w*(?:Database|Transaction)\b/;
 const RUNNER_TYPE = /\b(?:Pool|Connection)\b|\bPoolConnection\b/;
+
+/** Whether a name is one a client goes by where nothing else tells. */
+export const isClientName = (name: string): boolean => CLIENT.test(name);
 
 /** What is asked for: a client that offers the tables, or anything that runs SQL. */
 type Wanted = "client" | "runner";
@@ -97,7 +99,7 @@ export class Clients {
     if ("package" in found && found.name === "drizzle") return true;
     const answers = "at" in found ? this.#values.returned(found.at) : [];
     if (answers.length > 0) return answers.some((answer) => this.is(answer, wanted, depth + 1));
-    return (wanted === "client" ? CLIENT : RUNNER).test(calledName(node, callee) ?? "");
+    return (wanted === "client" ? CLIENT : RUNNER).test(calledName(node, callee.scope) ?? "");
   }
 
   #isClass(at: At, depth: number): boolean {

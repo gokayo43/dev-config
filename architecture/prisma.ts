@@ -5,14 +5,15 @@
  */
 import type { Node } from "oxc-parser";
 
-import { Clients } from "./clients.ts";
-import type { At, Module, ModuleFacts } from "./facts.ts";
+import { Clients, isClientName } from "./clients.ts";
+import { type At, CHOSEN, type Module, type ModuleFacts } from "./facts.ts";
 import { type Field, Fields, holdsNoField } from "./fields.ts";
 import { type Model, type PrismaType, namedType, readSchema } from "./schema.ts";
 import { mayHoldSql, SqlText } from "./sql-text.ts";
 import {
   type AnyFunction,
   bare,
+  calledName,
   type Binding,
   type Call,
   isFunction,
@@ -20,7 +21,7 @@ import {
   said,
 } from "./syntax.ts";
 import {
-  calledName,
+  isKeptAs,
   givenTo,
   helped,
   isNothing,
@@ -35,6 +36,7 @@ import {
 } from "./tables.ts";
 import { Types, type Typing } from "./types.ts";
 import type { Found, Values } from "./values.ts";
+import { grouped } from "./walks.ts";
 
 const READS = new Set(
   "findUnique findUniqueOrThrow findFirst findFirstOrThrow findMany count aggregate groupBy".split(
@@ -74,6 +76,13 @@ const CHANGES: ReadonlySet<string> = new Set(
 const PICKS: ReadonlySet<string> = new Set(["delete", "deleteMany", "set"]);
 
 type MemberNode = Extract<Node, { type: "MemberExpression" }>;
+
+/** Words of a file that makes a client. */
+const MAKES_CLIENT = ["PrismaClient", "$extends"];
+
+/** Whether a pattern takes a key that is worked out as the program runs. */
+const isChosen = (each: Node): boolean =>
+  each.type === "Property" && keyOf(each.key, each.computed) === undefined;
 
 /** An operation, or a relation taken of the row one answers with. */
 interface Operation {
@@ -171,11 +180,32 @@ class Prisma {
     const { facts, sql } = this.#program;
     const isTyped = this.#typedFiles();
     for (const file of isTyped) this.#noteTakers(this.#values.module(file));
+    const importsOf = grouped(
+      this.#values.graph.edges,
+      ({ from }) => from,
+      (edge) => edge,
+    );
+    const makesClient = (file: string): boolean =>
+      MAKES_CLIENT.some((word) => facts.get(file)?.words.has(word));
+    /** Whether a key worked out as the program runs may be one of a client's. */
+    const chooses = (file: string, each: ModuleFacts): boolean =>
+      each.words.has(CHOSEN) &&
+      ([...each.words].some(
+        (word) => word.endsWith(CHOSEN) && isClientName(word.slice(0, -CHOSEN.length)),
+      ) ||
+        makesClient(file) ||
+        (importsOf.get(file) ?? []).some(({ to, names: taken }) =>
+          taken.some(({ name }) => {
+            const declared = this.#values.graph.declaring(to, name);
+            return declared !== undefined && "file" in declared && makesClient(declared.file);
+          }),
+        ));
     const opens = (file: string, each: ModuleFacts): boolean =>
       isTyped.has(file) ||
       words.some((word) => each.words.has(word)) ||
       mayHoldSql(each, sql) ||
-      [...this.#takers.keys()].some((name) => each.words.has(name));
+      [...this.#takers.keys()].some((name) => each.words.has(name)) ||
+      chooses(file, each);
     return [...facts]
       .filter(([file, each]) => opens(file, each))
       .map(([file]) => this.#values.module(file))
@@ -258,9 +288,16 @@ class Prisma {
         for (const model of this.#heldBy(at, node.name, clients)) this.#delegate(at, model, around);
         return;
       case "VariableDeclarator":
-        if (node.init !== null && "typeAnnotation" in node.id) {
+        if (node.init === null) return;
+        if ("typeAnnotation" in node.id) {
           this.#declare({ ...at, node: node.init }, node.id.typeAnnotation?.typeAnnotation);
         }
+        if (node.id.type === "ObjectPattern" && node.id.properties.some(isChosen)) {
+          this.#takenApart(at, node.init, clients);
+        }
+        return;
+      case "AssignmentExpression":
+        if (node.left.type === "ObjectPattern") this.#takenApart(at, node.right, clients);
         return;
       case "PropertyDefinition":
         if (node.value !== null) {
@@ -280,6 +317,11 @@ class Prisma {
         return;
       default:
     }
+  }
+
+  /** A client that is taken apart in a way no name can be followed by. */
+  #takenApart(at: At, node: Node, clients: Clients): void {
+    if (clients.is({ ...at, node })) this.#tally.stop(at);
   }
 
   // --- what a type says an object is ---
@@ -424,12 +466,12 @@ class Prisma {
       this.#parameters(at, node);
       return;
     }
-    const object = bare(callee.object);
-    const isChosen =
-      object.type === "MemberExpression" &&
-      keyOf(object.property, object.computed) === undefined &&
-      clients.is({ ...at, node: object.object });
-    if (isChosen || TELLING.test(method)) this.#tally.stop(at, said(callee));
+    const isOfClient = this.#values.each({ ...at, node: callee.object }).some((found) => {
+      if (!("at" in found) || found.at.node.type !== "MemberExpression") return false;
+      const { object, property, computed } = found.at.node;
+      return keyOf(property, computed) === undefined && clients.is({ ...found.at, node: object });
+    });
+    if (isOfClient || TELLING.test(method)) this.#tally.stop(at, said(callee));
     else this.#parameters(at, node);
   }
 
@@ -477,7 +519,7 @@ class Prisma {
     const written = { ...at, node: node.callee };
     const known = this.#functionsOf(written);
     // A method of something out of sight is told by its name, which another library's may share: only what is plainly an object is read by it.
-    const functions = known ?? this.#takers.get(calledName(node.callee, at) ?? "") ?? [];
+    const functions = known ?? this.#takers.get(calledName(node.callee, at.scope) ?? "") ?? [];
     for (const { params, module } of functions) {
       for (const [index, argument] of node.arguments.entries()) {
         const type = annotationOf(params[index]);
@@ -545,7 +587,7 @@ class Prisma {
       if (!isPlainCall(parent, around.slice(0, depth))) this.#tally.stop(at, said(parent));
       return;
     }
-    if (model !== undefined && isNamed(parent, child, around[depth - 1])) return;
+    if (model !== undefined && isKeptAs(at.scope, parent, child, around.slice(0, depth))) return;
     if (parent?.type === "UnaryExpression" || parent?.type === "ExpressionStatement") return;
     const does = helped(this.#program.helpers, givenTo(at.node, around), at);
     if (does !== undefined && model !== undefined) this.#tally.use(at, model.name, does);
@@ -762,19 +804,6 @@ function annotationOf(param: Node | undefined): Node | undefined {
   const named = param?.type === "AssignmentPattern" ? param.left : param;
   const type = named !== undefined && "typeAnnotation" in named ? named.typeAnnotation : undefined;
   return type?.type === "TSTypeAnnotation" ? type.typeAnnotation : undefined;
-}
-
-/** Whether a delegate goes to a plain name and nowhere else: each use of the name is met in its turn. */
-function isNamed(parent: Node | undefined, child: Node, around: Node | undefined): boolean {
-  if (parent?.type === "VariableDeclarator") {
-    return parent.init === child && parent.id.type === "Identifier";
-  }
-  return (
-    parent?.type === "AssignmentExpression" &&
-    parent.right === child &&
-    parent.left.type === "Identifier" &&
-    around?.type === "ExpressionStatement"
-  );
 }
 
 /** Whether a member of a delegate is a method called where it stands, or no operation at all. A method worked out as the program runs is neither. */

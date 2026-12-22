@@ -4,8 +4,8 @@ import type { Node } from "oxc-parser";
 import type { Clients } from "./clients.ts";
 import type { At, ModuleFacts } from "./facts.ts";
 import { beginsStatement, type Piece, readsAsSql, readSql, type SqlUse } from "./sql.ts";
-import { bare, type Call, isFunction, keyOf, said } from "./syntax.ts";
-import { calledName, isNothing, type Tally } from "./tables.ts";
+import { bare, calledName, type Call, isFunction, keyOf, said } from "./syntax.ts";
+import { isNothing, type Tally } from "./tables.ts";
 import type { Found, Values } from "./values.ts";
 
 const TEMPLATES: ReadonlySet<string> = new Set(["sql", "$queryRaw", "$executeRaw"]);
@@ -104,7 +104,7 @@ export class SqlText {
 
   /** Whether a template is SQL: by its tag, by the statement it begins, or by a table it holds. */
   #isSql(at: At, { tag, quasi }: Template): boolean {
-    const name = calledName(tag, at);
+    const name = calledName(tag, at.scope);
     return (
       (name !== undefined && (TEMPLATES.has(name) || this.#functions.has(name))) ||
       this.#isLibrary({ ...at, node: tag }, "sql") ||
@@ -128,7 +128,7 @@ export class SqlText {
     const [text] = node.arguments;
     if (text === undefined) return;
     const callee = bare(node.callee);
-    const name = calledName(callee, at) ?? "";
+    const name = calledName(callee, at.scope) ?? "";
     if (this.#isLibrary({ ...at, node: callee }, "join")) {
       this.#fragment(at);
       return;
@@ -430,7 +430,7 @@ export class SqlText {
     if (tables.length > 0) return tables;
     if (at.node.type !== "CallExpression") return undefined;
     const { callee, arguments: given } = at.node;
-    const name = calledName(callee, at);
+    const name = calledName(callee, at.scope);
     const [first] = given;
     // A query of the builder's own under a name is read where it is built; raw text that says nothing is stopped at there.
     if (name === "as" || this.#isRaw(callee, at)) return [];

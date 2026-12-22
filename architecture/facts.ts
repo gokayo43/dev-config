@@ -6,6 +6,7 @@ import {
   bare,
   type Binding,
   type Call,
+  calledName,
   exportName,
   isRead,
   isType,
@@ -49,6 +50,9 @@ export interface Spot {
   readonly line: number;
 }
 
+/** What stands in a file's words for a key worked out as the program runs: alone, and after the name of what it is a key of. */
+export const CHOSEN = "[]";
+
 /** What one file says of its imports, its exports, and the clock. */
 export interface ModuleFacts {
   readonly written: readonly Written[];
@@ -58,7 +62,7 @@ export interface ModuleFacts {
   readonly clock: readonly Spot[];
   /** Each `import()` or `require` whose module is computed. */
   readonly computed: readonly Spot[];
-  /** Every name a member is taken by, a function called by, or an import taken under. */
+  /** Every key a member is taken or a value taken apart by, and every name a function is called or an import taken by. */
   readonly words: ReadonlySet<string>;
   /** Whether a text of the file reads as SQL. */
   readonly holdsSql: boolean;
@@ -325,6 +329,9 @@ export function opened(
   // A type's `import("…")` may have a space or a comment before its bracket.
   const typesImport = /\bimport\s*[(/]/.test(text);
   const words = new Set<string>();
+  const choose = (of: string | undefined): void => {
+    words.add(CHOSEN).add(`${of ?? ""}${CHOSEN}`);
+  };
   const transactions: Omit<At, "module">[] = [];
   let holdsSql = false;
 
@@ -365,9 +372,19 @@ export function opened(
     }
     noteChanges(node, scope);
     switch (node.type) {
-      case "MemberExpression":
-        words.add(keyOf(node.property, node.computed) ?? "");
+      case "MemberExpression": {
+        const key = keyOf(node.property, node.computed);
+        if (key === undefined) choose(calledName(node.object, scope));
+        else words.add(key);
         break;
+      }
+      case "Property":
+        if (around.at(-1)?.type === "ObjectPattern") {
+          const key = keyOf(node.key, node.computed);
+          if (key === undefined) choose(undefined);
+          else words.add(key);
+        }
+        return;
       case "Literal":
         holdsSql ||= typeof node.value === "string" && readsAsSql(node.value);
         return;

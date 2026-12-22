@@ -459,6 +459,10 @@ function opened(node: Node, outer: Scope): Scope {
       const head = node.type === "ForStatement" ? node.init : node.left;
       if (head?.type !== "VariableDeclaration") return outer;
       const scope = new Scope(outer);
+      if (node.type === "ForStatement") {
+        declare(scope, [head]);
+        return scope;
+      }
       // The loop gives the name its values, so none of them is the name's own.
       for (const { id } of head.declarations) {
         bindPattern(scope, id, { kind: "variable", path: undefined });
@@ -535,6 +539,15 @@ export function isRead(node: Node, parent: Node | undefined): boolean {
     default:
       return true;
   }
+}
+
+/** The name a value is written with: its last part, and for an import the name its module gave it. */
+export function calledName(written: Node, scope: Scope): string | undefined {
+  const node = bare(written);
+  if (node.type === "MemberExpression") return keyOf(node.property, node.computed);
+  if (node.type !== "Identifier") return undefined;
+  const from = scope.find(node.name)?.from;
+  return from === undefined || from.name === "*" || from.name === "default" ? node.name : from.name;
 }
 
 /** The line of an offset, from 1. */
