@@ -2,7 +2,8 @@
  * What each declaration of a store uses of the store's other names, and which
  * of them write a table: themselves, or through a name they use.
  */
-import { declaredNames, type Graph } from "./imports.ts";
+import { declaredNames } from "./facts.ts";
+import type { Edge, Graph } from "./imports.ts";
 import { isRead, keyOf, type Parser, walk } from "./syntax.ts";
 import type { TableUse } from "./tables.ts";
 import type { Module } from "./values.ts";
@@ -73,6 +74,24 @@ export function declaredAs(
   const declared = graph.declaring(file, name);
   if (declared === undefined) return [];
   return declared.name === "*" ? declaredAs(graph, declared.file, "*") : [declared];
+}
+
+/** A name a file takes of another as a value: `taken` as that one hands it out, `name` as `file` declares it. */
+interface Taken {
+  readonly taken: string;
+  readonly name: string;
+  readonly file: string;
+}
+
+export function valuesTaken(graph: Graph, edge: Edge): Taken[] {
+  return edge.names
+    .filter(({ runtime }) => runtime)
+    .flatMap(({ name: taken }) =>
+      declaredAs(graph, edge.to, taken).map((declared) => ({
+        ...declared,
+        taken: taken === "*" ? declared.name : taken,
+      })),
+    );
 }
 
 /**

@@ -1,12 +1,14 @@
 /** One pass over a repository's files: each placed, read and judged. Whoever calls it says what the files are and what they hold. */
 import { declarationsOf } from "./declarations.ts";
 import { readDrizzle } from "./drizzle.ts";
-import { factsOf, graphOf, isSource, type ModuleFacts, resolver } from "./imports.ts";
-import { judge, type Judgement } from "./judge.ts";
+import { factsOf, type ModuleFacts } from "./facts.ts";
+import type { Judgement } from "./findings.ts";
+import { graphOf, isSource, resolver } from "./imports.ts";
+import { judge } from "./judge.ts";
 import { type Architecture, mapErrors, placed, slashed } from "./map.ts";
 import { readPrisma } from "./prisma.ts";
 import { type Parser, Unable } from "./syntax.ts";
-import type { TableReading } from "./tables.ts";
+import type { Program, TableReading } from "./tables.ts";
 import { Values } from "./values.ts";
 
 export interface Repository {
@@ -69,7 +71,7 @@ function readTables(
   { tables }: Architecture,
   files: readonly string[],
   repository: Repository,
-  program: Parameters<typeof readDrizzle>[0],
+  program: Program,
 ): TableReading | undefined {
   if (tables === undefined) return undefined;
   if (tables.reader === "drizzle") return readDrizzle(program);

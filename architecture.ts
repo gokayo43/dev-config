@@ -9,7 +9,7 @@ import type { Architecture } from "./architecture/map.ts";
 
 export type { CheckOptions, Verdict } from "./architecture/examine.ts";
 export type { Exceptions } from "./architecture/exceptions.ts";
-export type { Finding, HandOut, Rule } from "./architecture/judge.ts";
+export type { Finding, HandOut, Rule } from "./architecture/findings.ts";
 export type {
   Architecture,
   Handler,

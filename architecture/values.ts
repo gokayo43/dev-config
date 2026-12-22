@@ -5,7 +5,8 @@
  */
 import type { Node, Program } from "oxc-parser";
 
-import { type Exports, exportsOf, type Resolve } from "./imports.ts";
+import { type Exports, exportsOf } from "./facts.ts";
+import type { Resolve } from "./imports.ts";
 import {
   bare,
   type Binding,

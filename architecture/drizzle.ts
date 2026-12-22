@@ -5,35 +5,24 @@
  */
 import type { Node } from "oxc-parser";
 
-import type { Graph } from "./imports.ts";
 import type { Helper } from "./map.ts";
-import { bare, type Binding, isFunction, isRead, keyOf, lineAt, said, walk } from "./syntax.ts";
+import { bare, type Binding, isFunction, keyOf, lineAt, said, walk } from "./syntax.ts";
 import {
   calledName,
-  givenTo,
-  mayHoldSql,
   type Given,
-  SqlText,
+  givenTo,
+  isNothing,
+  names,
+  type Program,
   standing,
   type Stopped,
   strongest,
   type TableReading,
   type TableUse,
 } from "./tables.ts";
+import { mayHoldSql, SqlText } from "./sql-text.ts";
 import { grouped } from "./walks.ts";
 import type { At, Found, Values } from "./values.ts";
-
-/** What either reader is handed: the files it may read, opened as it asks for them. */
-export interface Program {
-  readonly values: Values;
-  readonly graph: Graph;
-  /** The files that are judged. */
-  readonly files: readonly string[];
-  readonly text: (file: string) => string;
-  readonly helpers: readonly Helper[];
-  /** Further functions whose text is SQL. */
-  readonly sql: readonly string[];
-}
 
 const WRITES = new Map([
   ["insert", ["values", "select"]],
@@ -564,14 +553,6 @@ class Drizzle {
   }
 }
 
-/** `true`, `false`, `null`, `undefined`: the values that stand where a query's part is taken or left. */
-export function isNothing(found: Found): boolean {
-  return (
-    ("at" in found && found.at.node.type === "Literal") ||
-    ("global" in found && found.global === "undefined")
-  );
-}
-
 /** Whether the type of a name says that a query's options hold no relation. */
 function namesNoWith(found: Found): boolean {
   if (!("binding" in found) || found.binding.type?.type !== "TSTypeLiteral") return false;
@@ -580,25 +561,6 @@ function namesNoWith(found: Found): boolean {
       each.type === "TSPropertySignature" &&
       !["with", undefined].includes(keyOf(each.key, each.computed)),
   );
-}
-
-/** Whether an identifier only names something, or gives a name, and stands for no value here. */
-export function names(node: Node, around: readonly Node[]): boolean {
-  const parent = around.at(-1);
-  switch (parent?.type) {
-    case undefined:
-    case "ArrayPattern":
-    case "RestElement":
-      return true;
-    case "VariableDeclarator":
-      return parent.id === node;
-    case "AssignmentPattern":
-      return parent.left === node;
-    case "Property":
-      return around.at(-2)?.type === "ObjectPattern" || !isRead(node, parent);
-    default:
-      return !isRead(node, parent);
-  }
 }
 
 function rootOf(node: Node): Extract<Node, { type: "Identifier" }> | undefined {

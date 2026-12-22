@@ -13,7 +13,7 @@ import {
 } from "./exceptions.ts";
 import { baseOf, fileAt, renamesSince, trackedFiles } from "./git.ts";
 import { inspect } from "./inspect.ts";
-import type { Finding, HandOut } from "./judge.ts";
+import type { Finding, HandOut } from "./findings.ts";
 import type { Architecture, MapError } from "./map.ts";
 import { loadParser, Unable } from "./syntax.ts";
 import { isObject } from "../.github/actions/_lib/gate.ts";

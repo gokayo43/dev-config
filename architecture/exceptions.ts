@@ -3,7 +3,7 @@
  * it is held against the findings of today and against the list the branch
  * started from.
  */
-import { type Finding, type Rule, RULES } from "./judge.ts";
+import { type Finding, lineOf, type Rule, RULES } from "./findings.ts";
 import { grouped } from "./walks.ts";
 
 /** The exceptions file. */
@@ -28,11 +28,8 @@ export interface BaseList {
 const NEVER: ReadonlySet<string> = new Set<Rule>(["layer", "pure", "door"]);
 const KNOWN: ReadonlySet<string> = new Set(RULES);
 
-export const lineOf = ({ rule, from, to }: Pick<Finding, "rule" | "from" | "to">): string =>
-  `${rule} ${from} -> ${to}`;
-
 interface Line {
-  readonly rule: string;
+  readonly rule: Rule;
   readonly from: string;
   readonly to: string;
 }
@@ -151,7 +148,7 @@ export function shrunk(
   const moved = isCurrent
     ? own
     : own.map((line) => (old.has(pairOf(line)) ? renamed(line, base.renames) : line));
-  const was = new Set(moved.map(({ rule, from, to }) => `${rule} ${from} -> ${to}`));
+  const was = new Set(moved.map(lineOf));
   const byPair = grouped(
     findings.filter(({ rule }) => !NEVER.has(rule)),
     pairOf,

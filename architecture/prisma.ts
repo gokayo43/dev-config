@@ -5,22 +5,23 @@
  */
 import type { Node, TSType } from "oxc-parser";
 
-import { isNothing, names, type Program } from "./drizzle.ts";
 import type { Helper } from "./map.ts";
 import { type Model, readSchema } from "./schema.ts";
 import { bare, type Binding, isFunction, keyOf, lineAt, said, walk } from "./syntax.ts";
 import {
   calledName,
   givenTo,
-  mayHoldSql,
+  isNothing,
+  names,
   type Part,
-  SqlText,
+  type Program,
   standing,
   type Stopped,
   strongest,
   type TableReading,
   type TableUse,
 } from "./tables.ts";
+import { mayHoldSql, SqlText } from "./sql-text.ts";
 import { Types } from "./types.ts";
 import type { At, Found, Module, Values } from "./values.ts";
 

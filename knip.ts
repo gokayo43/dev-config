@@ -18,7 +18,12 @@ const config: KnipConfig = {
     "tests/request-timing-next-app/app/**/route.ts",
     "tests/request-timing-start-app/src/{server,start}.ts",
   ],
-  project: [".github/actions/**/*.ts", "anti-slop/**/*.js", "tests/**/*.ts"],
+  project: [
+    ".github/actions/**/*.ts",
+    "architecture/**/*.ts",
+    "anti-slop/**/*.js",
+    "tests/**/*.ts",
+  ],
   // The mutation lane's own two packages, which its suite drives against this
   // repo's install. The names come from the base rather than from here;
   // knip.base.ts says why the spread is the repo's.

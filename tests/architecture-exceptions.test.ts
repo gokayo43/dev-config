@@ -14,12 +14,11 @@ import {
   type BaseList,
   compared,
   type Exceptions,
-  lineOf,
   NONE,
   recorded,
   shrunk,
 } from "../architecture/exceptions.ts";
-import type { Finding, Rule } from "../architecture/judge.ts";
+import { type Finding, lineOf, type Rule } from "../architecture/findings.ts";
 import { check } from "../property.ts";
 
 interface Line {
