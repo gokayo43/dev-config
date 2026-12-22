@@ -474,8 +474,8 @@ describe("SQL as text", () => {
     ],
     [
       "a text that goes on from itself",
-      'let text = "DELETE FROM loans"; text = `${text} WHERE late`; pool.execute(text);',
-      ["write loans"],
+      'let text = "DELETE FROM"; text = `${text} loans`; pool.execute(text);',
+      ["unread FROM", "write loans"],
     ],
     [
       "a text written out of itself",
