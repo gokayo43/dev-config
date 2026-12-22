@@ -46,8 +46,8 @@ describe("a Prisma sample", () => {
     ],
     [
       "a client under a name of its own",
-      "const orm = new PrismaClient(); sweep(orm.book); orm[name].delete({});",
-      ["unread orm.book", "unread orm[name].delete"],
+      "const desk = new PrismaClient(); sweep(desk.book); desk[name].delete({});",
+      ["unread desk.book", "unread desk[name].delete"],
     ],
     [
       "a client a class is given",

@@ -473,6 +473,11 @@ describe("SQL as text", () => {
       ["write loans"],
     ],
     ["a client as the tag", "const f = (tx) => tx`DELETE FROM loans`;", ["write loans"]],
+    [
+      "a client as the tag, and a table out of sight",
+      "const f = (tx, name) => tx`DELETE FROM ${tx(name)}`;",
+      ["unread tx(name)"],
+    ],
     ["another tag that holds a table", "pool.query(q`DELETE FROM ${books}`);", ["write books"]],
     ["a table in another tag's prose", "const page = html`<p>${books}</p>`;", ["unread books"]],
     ["another language's tag", "const ask = gql`query { loans }`;", []],
