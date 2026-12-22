@@ -21,18 +21,20 @@ tree and passes a clean one. A check that cannot fail is a report.
 as against a gate, which runs over that repo from CI. The distinction is not
 packaging: a gate reads a tree from outside and can be pinned to a commit, and
 an export is for the facts only visible from inside a running repo — its own
-route table, its own limiter, its own browser. Gate code is deliberately not
-importable, so anything a repo imports from this package is an export.
+route table, its own limiter, its own browser. A gate is no export, with one
+exception: a repo's own test may ask `checkArchitecture` for the verdict of the
+`architecture` gate.
 `to-match-object` is the one a repo loads rather than imports: its bunfig's
 `[test] preload` names it, and loading it repairs `toMatchObject` for the run.
 
 **Command** — a module in this package that a consuming repo runs rather than
 imports: installing the package puts it in `node_modules/.bin`, and
 `bun run <command>` reaches it with no script of the repo's own. Distinct from
-a gate, since nothing in CI runs it, and from an export, since nothing imports
-it. Two commands have a gate's modules. `duplicate-code` runs the duplicate-code
-gate in a checkout, and CI runs that gate as a step, never the command.
-`architecture` is itself how its gate runs, in a checkout and in the repo's CI.
+an export, which a repo imports, and in all but two cases from a gate, since a
+person or an agent runs it and no build fails by it. `duplicate-code` runs the
+duplicate-code gate in a checkout, and CI runs that gate as a step, never the
+command. `architecture` is how its gate runs everywhere, in a checkout and in
+the repo's CI.
 
 **Map** — what a repo says of its own shape in `architecture.ts`: the place of
 every file, the subjects, which of them may use which, and who owns each table.

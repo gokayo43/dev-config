@@ -47,9 +47,10 @@ command uses: the working directory, `architecture.exceptions.json`, and
 origin's default branch.
 
 The gate judges the files git tracks, as they are on disk. A new file counts
-once it is added to git. A checkout on GitHub needs `fetch-depth: 0`, and there
-`--base "origin/$GITHUB_BASE_REF"` names the branch the pull request targets,
-since a checkout by action sets no `origin/HEAD`.
+once it is added to git. A checkout on GitHub needs `fetch-depth: 0`. In a pull
+request's run, `--base "origin/$GITHUB_BASE_REF"` names the branch it targets,
+since a checkout by action sets no `origin/HEAD`. That variable is empty in every
+other run, so a run on a push names its branch, as `--base origin/main`.
 
 ## The map
 
@@ -116,15 +117,20 @@ export default defineArchitecture({
 - A **cut** subject is one folder whose files lie in the parts below. One that
   is not there yet says `uncut: true`, may span several paths, and names its
   `fronts`. Without `fronts` every file of it may be imported, and it hands out
-  no table.
+  no table. Its files are no screens yet, so any of them may import another
+  subject's `screens`.
 - `reserved` is a module or a package only the files in `by` may import as a
   value.
 - `unreachable` starts at files, by pattern or by the directive they open with,
-  and says what no chain of run-time imports may lead them to. `node:*` is every
-  module of Node's. The gate does not know that a bundler ends a chain at a
-  file with `"use server"`.
+  and says what no chain of run-time imports may lead them to. The gate does not
+  know that a bundler ends a chain at a file with `"use server"`.
+- A `package` in `reserved` and `unreachable` covers what lies under it:
+  `node:fs` is also `fs` and `node:fs/promises`. `node:*` is every module of
+  Node's, and `bun` and `bun:*` belong to the runtime as well, whichever runtime
+  the gate itself runs under.
 - `tsconfig` names the file whose `paths` give the aliases, where that is not
-  `tsconfig.json`.
+  `tsconfig.json`. Where two aliases match, the one with the longer beginning
+  counts.
 
 A pattern that matches no file is an error, `tests` and `by` excepted, since a
 misspelt one would switch its rule off.
@@ -135,9 +141,12 @@ misspelt one would switch its rule off.
 
 - `schema`: Prisma's schema, a file or a folder; `prisma/schema.prisma` where
   left out.
-- `base`: tables the base owns. The base alone writes them and anything may
-  read them. Every other table belongs to one subject, and a table with no
-  owner is an error.
+- `base`: tables the base owns, in groups that each say why, such as
+  `[{ tables: ["jobs"], why: "the queue runs every subject's work" }]`. The base
+  alone writes them, and anything may read them as anything may import the base.
+  It says who owns a table, as a subject's `tables` does, and so it is a change
+  a reviewer weighs: a table moved here is open to every reader. Every other
+  table belongs to one subject, and a table with no owner is an error.
 - `helpers`: functions of the program that take a table, and what each does with
   it. `{ name: "patch", table: { argument: 2 }, does: "write" }` counts
   arguments from 1. `{ key: "schema" }` takes the table by a key of an argument
@@ -148,7 +157,8 @@ misspelt one would switch its rule off.
   each with its reason. It lifts their `unread` on tables, never a `read` or a
   `write`, and one with nothing to lift is an error.
 
-**Nothing in the map excuses a read or a write of another subject's table.**
+**Nothing in the map excuses a read or a write of a table that is another
+subject's.**
 
 ## The parts of a cut subject
 
@@ -203,7 +213,9 @@ in a type is erased by the compiler, and counts as a type.
 
 `pure` follows a name through the front to the file that declares it, so a front
 may hand out steps and rules side by side. A value the front itself makes out of
-a step passes.
+a step passes. The clock and chance are refused called or handed on, as
+`Date.now` is in `stamp(Date.now)`, and so are `randomUUID`, `randomInt`,
+`randomBytes` and `getRandomValues` taken from `crypto` by name.
 
 ### Handing a table out
 
@@ -212,14 +224,14 @@ join on it, `db.query.<table>`, a relation in `with` and its name in SQL are
 then all right for another subject, and none of them is without it.
 
 With Prisma, a model is no object to export. The front exports a named piece: a
-constant or a function whose declared or `satisfies` type is
+constant or a function whose declared or `satisfies` type is exactly
 `Prisma.<Model>Select`, `Include`, `WhereInput` or an `OrderBy` type. A foreign
 read is right when it has at least one of `select`, `include`, `where` and
 `orderBy`, and each it has is such a piece imported from the owner's front. A
 part written by hand beside a piece is refused, a spread of one with more keys
 among them. SQL text has no piece, so another subject's model in SQL is
-refused, and so is a `findUnique` by a `where`, since its type is no
-`WhereInput`.
+refused, and so is a `findUnique` by a `where`, since `WhereUniqueInput` is no
+piece.
 
 Writing is never handed out. The command prints, for each subject, the tables it
 hands out and how many others read each.
@@ -233,10 +245,18 @@ hands out and how many others read each.
   nested write of a related model inside `data`, `create` or `update`.
   `connect` and `disconnect` on the side that holds the key set that row's own
   key, and are no write of the other model.
-- SQL, in tagged templates, in what is given to `execute`, `query`, the raw
-  methods and the map's `sql` functions: `INSERT`, `REPLACE`, `UPDATE`,
-  `DELETE`, `TRUNCATE`, `LOAD DATA`, and `CREATE`, `ALTER`, `DROP` and `RENAME
-  TABLE`. `FROM` and `JOIN` read.
+- SQL: `INSERT`, `REPLACE`, `UPDATE`, `DELETE`, `TRUNCATE`, `LOAD DATA`, and
+  `CREATE`, `ALTER`, `DROP` and `RENAME TABLE`. `FROM` and `JOIN` read. SQL is a
+  template under any tag whose text begins a statement or that holds a table,
+  and what is given to `execute`, `query`, the raw methods and the map's `sql`
+  functions. The name of a `WITH` hides a table only after its own definition,
+  and inside it only under `RECURSIVE`. A fragment counts for the file its text
+  is written in, whichever file's statement holds it.
+
+What a client is, is told by the value or by its type, and the first parameter
+of a callback given to `$transaction` or `transaction` is one under any name.
+Where neither tells, the usual names do, `prisma`, `tx`, `db` and `client` among
+them.
 
 A door reads its store and never writes through it, since a write is a step
 every way in shares. A name of the store writes when its declaration holds a
@@ -248,17 +268,32 @@ declaration, so one method that writes makes the whole of it a writer, and
 
 ### Unread
 
-- an import that lands on no file, or on one `outside`
+Every place a table or a Prisma delegate stands is a read, a write or an
+`unread`. So is every place of a value that holds them: a list, an object, a
+spread, `import * as`, and what `require` or `import()` answers. What reaches no
+row is passed over, such as a column taken from a table, a comparison and
+`typeof`. The gate names as `unread`:
+
+- an import that lands on no file, on one `outside`, or on one of the `tests`
 - an `import()` or `require` whose module is worked out as the program runs
 - a table, a delegate or a relational query that is chosen as the program runs,
   or handed to a function the map's `helpers` do not name
-- part of a Prisma query that may hold a relation and is out of sight
-- SQL the gate cannot classify, or that names a table the program does not
-  declare, such as one of `information_schema`
+- a table taken out of a collection by anything but its literal name, and a
+  collection handed on, except to Drizzle's own `drizzle(…)`
+- part of a Prisma query that may hold a relation and is out of sight, and an
+  object given to a parameter typed as one of Prisma's inputs, where the gate
+  cannot follow it to its fields
+- SQL that cannot be followed to its text, that the gate cannot classify, or
+  that names a table the program does not declare, such as one of
+  `information_schema`
 - a file that does not parse
 
+A client is no table. One handed to a function is no finding, since what the
+function does with it is found where it does it.
+
 The finding names the text the gate stopped at, laid out the same however the
-source is formatted.
+source is formatted. A model line of Prisma's schema that the gate cannot read
+is no `unread`: it exits 2.
 
 ## Exceptions
 
@@ -277,9 +312,12 @@ refused, and so is a line whose finding is gone.
 
 **The list only gets shorter.** It is compared with the list at the merge base
 of HEAD and the base, by default origin's default branch. A line passes only
-where the base's list has one with the same two files, whichever rule it names.
-Files git sees as renamed since are followed to their new names. Any other line
-is refused, however it got there.
+where the base's list has it. For `read`, `write`, `lent` and `unread` that is
+the same rule and the same two ends, except that a `write` may have become a
+`read`, never the other way round. For the other rules it is a line with the
+same two files, whichever of those rules it names. Files git sees as renamed
+since are followed to their new names. Any other line is refused, however it got
+there.
 
 - `--shrink` takes out the lines that no longer hold, follows renames, and puts
   a line under the rule that now names it. It adds none.
@@ -288,7 +326,11 @@ is refused, however it got there.
   a later branch could record a first list again.
 - A map drawn finer finds what a coarser one could not see. For that alone,
   `redrawn` holds one sentence for each redrawing, and new lines pass only in a
-  change that adds one. Whose word that needs is the repository's own rule.
+  change that makes that list longer. A sentence reworded allows nothing. Whose
+  word one needs is the repository's own rule.
+- An `import()` worked out as the program runs is named by its text. Moving its
+  file changes a relative path in that text, and so its line, which takes a
+  `redrawn`.
 - `layer`, `pure` and `door` are never on the list. A subject is marked cut in
   the change that leaves it none.
 - An error of the map is never on it either, and neither command writes a list
