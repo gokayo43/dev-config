@@ -1,0 +1,143 @@
+# The run container
+
+`@gokayo43/dev-config/run-container` exports `startRunContainer`: a database, or
+any server that listens on a socket file, in a container that lives exactly as
+long as the process that started it.
+
+```ts
+import { join } from "node:path";
+import { startRunContainer } from "@gokayo43/dev-config/run-container";
+import { createConnection, type RowDataPacket } from "mysql2/promise";
+
+await using database = await startRunContainer({
+  image: "mysql:8.0.42",
+  sockets: "/run/sockets",
+  command: ["--socket=/run/sockets/db.sock"],
+  scratch,
+  env: { MYSQL_ROOT_PASSWORD: password },
+  tmpfs: { "/var/lib/mysql": "1g" },
+  ready: async (sockets) => {
+    const connection = await createConnection({
+      socketPath: join(sockets, "db.sock"),
+      user: "root",
+      password,
+      connectTimeout: 2_000,
+    });
+    try {
+      const [[row]] = await connection.query<RowDataPacket[]>(
+        "select @@skip_networking as temporary",
+      );
+      if (Number(row?.temporary) !== 0) throw new Error("the first start's own server");
+    } finally {
+      await connection.end();
+    }
+  },
+});
+
+const socketPath = join(database.sockets, "db.sock");
+```
+
+| Input        | What it is                                                                                                                    |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `image`      | the image, pulled first where the machine does not have it                                                                    |
+| `sockets`    | the folder inside the container where the server puts its socket files                                                        |
+| `scratch`    | an existing folder on this machine that is the caller's own; keep its path short ([below](#the-socket))                       |
+| `ready`      | handed the folder of the sockets on this machine; resolves once the server answers, rejects while it does not yet             |
+| `command`    | the arguments after the image's own entrypoint; the image's own arguments where absent                                        |
+| `env`        | the container's variables, handed over through docker's environment, so no value is on a command line                         |
+| `tmpfs`      | container path to size: the data of a test database belongs in memory                                                         |
+| `files`      | host path to container path, each bind-mounted read-only with the mode it has, so the image's user must be allowed to read it |
+| `deadlineMs` | how long the container may take to be ready, two minutes where absent; a pull of the image does not count                     |
+
+It answers `{ id, sockets }`, `sockets` being the folder on this machine, and
+disposes with `await using`. Disposal returns once the container, its volumes
+and its folder are gone.
+
+## How it ends
+
+The container's stdin is a pipe the starting process holds. Its first process, a
+line of `sh`, runs the image's own entrypoint and ends when that stdin closes,
+which the kernel does whenever the starting process ends, SIGKILL included. The
+server is killed rather than shut down, because its data goes with it, and Docker
+removes the container and its volumes. No other process, later run or shared
+cleaner is involved, one run's end never touches another's container, and no
+container holds Docker's own socket.
+
+A run that is killed leaves two empty folders in `scratch`, one in the other, for
+the caller to clear by its own rule. The inner one may belong to the image's own
+user, and the caller can still remove it.
+
+One case leaves more. `docker run` makes a container and then starts it, some
+tenths of a second later. Where the starting process **and** its `docker` client
+are both killed between the two, Docker keeps a container that never started,
+listed as `Created`, with no process in it. Where only the starting process is
+killed there, the client goes on and the container ends as above.
+
+## The socket
+
+The container has no network, and a test inside a network namespace of its own
+reaches its database like any other.
+
+- **The server's command names the socket** inside `sockets`:
+  `--socket=/run/sockets/db.sock` for MySQL and MariaDB, and for Redis
+  `redis-server --port 0 --unixsocket /run/sockets/redis.sock --unixsocketperm 777`.
+  Redis opens its socket to its own user alone without that last option.
+- **Other users of the machine cannot reach it.** The folder is inside one only
+  its owner can enter.
+- **Its path has at most 107 bytes**, which is Linux's limit. A longer one is
+  refused before anything starts, with its length. The starter adds 12 bytes and
+  the socket's name to `scratch`. It reads the name from `command`, so a socket
+  named only in a config file is not checked.
+- **Docker has to run on this machine's own kernel**, since a socket file does
+  not cross into a virtual machine. That is Docker Engine on Linux. Docker
+  Desktop and a Docker on another host are refused, and so are macOS and
+  Windows.
+
+## When it is ready
+
+`ready` is asked again until it resolves, and the caller holds the sockets only
+after that. Give each attempt a timeout of its own: one that hangs is not
+retried.
+
+The database images start a temporary server on the same socket while they
+initialise, so a `ready` that only connects can catch the wrong one. On MySQL and
+MariaDB, `select @@skip_networking` answers 1 on the temporary server and 0 on
+the real one, as in the example.
+
+A container that ends before it is ready, or is not ready by the deadline,
+rejects with its last lines of output and leaves nothing behind. Past the
+deadline the error also says whether a socket file was there, and why `ready`
+last rejected.
+
+## Working inside the container
+
+`id` is the container's full id, for whatever a client on this machine cannot do:
+
+```ts
+const dump = Bun.spawn(
+  [
+    "docker",
+    "exec",
+    "-e",
+    "MYSQL_PWD",
+    database.id,
+    "mysqldump",
+    "--socket=/run/sockets/db.sock",
+    "-uroot",
+    "app",
+  ],
+  { env: { ...process.env, MYSQL_PWD: password } },
+);
+```
+
+The path is the one inside the container, and `-e MYSQL_PWD` without a value
+keeps the password off the command line.
+
+## What the image needs
+
+`sh` and `rm`, which every image built on a distribution has, Alpine included,
+and an image with neither rejects with Docker's own error. A name in `env` that
+the `docker` client reads itself, such as `DOCKER_HOST` or `HOME`, reaches the
+client too.
+
+It runs under Bun: `bun test`, or a script Bun starts.
