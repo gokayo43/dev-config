@@ -16,7 +16,7 @@ fail — it stops existing. `repo-contract` reads them and says so.
 | `bun.lock` resolves an `oxlint-tsgolint` inside the range every resolved `oxlint` declares for it                                                                        | bun installs a pair outside that range without a warning, and the type-aware rules run on a binary that oxlint release was not built against                 |
 | `tsconfig.json` extends this repo, `.oxlintrc.json` extends this repo, the knip config imports `knip.base.ts`                                                            | a repo that stopped inheriting stops inheriting silently                                                                                                     |
 | `bunfig.toml` declares a window of 3 days or more, exact exclusions, `exact`, and a coverage floor a run can fail                                                        | the supply-chain window and the coverage floor are per-repo copies with no `extends` to hold them                                                            |
-| each `bunfig.toml` that `bun test` reads preloads [`to-match-object`](../exports/to-match-object.md), when the repo has a `bun test` suite                               | without it `toMatchObject` passes two different dates, and no lint rule sees which fields hold one                                                           |
+| `bunfig.toml` preloads [`to-match-object`](../exports/to-match-object.md), in the root and in each package whose tests run on Bun                                        | without it `toMatchObject` passes two different dates, and no lint rule sees which fields hold one                                                           |
 | every rule, category and option `.oxlintrc.json` switches off carries a reason above it                                                                                  | a switch-off nobody wrote a reason for reads the same as one added to get a run green                                                                        |
 | every check of `tsconfig.base.json` a tracked `tsconfig*.json` sets back carries a reason above it                                                                       | a check set back with no reason reads the same as one set back to get a build green                                                                          |
 | `.oxlintrc.json` `extends` the shared bases and nothing else, each once, and no oxlint config sits below the root                                                        | a second config is read after the root's and wins over it, in a file this gate never opens                                                                   |
@@ -76,22 +76,22 @@ bun, which refuses it at every install.
 
 **The test preload is read where bun reads it.** Bun takes `[test] preload` from
 the `bunfig.toml` of the directory it runs in, and from no other (probed, bun
-1.4.4), so the rule is asked of each such directory: every package with a
-`bun test` file of its own, and the root where its `test` script is `bun test`,
-or where it declares none. A `bun test` file has one of the names bun looks for
-(`.test`, `_test`, `.spec` or `_spec` before the extension) and imports
-`bun:test`, itself or through the repo's own files. So a repo of Playwright
-specs or Vitest page tests alone owes nothing, and neither does a suite that
-uses bun's globals and never imports `bun:test`: the gate cannot tell whose
-globals those are.
+1.4.4). So the line is asked of each package on Bun's runner, and of the root
+whenever any package is, since a run from the root may sit behind a wrapper
+script no manifest shows. Where the root never runs `bun test`, the line there
+costs nothing.
 
-A preload loads the repair when it is the installed file, is the export's name,
-or is a file of the repo that imports the export, directly or through other
-files of the repo. Imports are read by `Bun.Transpiler`'s `scanImports`, as
-[below](#going-live), so the name in a comment or a string is not one. The walk
-follows relative paths and the aliases `@/` and `~/`, and no package name, a
-workspace package's included, because the gate runs before the install. What it
-cannot see is whether an `import()` it finds ever runs. The diagnostic gives the
+A package is on Bun's runner when a test file of its own imports `bun:test`, or
+when it has a test file and its `test` script runs `bun test`. A test file has
+one of the names bun looks for: `.test`, `_test`, `.spec` or `_spec` before the
+extension. Its imports are read as [the timing test's are](#going-live), so a
+commented-out one does not count. A file that will not parse counts as importing
+nothing, because bun stops on it too. The one suite this does not see is one
+whose every test file takes the runner from a helper, or from bun's globals, in
+a package whose `test` script is not `bun test`.
+
+The line is met by the export's installed file or by its name, and by nothing
+else: a preload file that imports it is not followed. The diagnostic gives the
 whole `preload` line to write, with the entries the repo already has.
 
 `coveragePathIgnorePatterns` is deliberately not graded, though it can excuse a
@@ -461,11 +461,12 @@ target ships.
 A repo that has one owes three separate things, because each is a different file
 to fix. The runner has to be **declared** — `devDependencies` or `dependencies`,
 in any manifest in the workspace. At least one `*.spec.ts` or `*.spec.tsx` has to
-import `@gokayo43/dev-config/invariant-sweep`, which is what makes every page
-its specs visit checked for console errors, uncaught errors and sideways scroll;
-a spec on Playwright's own `test` passes while noticing none of it, and the base
-config's `no-restricted-imports` refuses that import for the same reason. And
-`ci.yml` has to run the suite.
+import `@gokayo43/dev-config/invariant-sweep`, read as the timing test below is
+and so not in a comment, which is what makes every page its specs visit checked
+for console errors, uncaught errors and sideways scroll; a spec on Playwright's
+own `test` passes while noticing none of it, and the base config's
+`no-restricted-imports` refuses that import for the same reason. And `ci.yml` has
+to run the suite.
 
 How many flows the suite has is deliberately not graded. E2E is few and
 structural (testing.md), so a floor on flow count would be this gate asking for

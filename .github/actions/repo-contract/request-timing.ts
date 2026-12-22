@@ -68,13 +68,11 @@ async function conformanceTests(
     files.map(async (file) => ({ file, imports: await importsOf(`${root}/${file}`) })),
   );
   const importing = (wanted: string): string[] =>
-    read
-      .filter(({ imports }) => imports !== "unparsed" && imports.includes(wanted))
-      .map(({ file }) => file);
+    read.filter(({ imports }) => imports?.includes(wanted)).map(({ file }) => file);
   return {
     kit: importing(KIT),
     effect: importing(EFFECT_CHECK),
-    unparsed: read.filter(({ imports }) => imports === "unparsed").map(({ file }) => file),
+    unparsed: read.filter(({ imports }) => imports === undefined).map(({ file }) => file),
   };
 }
 

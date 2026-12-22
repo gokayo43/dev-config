@@ -84,8 +84,11 @@ through `files` and `exports`, and each has a page of its own:
 | [`bun-test`](docs/exports/bun-test.md)                            | `compilerOptions.types`                 | `.resolves` and `.rejects` chains typed as promises, so an await of one passes `await-thenable` and a missing one is reported                            |
 | [`css-custom-properties`](docs/exports/css-custom-properties.md)  | `compilerOptions.types`                 | any `--name` as a key of React's `CSSProperties`, so a runtime value reaches `style` without a cast                                                      |
 
-No specifier carries an extension, and what one resolves to is this package's
-business: `route-log`, `request-timing`, `request-timing/conformance/effect`,
+No specifier carries an extension, with one exception, and what one resolves to
+is this package's business. The exception is `to-match-object`, which a repo
+names by its file, `node_modules/@gokayo43/dev-config/to-match-object.ts`, so
+that file's name and place are part of what this package promises. Of the rest,
+`route-log`, `request-timing`, `request-timing/conformance/effect`,
 `request-timing/elysia`, `request-timing/mysql2`, `request-timing/bun-redis`,
 `request-timing/fetch`, `request-timing/tanstack-start`, `request-timing/bun-sql`,
 `request-timing/next`, `request-timing/trpc`,

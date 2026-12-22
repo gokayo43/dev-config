@@ -10,149 +10,141 @@ import { type Tree, without } from "./tree.ts";
  * case here is that tree with a suite and one thing about its preload changed.
  */
 
+const NAME = '"@gokayo43/dev-config/to-match-object"';
 const LINE = '"./node_modules/@gokayo43/dev-config/to-match-object.ts"';
-const REPAIR = 'import "@gokayo43/dev-config/to-match-object";\n';
+const FROM_WORKER = '"../../node_modules/@gokayo43/dev-config/to-match-object.ts"';
 const FLOOR = "coverageThreshold = 0.5\n";
-const SUITE: Tree = { "src/a.test.ts": 'import { test } from "bun:test";\ntest("a", () => {});\n' };
+const ON_BUN = 'import { test } from "bun:test";\ntest("a", () => {});\n';
+const ON_GLOBALS = 'test("a", () => {});\n';
+const ON_VITEST = 'import { test } from "vitest";\ntest("a", () => {});\n';
 
-/** The clean tree with a suite, the preload given, and the files given. */
-function preloading(preload: string, files: Tree = {}): Tree {
-  return { ...withBunfig({ test: `${FLOOR}${preload}` }), ...SUITE, ...files };
+/** The clean tree with `preload` in its bunfig, and the files given. */
+function preloading(preload: string, files: Tree): Tree {
+  return { ...withBunfig({ test: `${FLOOR}${preload}` }), ...files };
 }
 
-/** That tree as a monorepo, whose root holds no test of its own and runs `script` as its suite. */
-function monorepo(script: string, files: Tree): Tree {
-  const root = manifestWith((contents) => {
+/** The clean tree's manifest with `script` as its suite. */
+function testing(script: string): Tree {
+  const tree = manifestWith((contents) => {
     contents.scripts = { ...contents.scripts, test: script };
   });
-  return {
-    ...without(preloading(""), "src/a.test.ts"),
-    ...without(root, "bunfig.toml"),
-    "apps/web/package.json": '{"name":"web","scripts":{"test":"bun test"}}',
-    "apps/web/src/a.test.ts": 'import { test } from "bun:test";\ntest("a", () => {});\n',
-    ...files,
-  };
+  return { "package.json": tree["package.json"] ?? "" };
 }
 
+const REPAIRS =
+  "a `bun test` run repairs toMatchObject, which in Bun's own passes over two different dates (oven-sh/bun#44405)";
+const UNNAMED = "bunfig.toml names no [test] preload";
+
 describe("a repo whose suite is bun test", () => {
+  const SUITE: Tree = { "src/a.test.ts": ON_BUN };
+
   test.each([
-    ["the line the page asks for", {}],
-    ["a preload file that imports the export", { "tests/preload.ts": REPAIR }],
-    [
-      "a preload file that reaches it through others, one by a tsconfig alias",
-      {
-        "tsconfig.json": JSON.stringify({
-          extends: "@gokayo43/dev-config/tsconfig.base.json",
-          compilerOptions: { paths: { "@/*": ["./src/*"] } },
-        }),
-        "tests/preload.ts": 'import "./preload.ts";\nimport { seal } from "@/seal";\nseal();\n',
-        "src/seal.ts": 'export * from "./repair";\nexport const seal = () => {};\n',
-        "src/repair.ts": REPAIR,
-      },
-    ],
-  ])("passes with %s", async (_what, files: Tree) => {
-    const preload = "tests/preload.ts" in files ? '"./tests/preload.ts"' : LINE;
-    expect(await contract(preloading(`preload = [${preload}]\n`, files))).toEqual([]);
-    expect(await contract(preloading(`preload = ${preload}\n`, files))).toEqual([]);
+    ["the line the page asks for", `[${LINE}]`],
+    ["that line as one string", LINE],
+    ["the export's name", `[${NAME}]`],
+    ["the line after a preload of its own", `["./tests/preload.ts", ${LINE}]`],
+  ])("passes with %s", async (_what, preload) => {
+    expect(await contract(preloading(`preload = ${preload}\n`, SUITE))).toEqual([]);
   });
 
   test("without a preload is told the line to write", async () => {
-    expect(await contract(preloading(""))).toEqual([
-      `bunfig.toml names no [test] preload, so \`bun test\` there passes a toMatchObject over two different dates (oven-sh/bun#44405) — under [test] in bunfig.toml, write preload = [${LINE}]`,
+    expect(await contract(preloading("", SUITE))).toEqual([
+      `${UNNAMED} — ${REPAIRS}: under [test] in bunfig.toml, write preload = [${LINE}]`,
     ]);
   });
 
-  test("without a bunfig.toml is told of both", async () => {
-    expect(await contract(without(preloading(""), "bunfig.toml"))).toEqual([
-      "bunfig.toml is missing",
-      containing(`bunfig.toml does not exist`),
-    ]);
-  });
-
-  // Each loads something, or nothing, and none of it is the repair. The line
-  // it is told to write keeps the preload it has.
-  test.each([
-    ["names it in a comment", `// ${REPAIR}`],
-    ["names it in a string", `export const line = ${JSON.stringify(REPAIR)};\n`],
-    ["imports a type from it", 'import type { A } from "@gokayo43/dev-config/to-match-object";\n'],
-    ["imports a file that is not there", 'import "./gone.ts";\n'],
-    ["will not parse", `${REPAIR}const = ;\n`],
-  ])("with a preload file that %s is refused", async (_what, preload) => {
-    expect(
-      await contract(
-        preloading('preload = ["./tests/preload.ts"]\n', { "tests/preload.ts": preload }),
-      ),
-    ).toEqual([
-      containing(
-        `no [test] preload in bunfig.toml loads @gokayo43/dev-config/to-match-object, so \`bun test\` there passes a toMatchObject over two different dates (oven-sh/bun#44405) — under [test] in bunfig.toml, write preload = ["./tests/preload.ts",${LINE}]`,
-      ),
+  // The line it is told to write keeps the preload it has.
+  test("with another preload is told the line that keeps it", async () => {
+    expect(await contract(preloading('preload = "./tests/preload.ts"\n', SUITE))).toEqual([
+      `no [test] preload in bunfig.toml is @gokayo43/dev-config/to-match-object — ${REPAIRS}: under [test] in bunfig.toml, write preload = ["./tests/preload.ts",${LINE}]`,
     ]);
   });
 
   // `bun test` reads the key under [test] alone.
-  test("with the line outside [test] is refused", async () => {
-    const tree = preloading("");
-    expect(
-      await contract({ ...tree, "bunfig.toml": `preload = [${LINE}]\n${tree["bunfig.toml"]}` }),
-    ).toEqual([containing("bunfig.toml names no [test] preload")]);
+  test.each([
+    ["outside [test]", `preload = [${LINE}]\n`],
+    ["in a comment", `# preload = [${LINE}]\n`],
+  ])("with the line %s is refused", async (_where, line) => {
+    const tree = preloading("", SUITE);
+    expect(await contract({ ...tree, "bunfig.toml": `${line}${tree["bunfig.toml"]}` })).toEqual([
+      containing(UNNAMED),
+    ]);
   });
 
-  test("whose cases take the runner from a helper is one too", async () => {
-    const tree = preloading("", {
-      "src/a.test.ts": 'import { it } from "../tests/runner.ts";\nit("a", () => {});\n',
-      "tests/runner.ts": 'export { test as it } from "bun:test";\n',
-    });
-    expect(await contract(tree)).toEqual([containing("bunfig.toml names no [test] preload")]);
+  test("without a bunfig.toml is told of that once", async () => {
+    expect(await contract({ ...without(CLEAN, "bunfig.toml"), ...SUITE })).toEqual([
+      "bunfig.toml is missing",
+    ]);
   });
 });
 
 test.each([
-  ["no test at all", {}],
-  ["Playwright specs", { "e2e/a.spec.ts": 'import { test } from "@playwright/test";\ntest;\n' }],
-  ["Vitest page tests", { "src/a.test.tsx": 'import { test } from "vitest";\ntest;\n' }],
-  // Bun's resolver ignores case, so from "./setup" it answers setup.tsx, which
-  // is no file here and cannot be read.
+  ["a test importing bun:test, whatever runs it", { "a_spec.mts": ON_BUN, ...testing("./run") }],
   [
-    "a page test beside two files whose names differ in case",
+    "tests on bun's globals that its script runs",
+    { "src/a.test.ts": ON_GLOBALS, ...testing("CI=1 bun test src") },
+  ],
+])("a repo with %s owes the preload", async (_what, files: Tree) => {
+  expect(await contract(preloading("", files))).toEqual([containing(UNNAMED)]);
+});
+
+test.each([
+  ["no test at all", testing("bun test")],
+  [
+    "Playwright specs",
     {
-      "src/a.test.tsx": 'import { test } from "vitest";\nimport "./setup";\ntest;\n',
-      "src/Setup.tsx": "export {};\n",
-      "src/setup.ts": "export {};\n",
+      "e2e/a.spec.ts": ON_BUN.replace("bun:test", "@playwright/test"),
+      ...testing("playwright test"),
     },
   ],
-  ["a source that names the runner", { "src/a.ts": 'import "bun:test";\n' }],
+  [
+    "Vitest page tests, one with bun's import commented out",
+    {
+      "src/a.test.tsx": `// import { it } from "bun:test";\n${ON_VITEST}`,
+      ...testing("vitest run"),
+    },
+  ],
+  ["a source that names the runner", { "src/a.ts": ON_BUN, "src/a.test.txt": ON_BUN }],
 ])("a repo with %s owes no preload", async (_what, files: Tree) => {
-  expect(await contract({ ...withBunfig({ test: FLOOR }), ...files })).toEqual([]);
+  expect(await contract(preloading("", files))).toEqual([]);
 });
 
 describe("a monorepo", () => {
-  const OWN = `[test]\npreload = ["../../node_modules/@gokayo43/dev-config/to-match-object.ts"]\n`;
+  const OWN = `[test]\npreload = [${FROM_WORKER}]\n`;
+
+  /** A package on Bun's runner inside one on Vitest, under a root that holds no test. */
+  const WORKSPACE: Tree = {
+    ...testing("./scripts/every-suite"),
+    "site/worker/package.json": '{"name":"worker","scripts":{"test":"bun test"}}',
+    "site/worker/src/a.test.ts": ON_GLOBALS,
+    "site/package.json": '{"name":"site","scripts":{"test":"vitest run"}}',
+    "site/src/a.test.ts": ON_VITEST,
+  };
+  const LOADED = preloading(`preload = [${LINE}]\n`, {
+    ...WORKSPACE,
+    "site/worker/bunfig.toml": OWN,
+  });
+
+  test("passes with the line in the root and in each package on bun's runner", async () => {
+    expect(await contract(LOADED)).toEqual([]);
+  });
 
   // Kills a check that reads the root's bunfig for every package, which bun
   // does not do for a run in one.
   test("is told of the package whose own bunfig.toml does not load it", async () => {
-    const tree = monorepo("turbo run test", { "bunfig.toml": CLEAN["bunfig.toml"] ?? "" });
-    expect(await contract(tree)).toEqual([
-      containing(
-        `apps/web/bunfig.toml does not exist, so \`bun test\` there passes a toMatchObject over two different dates (oven-sh/bun#44405) — under [test] in apps/web/bunfig.toml, write preload = ["../../node_modules/@gokayo43/dev-config/to-match-object.ts"]`,
-      ),
+    const write = `${REPAIRS}: under [test] in site/worker/bunfig.toml, write preload = [${FROM_WORKER}]`;
+    expect(await contract(without(LOADED, "site/worker/bunfig.toml"))).toEqual([
+      `site/worker/bunfig.toml is missing — ${write}`,
     ]);
-    expect(await contract({ ...tree, "apps/web/bunfig.toml": OWN })).toEqual([]);
-    expect(await contract({ ...tree, "apps/web/bunfig.toml": "[test\n" })).toEqual([
-      containing("is not valid TOML"),
+    expect(await contract({ ...LOADED, "site/worker/bunfig.toml": "[test\n" })).toEqual([
+      containing(write),
     ]);
   });
 
-  // Kills a check that reads the packages alone: the suite below runs at the
-  // root, where bun reads none of their bunfigs.
-  test.each([
-    ["bun test --timeout 60000", [containing("bunfig.toml names no [test] preload")]],
-    ["turbo run test", []],
-  ])("whose suite is `%s`", async (script, expected) => {
-    const tree = monorepo(script, {
-      "bunfig.toml": withBunfig({ test: FLOOR })["bunfig.toml"] ?? "",
-      "apps/web/bunfig.toml": OWN,
-    });
-    expect(await contract(tree)).toEqual([...expected]);
+  // Kills a check that asks the packages alone: a run from the root reads none
+  // of their bunfigs, and here a wrapper script hides whether there is one.
+  test("is told of a root that does not load it, whatever its script", async () => {
+    const bare = preloading("", {})["bunfig.toml"] ?? "";
+    expect(await contract({ ...LOADED, "bunfig.toml": bare })).toEqual([containing(UNNAMED)]);
   });
 });
