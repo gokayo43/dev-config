@@ -1,18 +1,19 @@
 /**
- * Prepared data against a real Docker, at most two containers at a time. The
- * folder of the copies has its own suite in `kept-copies.test.ts`; these cases
- * are about the servers. Redis stands for any of them where the case is not
+ * Prepared data: the name of a copy, and the servers against a real Docker, at
+ * most two containers at a time. The folder of the copies has its own suite in
+ * `kept-copies.test.ts`. Redis stands for any of them where the case is not
  * about an image, since it writes its data only as it stops cleanly.
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { SQL } from "bun";
 import type { RowDataPacket } from "mysql2/promise";
 import { createConnection } from "mysql2/promise";
 
 import { must, only, rejectionOf } from "../narrowing.ts";
+import { type Inputs, nameFor } from "../prepared-data.ts";
 import type { RunContainerInput } from "../run-container.ts";
 import { startRunContainer } from "../run-container.ts";
 import { standIn } from "./docker-stand-in.ts";
@@ -21,7 +22,7 @@ import { asked, containers, lines, PREPARED_REDIS, until } from "./run-container
 import { scratch } from "./tree.ts";
 
 const CHILD = [process.execPath, join(import.meta.dir, "prepared-data-child.ts")];
-const NODE_CHILD = ["node", join(import.meta.dir, "prepared-data-node-child.ts")];
+const NODE_CHILD = ["node", ...CHILD.slice(1)];
 
 /** A scratch folder for the containers and a folder for the copies, the second one not made yet. */
 async function folders() {
@@ -54,6 +55,95 @@ function child(
     },
   };
 }
+
+describe("the name of a copy", () => {
+  const listed = (checkout: string) => [
+    { path: join(checkout, "seed.sql") },
+    { path: join(checkout, "migrations") },
+  ];
+
+  /** Two checkouts with the same files, and what a run in the first one names. */
+  async function inputs(): Promise<{ one: string; two: string; given: Inputs }> {
+    const root = await scratch();
+    const [one, two] = [join(root, "one"), join(root, "two")];
+    for (const checkout of [one, two]) {
+      await mkdir(join(checkout, "migrations", "a"), { recursive: true });
+      await writeFile(join(checkout, "server.cnf"), "[mysqld]\n");
+      await writeFile(join(checkout, "seed.sql"), "insert\n");
+      await writeFile(join(checkout, "migrations", "a", "1.sql"), "create\n");
+    }
+    const given: Inputs = {
+      id: "sha256:aa",
+      command: ["server", "--mode=a"],
+      env: { PASSWORD: "x", USER: "y" },
+      files: { "/etc/server.cnf": join(one, "server.cnf") },
+      data: "/data",
+      from: [{ text: "seed 1" }, ...listed(one)],
+    };
+    return { one, two, given };
+  }
+
+  const asIs = async () => {};
+
+  // Kills an input left out of the name, one per row, the mode of a file among them, and a file that counts by its path.
+  test.each<[string, (one: string) => Partial<Inputs>, (one: string) => Promise<void>]>([
+    ["the image", () => ({ id: "sha256:ab" }), asIs],
+    ["the command", () => ({ command: ["server", "--mode=b"] }), asIs],
+    ["where one argument ends", () => ({ command: ["server --mode=a"] }), asIs],
+    ["a variable", () => ({ env: { PASSWORD: "z", USER: "y" } }), asIs],
+    ["the data folder", () => ({ data: "/other" }), asIs],
+    ["a text", (one) => ({ from: [{ text: "seed 2" }, ...listed(one)] }), asIs],
+    ["where a file is mounted", (one) => ({ files: { "/b": join(one, "server.cnf") } }), asIs],
+    [
+      "a mounted file's content",
+      () => ({}),
+      async (one) => await writeFile(join(one, "server.cnf"), "[mysqld]\nport=1\n"),
+    ],
+    [
+      "a file's content",
+      () => ({}),
+      async (one) => await writeFile(join(one, "seed.sql"), "insert more\n"),
+    ],
+    [
+      "the content of a file in a folder",
+      () => ({}),
+      async (one) => await writeFile(join(one, "migrations/a/1.sql"), "drop\n"),
+    ],
+    [
+      "a new file in a folder",
+      () => ({}),
+      async (one) => await writeFile(join(one, "migrations/a/2.sql"), ""),
+    ],
+    // Some servers skip a config file that everyone can write.
+    [
+      "a mounted file's mode",
+      () => ({}),
+      async (one) => await chmod(join(one, "server.cnf"), 0o666),
+    ],
+    ["a listed file's mode", () => ({}), async (one) => await chmod(join(one, "seed.sql"), 0o666)],
+    [
+      "the mode of a file in a folder",
+      () => ({}),
+      async (one) => await chmod(join(one, "migrations/a/1.sql"), 0o666),
+    ],
+  ])("is another one once %s differs", async (_, change, altered) => {
+    const { one, given } = await inputs();
+    const before = await nameFor(given);
+    await altered(one);
+    expect(await nameFor({ ...given, ...change(one) })).not.toBe(before);
+  });
+
+  test("is the same for another checkout with the same files, in whatever order its variables are", async () => {
+    const { two, given } = await inputs();
+    const other: Inputs = {
+      ...given,
+      env: { USER: "y", PASSWORD: "x" },
+      files: { "/etc/server.cnf": join(two, "server.cnf") },
+      from: [{ text: "seed 1" }, ...listed(two)],
+    };
+    expect(await nameFor(other)).toBe(await nameFor(given));
+  });
+});
 
 describe("a run on prepared data", () => {
   // `build` keeps what a file holds. Kills a build that every run repeats, data
@@ -137,6 +227,38 @@ describe("a run on prepared data", () => {
     expect(await heard(second.running.stdout, 1)).toEqual(["by the child"]);
   });
 
+  // A copy cut short, as by a failing disk. Kills a start that hides which file
+  // it could not use, and a removed copy that is not built again.
+  test("fails with its copy's path where that is broken, and builds again once it is removed", async () => {
+    const { mine, folder } = await folders();
+    let builds = 0;
+    const start = async () =>
+      await startRunContainer({
+        ...PREPARED_REDIS,
+        scratch: mine,
+        prepared: {
+          data: "/data",
+          from: [],
+          folder,
+          build: async (socket) => {
+            builds += 1;
+            await asked(socket, "SET", "built", "whole");
+          },
+        },
+      });
+    await (await start())[Symbol.asyncDispose]();
+    const copy = join(folder, only(await readdir(folder)));
+    await truncate(copy, 1000);
+    const { message } = await rejectionOf(start(), Error);
+    expect(message).toContain("ended with status 1 before it was ready");
+    expect(message).toContain(`${copy}. Where that is at fault, remove it`);
+    expect(builds).toBe(1);
+    await rm(copy);
+    await using again = await start();
+    expect(await asked(again.socket, "GET", "built")).toBe("whole");
+    expect(builds).toBe(2);
+  });
+
   // The second row's container has a `tar` that fails as one on a full disk
   // does. Kills a run that ends where its data cannot be kept, one that says
   // nothing of it, and a file left behind.
@@ -213,13 +335,13 @@ describe("a run on prepared data", () => {
     const { mine, folder } = await folders();
     const node = () => child(mine, folder, "", {}, NODE_CHILD);
     await using first = node();
-    expect(await heard(first.running.stdout, 2)).toEqual(["building", "by Node"]);
+    expect(await heard(first.running.stdout, 2)).toEqual(["building", "by the child"]);
     await first.running.stdin.end();
     expect(await first.running.exited).toBe(0);
     await until(async () => (await containers(mine)).length === 0);
 
     await using second = node();
-    expect(await heard(second.running.stdout, 1)).toEqual(["by Node"]);
+    expect(await heard(second.running.stdout, 1)).toEqual(["by the child"]);
     expect(await containers(mine)).toHaveLength(1);
     second.running.kill("SIGKILL");
     await until(async () => (await containers(mine)).length === 0);
@@ -354,7 +476,14 @@ describe("a server on prepared data", () => {
           ["mariadb-dump", "--system=users"],
         ),
     ],
-    ["Postgres", (clients) => postgres("postgres:17.12-bookworm", clients)],
+    [
+      "Postgres",
+      (clients) =>
+        postgres(
+          "postgres:17.12-bookworm@sha256:40865bc877a289da75963d97d72b59633f639fc5af7a4e856bfa3714cae5b536",
+          clients,
+        ),
+    ],
   ])(
     "%s has the schema, data, users and rights that were built, and nothing to recover",
     async (_, engineOf) => {

@@ -1,6 +1,6 @@
-import { a as lock, i as hasCode, n as alive, o as thisProcess, r as bootId, t as LockHeld } from "./file-lock-CAFzH8ff.js";
+import { a as lock, c as messageOf, i as linked, n as alive, o as thisProcess, r as bootId, s as hasCode, t as LockHeld } from "./file-lock-BdmMk04A.js";
 import { must } from "./narrowing.js";
-import { chmod, link, mkdir, mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join, posix, relative, resolve } from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as setTimeout$1 } from "node:timers/promises";
@@ -14,9 +14,11 @@ import { text } from "node:stream/consumers";
 /** The `docker` command line, as every module here runs it, under Bun and under Node. */
 /** Docker could not be reached at all, which a caller may tell apart from a Docker call that failed. */
 var DockerUnreachable = class extends Error {
+	why;
 	constructor(why) {
 		super(`Docker cannot be reached: ${why}`);
 		this.name = "DockerUnreachable";
+		this.why = why;
 	}
 };
 /** The status a child ends with, 128 and the signal's number where a signal ended it; rejects where it never started. */
@@ -77,218 +79,7 @@ async function inspectedImage(image, format) {
 	]);
 	return await docker(inspect);
 }
-// kept-copies.ts
-/**
-* A folder of files that are expensive to make and are kept for later runs,
-* each found by a name that says what it was made from.
-*
-* A run works on a file of its own, never on the kept one. It fills that file
-* and links it at the kept name once it is whole and on the disk, so a copy is
-* never seen half written, whatever moment its maker is killed at. A run that
-* finds a copy links it at a name of its own, so removing the copy takes
-* nothing from a run that is reading it. A run's own file names the process it
-* belongs to, and the next run that makes a copy removes those whose process is
-* gone.
-*/
-/** How many copies a folder keeps, those of last use first. */
-const COPIES = 5;
-const POLL_MS$1 = 200;
-const COPY = ".copy";
-const LOCK = ".lock";
-/** A lock, and whatever file its waiters put beside it. */
-const LOCKS = /^([^.]+)\.lock/;
-/** `<name>.<boot id>.<pid>.<start tick>.<random>.run`, a run's own file. */
-const OWN = /^([^.]+)\.([^.]+)\.(\d+)\.(\d+)\.[^.]+\.run$/;
-/** The digest of a file's content, or of a folder's files by their paths in it. */
-async function contentOf(path) {
-	const hash = createHash("sha256");
-	if ((await stat(path)).isDirectory()) {
-		const files = (await readdir(path, {
-			recursive: true,
-			withFileTypes: true
-		})).filter((entry) => !entry.isDirectory());
-		for (const file of files.map((entry) => join(entry.parentPath, entry.name)).toSorted()) hash.update(JSON.stringify([relative(path, file), await contentOf(file)]));
-	} else hash.update(await readFile(path));
-	return hash.digest("hex");
-}
-/** A record's entries in one order, whatever order the caller wrote them in. */
-function sorted(record) {
-	return Object.entries(record).toSorted(([a], [b]) => a < b ? -1 : 1);
-}
-/** The name of the copy that belongs to these inputs: another one as soon as any of them differs. */
-async function nameFor({ image, command, env, files, data, from }) {
-	const mounted = [];
-	for (const [path, host] of sorted(files)) mounted.push([path, await contentOf(host)]);
-	const read = [];
-	for (const each of from) read.push(typeof each === "string" ? ["text", each] : ["path", await contentOf(each.path)]);
-	const inputs = [
-		image,
-		command,
-		sorted(env),
-		data,
-		mounted,
-		read
-	];
-	return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
-}
-/** The folder cannot take or give a copy, so a caller does without one. */
-var CannotKeep = class extends Error {
-	constructor(why, cause) {
-		super(why, { cause });
-		this.name = "CannotKeep";
-	}
-};
-/** Every failure of the folder itself, as the one refusal a caller goes on after. */
-async function keeping(work) {
-	try {
-		return await work();
-	} catch (error) {
-		throw new CannotKeep(error instanceof Error ? error.message : String(error), error);
-	}
-}
-/** Whether the copy was there to be linked at `own`. */
-async function taken(copy, own) {
-	try {
-		await link(copy, own);
-		return true;
-	} catch (error) {
-		if (hasCode(error, "ENOENT")) return false;
-		throw error;
-	}
-}
-async function ownPath(folder, name) {
-	await mkdir(folder, {
-		recursive: true,
-		mode: 448
-	});
-	const me = await thisProcess();
-	const random = randomBytes(4).toString("hex");
-	return join(folder, [
-		name,
-		me.bootId,
-		me.pid,
-		me.startTicks,
-		random,
-		"run"
-	].join("."));
-}
-/** Puts a filled file at the kept name; one that another run put there first serves as well. */
-async function keep(own, copy) {
-	const file = await open(own, "r");
-	try {
-		await file.sync();
-	} finally {
-		await file.close();
-	}
-	try {
-		await link(own, copy);
-	} catch (error) {
-		if (!hasCode(error, "EEXIST")) throw error;
-	}
-}
-/** Removes what runs that are gone left, and answers the names that a live run has a file of. */
-async function swept(folder) {
-	const boot = await bootId();
-	const files = await readdir(folder);
-	const names = /* @__PURE__ */ new Set();
-	for (const file of files) {
-		const [, name, from = "", pid, startTicks] = OWN.exec(file) ?? [];
-		if (name === void 0) continue;
-		const holder = {
-			pid: Number(pid),
-			bootId: from,
-			startTicks: Number(startTicks)
-		};
-		if (await alive(holder, boot)) names.add(name);
-		else await rm(join(folder, file), { force: true });
-	}
-	for (const name of new Set(files.map((file) => LOCKS.exec(file)?.[1]))) if (name !== void 0) await clearDead(join(folder, `${name}${LOCK}`));
-	return names;
-}
-/** Takes a lock and lets it go, which clears it and what is beside it where their processes are gone. */
-async function clearDead(path) {
-	try {
-		await using _ = await lock(path, 0);
-	} catch (error) {
-		if (!(error instanceof LockHeld)) throw error;
-	}
-}
-/** When a copy was last used, or nothing where another run has just removed it. */
-async function lastUse(path) {
-	try {
-		return (await stat(path)).mtimeMs;
-	} catch (error) {
-		if (hasCode(error, "ENOENT")) return void 0;
-		throw error;
-	}
-}
-async function removeOldest(folder) {
-	const busy = await swept(folder);
-	const copies = [];
-	for (const file of await readdir(folder)) {
-		const at = file.endsWith(COPY) ? await lastUse(join(folder, file)) : void 0;
-		if (at !== void 0) copies.push({
-			file,
-			at
-		});
-	}
-	for (const { file } of copies.toSorted((a, b) => b.at - a.at).slice(COPIES)) if (!busy.has(file.slice(0, -5))) await rm(join(folder, file), { force: true });
-}
-/**
-* Answers the copy `name` names, made by `make` where the folder has none: one
-* run makes it while the others wait. `make` fills the empty file it is handed.
-* Rejects with `CannotKeep` where the folder is at fault, and with `make`'s own
-* error where that fails.
-*/
-async function heldCopy({ folder: given, what, name: named }, make) {
-	const folder = resolve(given);
-	const name = await named();
-	const copy = join(folder, `${name}${COPY}`);
-	const own = await keeping(async () => await ownPath(folder, name));
-	await using held = new AsyncDisposableStack();
-	const owned = () => held.defer(async () => await rm(own, { force: true }));
-	const start = async () => {
-		const found = await keeping(async () => await taken(copy, own));
-		if (found) owned();
-		return found;
-	};
-	if (!await start()) {
-		let said = false;
-		await using _ = await keeping(async () => await lock(join(folder, `${name}${LOCK}`), 1e400, async (next) => {
-			if (next !== "wait") return;
-			if (!said) process.stderr.write(`Waiting for another run, which is building ${what}\n`);
-			said = true;
-			await setTimeout$1(POLL_MS$1);
-		}));
-		if (!await start()) {
-			process.stderr.write(`Building ${what}, to be kept in ${folder}\n`);
-			await keeping(async () => {
-				await swept(folder);
-				await writeFile(own, "", {
-					flag: "wx",
-					mode: 384
-				});
-			});
-			owned();
-			await make(own);
-			if (await named() !== name) process.stderr.write(`Not keeping ${what}: what it is built from changed meanwhile\n`);
-			else await keeping(async () => {
-				await keep(own, copy);
-				await removeOldest(folder);
-			});
-		}
-	}
-	const kept = held.move();
-	return {
-		path: own,
-		used: async () => {
-			const now = /* @__PURE__ */ new Date();
-			await utimes(own, now, now);
-		},
-		[Symbol.asyncDispose]: async () => await kept.disposeAsync()
-	};
-}
-// run-container.ts
+// container.ts
 /**
 * A container that lives exactly as long as the process that started it, and
 * is reached through a socket file alone.
@@ -302,19 +93,15 @@ async function heldCopy({ folder: given, what, name: named }, make) {
 * The container has no network, so a run inside a network namespace of its own
 * reaches it like any other. The server puts its socket in a folder of the run
 * that is mounted from this machine.
-*
-* With `prepared`, the server's data is built once. A container builds it, stops
-* its server and packs the data folder, and every run then starts a container
-* whose data folder is unpacked from that before its server starts.
 */
-const POLL_MS = 200;
+const POLL_MS$1 = 200;
 const DEADLINE_MS = 12e4;
 const REMOVAL_MS = 3e4;
 const FAILURE_BYTES = 65536;
 /** What Linux holds of a socket's path: `sun_path` is 108 bytes, its closing zero included. */
 const SOCKET_PATH_BYTES = 107;
 /**
-* Where a container finds the packed data: a file it fills when it packs, and
+* Where a container has the packed data: a file it fills when it packs, and
 * reads when it unpacks. It is not compressed: with 20 runnable processes a
 * core, a MySQL with 219 MB of data was ready in 6 to 15 seconds, and in 8 to
 * 113 through the pipe that a `zstd` beside `tar` needs.
@@ -350,8 +137,6 @@ wait
 rm -rf "$1"/* "$1"/.[!.]*
 exit "$3"
 `;
-/** Runs in the server's place: fills the data folder `$1` and becomes the entrypoint, which finds a server's data there. */
-const UNPACK = `tar -xpf ${PACKED} -C "$1" && shift && exec "$@"`;
 /**
 * Refuses a Docker this module cannot work with. A socket file is reached only
 * through the kernel its server runs on, so Docker has to run on this
@@ -373,14 +158,21 @@ function elsewhere(where) {
 	return /* @__PURE__ */ new Error(`Docker runs ${where}, and a container's socket file is reached only on the kernel it was made on: install Docker Engine on Linux, in place of Docker Desktop`);
 }
 /**
-* The entrypoint and its arguments are read from the image because
+* What the input and its image say together, once Docker is one this module can
+* work with. The entrypoint and its arguments are read from the image because
 * `--entrypoint sh` drops both, and both must still run.
 */
-async function imageOf({ image, command }) {
-	const { Id, Config } = JSON.parse(await inspectedImage(image, "{{json .}}"));
+async function resolved(input) {
+	await requireDocker();
+	const { Id, Config } = JSON.parse(await inspectedImage(input.image, "{{json .}}"));
 	return {
+		...input,
+		env: input.env ?? {},
+		tmpfs: input.tmpfs ?? {},
+		files: input.files ?? {},
+		deadlineMs: input.deadlineMs ?? DEADLINE_MS,
 		id: Id,
-		command: [...Config.Entrypoint ?? [], ...command ?? Config.Cmd ?? []],
+		command: [...Config.Entrypoint ?? [], ...input.command ?? Config.Cmd ?? []],
 		stopSignal: (Config.StopSignal ?? "TERM").replace(/^SIG/, "")
 	};
 }
@@ -441,16 +233,13 @@ function timeLimit(ms) {
 		[Symbol.dispose]: () => clearTimeout(timer)
 	};
 }
-function messageOf(error) {
-	return error instanceof Error ? error.message : String(error);
-}
 /**
 * Asks `ready` until it resolves, with a pause after each refusal, and gives up
 * the moment the container ends or the deadline passes, in an attempt or in a
 * pause. Answers why it gave up, with the last refusal, or nothing once the
 * server is ready.
 */
-async function untilReady({ ready, deadlineMs = DEADLINE_MS }, socket, exited) {
+async function untilReady({ ready, deadlineMs }, socket, exited) {
 	using limit = timeLimit(deadlineMs);
 	const late = limit.passed.then(() => {
 		return `was not ready within ${deadlineMs} ms; ${existsSync(socket) ? "the socket was there" : "there was no socket"} at ${socket}`;
@@ -465,7 +254,7 @@ async function untilReady({ ready, deadlineMs = DEADLINE_MS }, socket, exited) {
 			return true;
 		} catch (error) {
 			refusal = `; the last attempt failed with "${messageOf(error)}"`;
-			await setTimeout$1(POLL_MS);
+			await setTimeout$1(POLL_MS$1);
 			return false;
 		}
 	};
@@ -486,7 +275,7 @@ async function untilRemoved(name) {
 	];
 	while (await docker(listed) !== "") {
 		if (Date.now() >= deadline) throw new Error(`the container ${name} is still there ${REMOVAL_MS} ms after it was ended; \`docker rm --force --volumes ${name}\` removes it`);
-		await setTimeout$1(POLL_MS);
+		await setTimeout$1(POLL_MS$1);
 	}
 }
 async function madePlace(input) {
@@ -512,9 +301,8 @@ async function madePlace(input) {
 	};
 }
 /** The one `docker run`, whose container lives until the stdin of the client answered here closes. */
-function run(input, { image, command, packs = "", mounts = [] }, name, { folder, output }) {
-	const { env = {}, tmpfs = {}, files = {} } = input;
-	const inside = posix.dirname(input.socket);
+function run({ id, command, socket, env, tmpfs, files }, packs, name, { folder, output }) {
+	const inside = posix.dirname(socket);
 	const client = spawn("docker", [
 		"run",
 		"--rm",
@@ -526,14 +314,14 @@ function run(input, { image, command, packs = "", mounts = [] }, name, { folder,
 		...Object.entries(tmpfs).map(([path, size]) => `--tmpfs=${path}:size=${size}`),
 		...Object.entries(files).map(([path, host]) => bindMount(host, path, "readonly")),
 		bindMount(folder, inside),
-		...mounts,
+		...packs === void 0 ? [] : [bindMount(packs.into, PACKED)],
 		"--entrypoint=sh",
-		image,
+		id,
 		"-c",
 		FIRST_PROCESS,
 		"sh",
 		inside,
-		packs,
+		packs?.data ?? "",
 		...command
 	], {
 		env: {
@@ -559,11 +347,11 @@ function run(input, { image, command, packs = "", mounts = [] }, name, { folder,
 * Runs one container, and hands it over once it is ready and `finish` has
 * resolved. `finish` answers why the container is given up, or nothing.
 */
-async function started(input, launch, finish = async () => void 0) {
+async function started(container, finish = async () => void 0, packs) {
 	await using made = new AsyncDisposableStack();
-	const place = made.use(await madePlace(input));
+	const place = made.use(await madePlace(container));
 	const name = `run-container-${randomUUID()}`;
-	const { client, stdin, exited } = run(input, launch, name, place);
+	const { client, stdin, exited } = run(container, packs, name, place);
 	const end = async () => {
 		client.ref();
 		stdin.end();
@@ -574,7 +362,7 @@ async function started(input, launch, finish = async () => void 0) {
 		await untilRemoved(name);
 	});
 	const { socket, output } = place;
-	const failure = await untilReady(input, socket, exited) ?? await finish({
+	const failure = await untilReady(container, socket, exited) ?? await finish({
 		socket,
 		stdin,
 		exited,
@@ -582,7 +370,7 @@ async function started(input, launch, finish = async () => void 0) {
 	});
 	if (failure !== void 0) {
 		await end();
-		throw new Error(`${input.image} ${failure}; its last output:\n${lastLines(output)}`);
+		throw new Error(`${container.image} ${failure}; its last output:\n${lastLines(output)}`);
 	}
 	client.unref();
 	const running = made.move();
@@ -592,8 +380,250 @@ async function started(input, launch, finish = async () => void 0) {
 		[Symbol.asyncDispose]: async () => await running.disposeAsync()
 	};
 }
+// kept-copies.ts
+/**
+* A folder of files that are expensive to make and are kept for later runs,
+* each found by a name that says what it was made from.
+*
+* A run works on a file of its own, never on the kept one. It fills that file
+* and links it at the kept name once it is whole and on the disk, so a copy is
+* never seen half written, whatever moment its maker is killed at. A run that
+* finds a copy links it at a name of its own, so removing the copy takes
+* nothing from a run that is reading it.
+*
+* The folder can hold files of others. Only one whose whole name is of the form
+* this module gives is ever read or removed.
+*/
+/** How many copies a folder keeps, those of last use first. */
+const COPIES = 5;
+const POLL_MS = 200;
+const NAME = "[0-9a-f]{64}";
+const COPY = new RegExp(`^${NAME}\\.copy$`);
+/** The folder gives this run no copy, so a caller does without one. */
+var CannotKeep = class extends Error {
+	constructor(why, cause) {
+		super(why, { cause });
+		this.name = "CannotKeep";
+	}
+};
+/** Every failure of the folder itself, as the one refusal a caller goes on after. */
+async function keeping(work) {
+	try {
+		return await work();
+	} catch (error) {
+		throw new CannotKeep(messageOf(error), error);
+	}
+}
+/** What `work` answers about a file, or `gone` where another run has just removed that. */
+async function unlessGone(work, gone) {
+	try {
+		return await work();
+	} catch (error) {
+		if (hasCode(error, "ENOENT")) return gone;
+		throw error;
+	}
+}
+/** `<name>.<boot id>.<pid>.<start tick>.<random>.run`, a run's own file, which names the process it belongs to. */
+const OWN = new RegExp(`^${NAME}\\.([0-9a-f-]{36})\\.(\\d+)\\.(\\d+)\\.[0-9a-f]{8}\\.run$`);
+/** A lock, or a file that its waiters put beside it. */
+const LOCK = new RegExp(`^(${NAME}\\.lock)(?:\\.(?:[0-9a-f-]+|claim|moved))*$`);
+async function ownPath(folder, name) {
+	const me = await thisProcess();
+	const random = randomBytes(4).toString("hex");
+	return join(folder, [
+		name,
+		me.bootId,
+		me.pid,
+		me.startTicks,
+		random,
+		"run"
+	].join("."));
+}
+/**
+* The lock at `path` where it is free, or which turn of a live process has it:
+* every turn links a file of its own there, so two of one process differ too.
+*/
+async function lockOrTurn(path) {
+	try {
+		return await lock(path, 0);
+	} catch (error) {
+		if (!(error instanceof LockHeld)) throw error;
+	}
+	return await unlessGone(async () => {
+		const { ino, mtimeMs } = await stat(path);
+		return `${ino} ${mtimeMs}`;
+	}, "over");
+}
+/**
+* This run's turn to make the copy, or nothing once the run that had it before
+* is done. A run waits for one other at most, whatever comes of that one.
+*/
+async function turn(path, what) {
+	const first = await lockOrTurn(path);
+	if (typeof first !== "string") return first;
+	process.stderr.write(`Waiting for another run, which is building ${what}\n`);
+	for (;;) {
+		await setTimeout$1(POLL_MS);
+		const now = await lockOrTurn(path);
+		if (now === first) continue;
+		if (typeof now !== "string") await now[Symbol.asyncDispose]();
+		return;
+	}
+}
+/** Removes what runs that are gone left, their locks included. */
+async function sweep(folder) {
+	const boot = await bootId();
+	const locks = /* @__PURE__ */ new Set();
+	for (const file of await readdir(folder)) {
+		const [, from = "", pid, startTicks] = OWN.exec(file) ?? [];
+		const holder = {
+			pid: Number(pid),
+			bootId: from,
+			startTicks: Number(startTicks)
+		};
+		if (from !== "" && !await alive(holder, boot)) await rm(join(folder, file), { force: true });
+		const beside = LOCK.exec(file)?.[1];
+		if (beside !== void 0) locks.add(beside);
+	}
+	for (const each of locks) {
+		const taken = await lockOrTurn(join(folder, each));
+		if (typeof taken !== "string") await taken[Symbol.asyncDispose]();
+	}
+}
+/** Marks a copy as used now, under any of its names. */
+async function mark(path) {
+	const now = /* @__PURE__ */ new Date();
+	await utimes(path, now, now);
+}
+/** Puts a filled file at the kept name; one that another run put there first serves as well. */
+async function keep(own, copy) {
+	const file = await open(own, "r");
+	try {
+		await file.sync();
+	} finally {
+		await file.close();
+	}
+	await mark(own);
+	await linked(own, copy);
+}
+async function removeOldest(folder) {
+	const copies = [];
+	for (const file of await readdir(folder)) {
+		if (!COPY.test(file)) continue;
+		const path = join(folder, file);
+		const at = await unlessGone(async () => (await stat(path)).mtimeMs, void 0);
+		if (at !== void 0) copies.push({
+			path,
+			at
+		});
+	}
+	for (const { path } of copies.toSorted((a, b) => b.at - a.at).slice(COPIES)) await rm(path, { force: true });
+}
+/**
+* Answers the copy `name` names, made by `make` where the folder has none and
+* no other run is making it. `make` fills the empty file it is handed. Rejects
+* with `CannotKeep` where the folder is at fault or the run this one waited for
+* kept nothing, and with `make`'s own error where that fails.
+*/
+async function heldCopy({ folder: given, what, name: named }, make) {
+	const folder = resolve(given);
+	const name = await named();
+	const copy = join(folder, `${name}.copy`);
+	const own = await keeping(async () => {
+		await mkdir(folder, {
+			recursive: true,
+			mode: 448
+		});
+		return await ownPath(folder, name);
+	});
+	await using held = new AsyncDisposableStack();
+	const owned = () => held.defer(async () => await rm(own, { force: true }));
+	const take = async () => {
+		if (!await unlessGone(async () => await linked(copy, own), false)) return false;
+		owned();
+		await mark(own);
+		return true;
+	};
+	let kept = copy;
+	if (!await keeping(take)) {
+		await using mine = await keeping(async () => await turn(join(folder, `${name}.lock`), what));
+		if (!await keeping(take)) {
+			if (mine === void 0) throw new CannotKeep("the run it waited for kept nothing");
+			process.stderr.write(`Building ${what}, to be kept in ${folder}\n`);
+			await keeping(async () => {
+				await sweep(folder);
+				await writeFile(own, "", {
+					flag: "wx",
+					mode: 384
+				});
+			});
+			owned();
+			await make(own);
+			if (await named() !== name) {
+				process.stderr.write(`Not keeping ${what}: what it is built from changed meanwhile\n`);
+				kept = void 0;
+			} else await keeping(async () => {
+				await keep(own, copy);
+				await removeOldest(folder);
+			});
+		}
+	}
+	const done = held.move();
+	return {
+		path: own,
+		kept,
+		[Symbol.asyncDispose]: async () => await done.disposeAsync()
+	};
+}
+// prepared-data.ts
+/**
+* A server's data that is built once on a machine. One container builds it,
+* stops its server and packs the data folder into a kept copy, and every run
+* starts a container whose data folder is unpacked from that before its server
+* starts.
+*/
+/** How a copy is packed, for its name: releases that pack otherwise can share a folder. */
+const PACKING = "tar";
+/** Runs in the server's place: fills the data folder `$1` and becomes the entrypoint, which finds a server's data there. */
+const UNPACK = `tar -xpf ${PACKED} -C "$1" && shift && exec "$@"`;
+/** The server did not stop cleanly or its data was not packed, so there is nothing to keep. */
+var CannotPack = class extends Error {};
+/** The digest of a file's mode and content, or of a folder's files by their paths in it. */
+async function digestOf(path) {
+	const about = await stat(path);
+	const hash = createHash("sha256").update(`${about.mode} `);
+	if (about.isDirectory()) {
+		const files = (await readdir(path, {
+			recursive: true,
+			withFileTypes: true
+		})).filter((entry) => !entry.isDirectory());
+		for (const file of files.map((entry) => join(entry.parentPath, entry.name)).toSorted()) hash.update(JSON.stringify([relative(path, file), await digestOf(file)]));
+	} else hash.update(await readFile(path));
+	return hash.digest("hex");
+}
+/** A record's entries in one order, whatever order the caller wrote them in. */
+function sorted(record) {
+	return Object.entries(record).toSorted(([a], [b]) => a < b ? -1 : 1);
+}
+/** The name of the copy that belongs to these inputs: another one as soon as any of them differs. */
+async function nameFor({ id, command, env, files, data, from }) {
+	const mounted = [];
+	for (const [path, host] of sorted(files)) mounted.push([path, await digestOf(host)]);
+	const read = [];
+	for (const each of from) read.push("text" in each ? ["text", each.text] : ["path", await digestOf(each.path)]);
+	const inputs = [
+		PACKING,
+		id,
+		command,
+		sorted(env),
+		data,
+		mounted,
+		read
+	];
+	return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
+}
 /** Runs `build` on a server that is ready. Answers why it gave up, or nothing once the state is there. */
-async function built({ build }, { deadlineMs = DEADLINE_MS }, { socket, exited }) {
+async function built({ build }, { deadlineMs }, { socket, exited }) {
 	using limit = timeLimit(deadlineMs);
 	return await Promise.race([
 		exited.then((code) => `ended with status ${code} during \`build\``),
@@ -606,61 +636,76 @@ async function built({ build }, { deadlineMs = DEADLINE_MS }, { socket, exited }
 * A server that was killed instead would leave data that every start has to
 * recover, so the data of one that does not stop cleanly is not kept.
 */
-async function packed({ stopSignal }, { deadlineMs = DEADLINE_MS }, { stdin, exited, output }) {
+async function packed({ stopSignal, deadlineMs }, { stdin, exited, output }) {
 	using limit = timeLimit(deadlineMs);
 	stdin.write(`${stopSignal}\n`);
 	const status = await Promise.race([exited, limit.passed]);
 	if (status === 0) return;
-	throw new CannotKeep(`stopping the server and packing its data ${status === void 0 ? `took over ${deadlineMs} ms` : `ended with status ${status}`}: ${lastLines(output).split("\n").slice(-2).join("; ")}`);
+	throw new CannotPack(`stopping the server and packing its data ${status === void 0 ? `took over ${deadlineMs} ms` : `ended with status ${status}`}: ${lastLines(output).split("\n").slice(-2).join("; ")}`);
 }
-/** Starts a server on data that is built once on this machine; the run that builds it starts from the copy like every later one. */
-async function startedPrepared(input, prepared, image) {
-	const { env = {}, files = {} } = input;
+/** Starts a server on a kept copy, which this run builds first where there is none. */
+async function startedOnCopy(container, prepared) {
 	const { data, from, folder } = prepared;
-	const what = `the data of ${input.image}`;
-	const launch = {
-		image: image.id,
-		command: image.command
-	};
+	const what = `the data of ${container.image}`;
 	const name = async () => await nameFor({
-		...launch,
-		env,
-		files,
+		...container,
 		data,
 		from
 	});
-	try {
-		await using copy = await heldCopy({
-			folder,
-			what,
-			name
-		}, async (path) => {
-			await using _ = await started(input, {
-				...launch,
-				packs: data,
-				mounts: [bindMount(path, PACKED)]
-			}, async (ready) => await built(prepared, input, ready) ?? await packed(image, input, ready));
+	await using copy = await heldCopy({
+		folder,
+		what,
+		name
+	}, async (into) => {
+		const pack = async (ready) => await built(prepared, container, ready) ?? await packed(container, ready);
+		await using _ = await started(container, pack, {
+			data,
+			into
 		});
-		return await started(input, {
-			...launch,
+	});
+	try {
+		return await started({
+			...container,
 			command: [
 				"sh",
 				"-c",
 				UNPACK,
 				"sh",
 				data,
-				...image.command
+				...container.command
 			],
-			mounts: [bindMount(copy.path, PACKED, "readonly")]
-		}, async () => {
-			await copy.used();
+			files: {
+				...container.files,
+				[PACKED]: copy.path
+			}
 		});
 	} catch (error) {
-		if (!(error instanceof CannotKeep)) throw error;
-		process.stderr.write(`Building ${what} for this run alone: ${error.message}\n`);
+		if (copy.kept === void 0) throw error;
+		throw new Error(`${messageOf(error)}\nIt started from the copy ${copy.kept}. Where that is at fault, remove it, and the next run builds it again`, { cause: error });
 	}
-	return await started(input, launch, async (ready) => await built(prepared, input, ready));
 }
+/**
+* Starts a server on data that is built once on this machine. The run that
+* builds it starts from the copy like every later one, and a run that cannot
+* have a copy builds the data in its own container.
+*/
+async function startedPrepared(container, prepared) {
+	if (!(prepared.data in container.tmpfs)) throw new Error(`\`prepared.data\` is ${prepared.data}, which is none of the paths of \`tmpfs\``);
+	try {
+		return await startedOnCopy(container, prepared);
+	} catch (error) {
+		if (!(error instanceof CannotKeep || error instanceof CannotPack)) throw error;
+		process.stderr.write(`Building the data of ${container.image} for this run alone: ${error.message}\n`);
+	}
+	return await started(container, async (ready) => await built(prepared, container, ready));
+}
+// run-container.ts
+/**
+* One container that ends with the process that started it, on a server of its
+* own or on data that is built once. How a container lives and ends is
+* `container.ts`, and how its data is built, kept and found is
+* `prepared-data.ts`.
+*/
 /**
 * Starts one container and answers its name and its socket once `ready` has
 * resolved. The container ends when it is disposed or when this process ends,
@@ -668,13 +713,8 @@ async function startedPrepared(input, prepared, image) {
 * behind, where it ends or the deadline passes before it is ready.
 */
 async function startRunContainer(input) {
-	const { prepared, tmpfs = {} } = input;
-	if (prepared !== void 0 && !(prepared.data in tmpfs)) throw new Error(`\`prepared.data\` is ${prepared.data}, which is none of the paths of \`tmpfs\``);
-	await requireDocker();
-	const image = await imageOf(input);
-	return prepared === void 0 ? await started(input, {
-		image: input.image,
-		command: image.command
-	}) : await startedPrepared(input, prepared, image);
+	const { prepared, ...own } = input;
+	const container = await resolved(own);
+	return prepared === void 0 ? await started(container) : await startedPrepared(container, prepared);
 }
 export { startRunContainer };

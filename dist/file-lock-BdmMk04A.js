@@ -2,6 +2,15 @@ import { link, readFile, readdir, rename, rm, writeFile } from "node:fs/promises
 import { basename, dirname, join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
+// errors.ts
+/** What a caught value says, whatever was thrown. */
+/** Whether an error is the system error `code`, such as `ENOENT`. */
+function hasCode(error, code) {
+	return error instanceof Error && "code" in error && error.code === code;
+}
+function messageOf(error) {
+	return error instanceof Error ? error.message : String(error);
+}
 // file-lock.ts
 /**
 * Which process a file names, and the lock built on that answer: one holder at
@@ -115,10 +124,6 @@ const POLL_MS = 25;
 const CLAIM = ".claim";
 async function paced(next) {
 	if (next === "wait") await setTimeout(POLL_MS);
-}
-/** Whether an error is the system error `code`, such as `ENOENT`. */
-function hasCode(error, code) {
-	return error instanceof Error && "code" in error && error.code === code;
 }
 /** A file's text, or nothing when it is not there. */
 async function textAt(path) {
@@ -260,9 +265,8 @@ var LockHeld = class extends Error {
 * Takes the lock at `path`, waiting up to `patienceMs` for a live holder, and
 * releases it when disposed. Linux only: a holder is proven alive from `/proc`.
 *
-* `between` defaults to sleeping before each look at a live holder's lock. A
-* caller that says that it waits passes its own, and so does a test, to decide
-* when each step runs.
+* `between` defaults to sleeping before each look at a live holder's lock; a
+* test passes its own, to decide when each step runs.
 */
 async function lock(path, patienceMs, between = paced) {
 	const holder = await thisProcess();
@@ -279,4 +283,4 @@ async function lock(path, patienceMs, between = paced) {
 	}
 	return held;
 }
-export { lock as a, hasCode as i, alive as n, thisProcess as o, bootId as r, LockHeld as t };
+export { lock as a, messageOf as c, linked as i, alive as n, thisProcess as o, bootId as r, hasCode as s, LockHeld as t };

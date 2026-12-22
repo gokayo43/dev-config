@@ -1710,7 +1710,7 @@ may not run, and the shared libraries it installs are already on the box.
 The test-suite gate's own suite needs bubblewrap, allowed to create a user
 namespace, because what it grades is the network namespace the gate seals a run
 in, and a machine without it fails that suite with the gate's own message. The
-file lock's and the dev server's suites need passwordless `sudo`, to mount a
+kept copies' suite needs it too, for a folder that is read-only. The file lock's and the dev server's suites need passwordless `sudo`, to mount a
 `/proc` that hides other users' processes. The dev server's suites also start
 real Postgres containers, so they need Docker, reached as `docker` or `sudo -n
 docker`, and the Postgres image they pin, `postgres:16-alpine` at the digest in

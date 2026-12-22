@@ -31,6 +31,7 @@
     "dev-server-holdings.ts",
     "dev-server-recipe.ts",
     "dev-server-registry.ts",
+    "errors.ts",
     "file-lock.ts",
     "duplicate-code.ts",
     ".github/actions/duplicate-code/duplicate-code.ts",

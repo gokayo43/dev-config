@@ -3,31 +3,38 @@
  * Docker. A maker that is killed is a process of its own.
  */
 import { describe, expect, setSystemTime, test } from "bun:test";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { array, asyncProperty, boolean, constantFrom, record } from "fast-check";
+import { array, asyncProperty, constantFrom } from "fast-check";
 
-import { heldCopy, type Inputs, nameFor } from "../kept-copies.ts";
+import { heldCopy } from "../kept-copies.ts";
 import { check } from "../property.ts";
-import { heard } from "./proc-reading.ts";
+import { heard, reaches } from "./proc-reading.ts";
 import { scratch } from "./tree.ts";
 
 const NAMES = ["a", "b", "c", "d", "e", "f", "g", "h"];
 const CHILD = join(import.meta.dir, "kept-copies-child.ts");
 
-/** The copy `name`, whose text is its name, and whether it had to be made. */
-async function copyOf(folder: string, name: string) {
+const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
+const fileOf = (text: string) => `${hashOf(text)}.copy`;
+
+/** The copy of `text`, which it holds, and whether it had to be made. */
+async function copyOf(folder: string, text: string) {
   let made = false;
-  const copy = await heldCopy({ folder, what: name, name: async () => name }, async (path) => {
-    made = true;
-    await writeFile(path, name);
-  });
+  const copy = await heldCopy(
+    { folder, what: text, name: async () => hashOf(text) },
+    async (path) => {
+      made = true;
+      await writeFile(path, text);
+    },
+  );
   return { copy, made };
 }
 
 function child(folder: string, text: string, stop = "", inside: readonly string[] = []) {
-  const running = Bun.spawn([...inside, process.execPath, CHILD, folder, text, stop], {
+  const running = Bun.spawn([...inside, process.execPath, CHILD, folder, hashOf("x"), text, stop], {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -40,60 +47,6 @@ function child(folder: string, text: string, stop = "", inside: readonly string[
     },
   };
 }
-
-describe("the name of a copy", () => {
-  /** Two checkouts with the same files, and what a run in the first one names. */
-  async function inputs(): Promise<{ one: string; two: string; given: Inputs }> {
-    const root = await scratch();
-    const [one, two] = [join(root, "one"), join(root, "two")];
-    for (const checkout of [one, two]) {
-      await mkdir(join(checkout, "migrations", "a"), { recursive: true });
-      await writeFile(join(checkout, "server.cnf"), "[mysqld]\n");
-      await writeFile(join(checkout, "seed.sql"), "insert\n");
-      await writeFile(join(checkout, "migrations", "a", "1.sql"), "create\n");
-    }
-    const given: Inputs = {
-      image: "sha256:aa",
-      command: ["server", "--mode=a"],
-      env: { PASSWORD: "x", USER: "y" },
-      files: { "/etc/server.cnf": join(one, "server.cnf") },
-      data: "/data",
-      from: ["seed 1", { path: join(one, "seed.sql") }, { path: join(one, "migrations") }],
-    };
-    return { one, two, given };
-  }
-
-  // Kills an input left out of the name, one per row, and a file that counts by its path.
-  test.each<[string, (one: string) => Partial<Inputs>, Readonly<Record<string, string>>]>([
-    ["the image", () => ({ image: "sha256:ab" }), {}],
-    ["the command", () => ({ command: ["server", "--mode=b"] }), {}],
-    ["where one argument ends", () => ({ command: ["server --mode=a"] }), {}],
-    ["a variable", () => ({ env: { PASSWORD: "z", USER: "y" } }), {}],
-    ["the data folder", () => ({ data: "/other" }), {}],
-    ["a text", () => ({ from: ["seed 2"] }), {}],
-    ["where a file is mounted", (one) => ({ files: { "/b": join(one, "server.cnf") } }), {}],
-    ["a mounted file's content", () => ({}), { "server.cnf": "[mysqld]\nport=1\n" }],
-    ["a file's content", () => ({}), { "seed.sql": "insert more\n" }],
-    ["the content of a file in a folder", () => ({}), { "migrations/a/1.sql": "drop\n" }],
-    ["a new file in a folder", () => ({}), { "migrations/a/2.sql": "" }],
-  ])("is another one once %s differs", async (_, change, written) => {
-    const { one, given } = await inputs();
-    const before = await nameFor(given);
-    for (const [path, text] of Object.entries(written)) await writeFile(join(one, path), text);
-    expect(await nameFor({ ...given, ...change(one) })).not.toBe(before);
-  });
-
-  test("is the same for another checkout with the same files, in whatever order its variables are", async () => {
-    const { two, given } = await inputs();
-    const other: Inputs = {
-      ...given,
-      env: { USER: "y", PASSWORD: "x" },
-      files: { "/etc/server.cnf": join(two, "server.cnf") },
-      from: ["seed 1", { path: join(two, "seed.sql") }, { path: join(two, "migrations") }],
-    };
-    expect(await nameFor(other)).toBe(await nameFor(given));
-  });
-});
 
 describe("a copy that is being made", () => {
   // Kills a maker that fills the kept file itself, a lock that outlives its
@@ -111,7 +64,7 @@ describe("a copy that is being made", () => {
       expect(made).toBe(true);
       expect(await readFile(copy.path, "utf8")).toBe("x");
       await copy[Symbol.asyncDispose]();
-      expect(await readdir(folder)).toEqual(["x.copy"]);
+      expect(await readdir(folder)).toEqual([fileOf("x")]);
     },
   );
 
@@ -125,7 +78,7 @@ describe("a copy that is being made", () => {
     await maker.running.exited;
     const { copy } = await copyOf(folder, "y");
     await copy[Symbol.asyncDispose]();
-    expect(await readdir(folder)).toEqual(["y.copy"]);
+    expect(await readdir(folder)).toEqual([fileOf("y")]);
   });
 
   // The second process says that it waits only once it has met the lock of the
@@ -135,7 +88,7 @@ describe("a copy that is being made", () => {
     const folder = await scratch();
     const filled = Promise.withResolvers<void>();
     const go = Promise.withResolvers<void>();
-    const first = heldCopy({ folder, what: "x", name: async () => "x" }, async (path) => {
+    const first = heldCopy({ folder, what: "x", name: async () => hashOf("x") }, async (path) => {
       await writeFile(path, "of the first");
       filled.resolve();
       await go.promise;
@@ -148,16 +101,57 @@ describe("a copy that is being made", () => {
     go.resolve();
     await (await first)[Symbol.asyncDispose]();
     expect(await new Response(second.running.stdout).text()).toBe("of the first\n");
-    expect(await readdir(folder)).toEqual(["x.copy"]);
+    expect(await readdir(folder)).toEqual([fileOf("x")]);
+  });
+
+  // The first maker keeps nothing, and a second one, of the same process, is at
+  // work before the waiter looks again. Kills a waiter that queues for its own
+  // turn, one that takes the second turn for the first, and one that then builds
+  // under the lock while others wait for it.
+  test("costs a run one wait at most, whatever comes of the maker it waited for", async () => {
+    const folder = await scratch();
+    const maker = (name: () => Promise<string>) => {
+      const filled = Promise.withResolvers<void>();
+      const go = Promise.withResolvers<void>();
+      const done = heldCopy({ folder, what: "x", name }, async (path) => {
+        await writeFile(path, "of a maker");
+        filled.resolve();
+        await go.promise;
+      });
+      return { filled: filled.promise, go: go.resolve, done };
+    };
+    let name = hashOf("x");
+    const first = maker(async () => name);
+    await first.filled;
+    await using waiter = child(folder, "of the waiter");
+    const [waits, refused] = waiter.running.stderr.tee();
+    await heard(waits, 1);
+    waiter.running.kill("SIGSTOP");
+    await reaches(waiter.running.pid, "T");
+    name = hashOf("changed");
+    first.go();
+    await (await first.done)[Symbol.asyncDispose]();
+    const second = maker(async () => hashOf("x"));
+    await second.filled;
+
+    waiter.running.kill("SIGCONT");
+    expect(await waiter.running.exited).toBe(1);
+    expect(await new Response(waiter.running.stdout).text()).toBe("");
+    expect(await new Response(refused).text()).toMatch(
+      /^CannotKeep: the run it waited for kept nothing/m,
+    );
+    second.go();
+    await (await second.done)[Symbol.asyncDispose]();
+    expect(await readdir(folder)).toEqual([fileOf("x")]);
   });
 
   // Kills a copy that is kept under the name of inputs it was not built from.
   test("is this run's alone where its inputs changed meanwhile", async () => {
     const folder = await scratch();
-    let name = "before";
+    let name = hashOf("before");
     const copy = await heldCopy({ folder, what: "x", name: async () => name }, async (path) => {
       await writeFile(path, "made");
-      name = "after";
+      name = hashOf("after");
     });
     expect(await readFile(copy.path, "utf8")).toBe("made");
     await copy[Symbol.asyncDispose]();
@@ -177,84 +171,79 @@ test("a folder on a read-only disk is refused as one that cannot keep a copy", a
   expect(said).toMatch(/^CannotKeep: EROFS/m);
 });
 
+// Names of others, some one letter short of this module's own. Kills a file
+// recognised by its ending alone, as a copy, a lock or a run's own.
+test("a folder's other files are left alone", async () => {
+  const folder = await scratch();
+  const short = "a".repeat(63);
+  const foreign = [
+    "bun.lock",
+    "Cargo.lock",
+    `${short}.lock`,
+    `${short}.copy`,
+    `${hashOf("x")}.copy.bak`,
+    ...["1", "2", "3", "4", "5", "6", "7"].map((each) => `${each}.copy`),
+    `${short}.${crypto.randomUUID()}.1.1.00000000.run`,
+  ];
+  for (const file of foreign) await writeFile(join(folder, file), "of another");
+  const { copy } = await copyOf(folder, "x");
+  await copy[Symbol.asyncDispose]();
+  expect((await readdir(folder)).toSorted()).toEqual([...foreign, fileOf("x")].toSorted());
+});
+
 describe("the copies a folder keeps", () => {
-  interface Start {
-    readonly name: string;
-    /** Whether this start goes on until the end of the sequence. */
-    readonly stays: boolean;
-  }
-  const start = (name: string, stays = false): Start => ({ name, stays });
-
-  /** What the folder holds by the rule: the five of last use, and any that a run is starting from. */
-  function kept(starts: readonly Start[]) {
+  /** What the folder holds by the rule, newest use first, and which starts had to make their copy. */
+  function kept(starts: readonly string[]) {
     let names: string[] = [];
-    const held = new Set<string>();
     const made: boolean[] = [];
-    const spared: boolean[] = [];
-    for (const { name, stays } of starts) {
+    for (const name of starts) {
       made.push(!names.includes(name));
-      const others = names.filter((each) => each !== name);
-      const surplus = names.includes(name) ? [] : others.slice(4);
-      spared.push(surplus.some((each) => held.has(each)));
-      names = [name, ...others.filter((each) => !surplus.includes(each) || held.has(each))];
-      if (stays) held.add(name);
+      names = [name, ...names.filter((each) => each !== name)].slice(0, 5);
     }
-    return { names: names.toSorted(), made, spared };
+    return { names, made };
   }
 
-  // Against a model that keeps the names in order of use. A run's clock is an
-  // hour further at every start, all in the past, since the files' own times are
-  // the kernel's. The generator decides the order of whole starts and which of
-  // them overlap; the steps inside one are the cases above. Kills an order of
-  // making rather than of use, a limit off by one, and a held copy removed.
-  test("are the five of last use, and any that a run is starting from", async () => {
+  // Against a model that keeps the names in order of use. The clock is an hour
+  // further at every start, all in the past, since the files' own times are the
+  // kernel's. The generator decides the order of the starts, each of which goes
+  // on until the last one; the steps inside one are the cases above. Kills an
+  // order of making rather than of use, a use that nothing marks, a limit off by
+  // one, and a run that loses its copy once the kept one is removed.
+  test("are the five that a run took last, and a removed one stays with the runs that took it", async () => {
     using _ = { [Symbol.dispose]: () => void setSystemTime() };
     await check(
-      asyncProperty(
-        array(record({ name: constantFrom(...NAMES), stays: boolean() }), { maxLength: 16 }),
-        async (starts) => {
-          const folder = await scratch();
-          const now = Date.now();
-          await using staying = new AsyncDisposableStack();
-          const made: boolean[] = [];
-          for (const [index, { name, stays }] of starts.entries()) {
-            const got = await copyOf(folder, name);
-            made.push(got.made);
-            expect(await readFile(got.copy.path, "utf8")).toBe(name);
-            setSystemTime(now - (starts.length - index) * 3_600_000);
-            await got.copy.used();
-            setSystemTime();
-            if (stays) staying.use(got.copy);
-            else await got.copy[Symbol.asyncDispose]();
-            const files = await readdir(folder);
-            const copies = files.filter((file) => file.endsWith(".copy"));
-            const rule = kept(starts.slice(0, index + 1));
-            expect(copies.toSorted()).toEqual(rule.names.map((each) => `${each}.copy`));
-            expect(made).toEqual(rule.made);
-          }
-        },
-      ),
+      asyncProperty(array(constantFrom(...NAMES), { maxLength: 16 }), async (starts) => {
+        const folder = await scratch();
+        const now = Date.now();
+        await using staying = new AsyncDisposableStack();
+        const made: boolean[] = [];
+        const taken: string[] = [];
+        for (const [index, name] of starts.entries()) {
+          setSystemTime(now - (starts.length - index) * 3_600_000);
+          const got = await copyOf(folder, name);
+          setSystemTime();
+          made.push(got.made);
+          taken.push(staying.use(got.copy).path);
+          const copies = (await readdir(folder)).filter((file) => file.endsWith(".copy"));
+          const rule = kept(starts.slice(0, index + 1));
+          expect(copies.toSorted()).toEqual(rule.names.map(fileOf).toSorted());
+          expect(made).toEqual(rule.made);
+        }
+        const held = await Promise.all(taken.map(async (path) => await readFile(path, "utf8")));
+        expect(held).toEqual(starts);
+      }),
       {
         numRuns: 10,
         reach: {
           enters: (starts) => {
-            const { made, spared } = kept(starts);
+            const { made } = kept(starts);
             const again = starts.some(
-              ({ name }, index) =>
-                made[index] === true && starts.slice(0, index).some((each) => each.name === name),
+              (name, index) => made[index] === true && starts.indexOf(name) < index,
             );
-            return [
-              ...(again ? ["a copy that was removed is wanted again"] : []),
-              ...(spared.includes(true) ? ["a copy past the limit is being started from"] : []),
-            ];
+            return again ? ["a copy that was removed is wanted again"] : [];
           },
           cases: {
-            "a copy that was removed is wanted again": [
-              ["a", "b", "a", "c", "d", "e", "f", "b"].map((name) => start(name)),
-            ],
-            "a copy past the limit is being started from": [
-              [start("a", true), ...NAMES.slice(1, 7).map((name) => start(name))],
-            ],
+            "a copy that was removed is wanted again": [["a", "b", "a", "c", "d", "e", "f", "b"]],
           },
         },
       },

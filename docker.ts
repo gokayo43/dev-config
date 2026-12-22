@@ -3,13 +3,16 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { constants } from "node:os";
 import { text } from "node:stream/consumers";
 
-import { hasCode } from "./file-lock.ts";
+import { hasCode } from "./errors.ts";
 
 /** Docker could not be reached at all, which a caller may tell apart from a Docker call that failed. */
 export class DockerUnreachable extends Error {
+  readonly why: string;
+
   constructor(why: string) {
     super(`Docker cannot be reached: ${why}`);
     this.name = "DockerUnreachable";
+    this.why = why;
   }
 }
 

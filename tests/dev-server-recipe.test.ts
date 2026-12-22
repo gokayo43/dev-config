@@ -538,6 +538,12 @@ describe("a boot from a recipe", () => {
     expect(swept.stderr).toContain("exited 97");
     expect(swept.stderr).toContain("containers were not checked");
     expect(await readFile(join(scratch.registry.home, asked), "utf8")).toContain("docker version");
+
+    // Where there is no `docker` at all, `sudo` is still tried.
+    await rm(join(bin, "docker"));
+    const without = await scratch.devServerWith({ PATH: bin }, scratch.root, "sweep");
+    expect(without.code).toBe(0);
+    expect(without.stderr).toContain("`docker` is not on PATH; `sudo -n docker version` exited 97");
   });
 
   test("with a database, `down` removes it and the values with it", async () => {

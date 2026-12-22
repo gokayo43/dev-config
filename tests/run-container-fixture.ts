@@ -1,5 +1,6 @@
 /** The Redis of the run container's cases and what they ask Docker, shared by the suites and the processes they kill. */
-import { RedisClient } from "bun";
+import { createConnection } from "node:net";
+import { text } from "node:stream/consumers";
 
 import type { RunContainerInput } from "../run-container.ts";
 
@@ -25,29 +26,30 @@ export const PREPARED_REDIS = { ...REDIS, tmpfs: { "/data": "50m" } } satisfies 
   "scratch"
 >;
 
-/** What the server at a socket answers one command: its text, or null. */
+/**
+ * What Redis at a socket answers one command: its text, or null. Its protocol by
+ * hand, because the processes that ask run under Node too. `QUIT` has the server
+ * close the connection, so the answer is all there is before that.
+ */
 export async function asked(socket: string, ...command: readonly string[]): Promise<string | null> {
-  const [verb = "", ...rest] = command;
-  const client = new RedisClient(`redis+unix://${socket}`, {
-    autoReconnect: false,
-    connectionTimeout: 2_000,
-  });
-  try {
-    const answer: unknown = await client.send(verb, rest);
-    return typeof answer === "string" ? answer : null;
-  } finally {
-    client.close();
-  }
+  const connection = createConnection(socket);
+  connection.setTimeout(2_000, () => connection.destroy(new Error("Redis did not answer")));
+  const words = command.map((word) => `$${Buffer.byteLength(word)}\r\n${word}\r\n`);
+  connection.write(`*${command.length}\r\n${words.join("")}QUIT\r\n`);
+  const answer = (await text(connection)).replace(/\r\n\+OK\r\n$/, "");
+  if (answer.startsWith("-")) throw new Error(answer.slice(1));
+  if (answer === "" || answer === "$-1") return null;
+  return answer.replace(/^\+|^\$\d+\r\n/, "");
 }
 
 export async function redisAnswers(socket: string): Promise<void> {
-  await asked(socket, "PING");
+  if ((await asked(socket, "PING")) !== "PONG") throw new Error("Redis closed the connection");
 }
 
 /** What a command prints, by line. */
 export async function lines(...command: readonly string[]): Promise<string[]> {
-  const text = await new Response(Bun.spawn([...command], { stderr: "inherit" }).stdout).text();
-  return text.split("\n").filter((line) => line !== "");
+  const printed = await new Response(Bun.spawn([...command], { stderr: "inherit" }).stdout).text();
+  return printed.split("\n").filter((line) => line !== "");
 }
 
 /** The containers, stopped ones too, whose name, command line or mounted folders hold `mark`. */

@@ -152,14 +152,16 @@ await using database = await startRunContainer({
 | Input    | What it is                                                                                                                 |
 | -------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `data`   | the container path of the server's data folder, which must be one of the paths of `tmpfs`                                  |
-| `from`   | what `build` depends on: a text, or `{ path }` of a file or a folder on this machine, whose content counts                 |
+| `from`   | what `build` depends on: `{ text }`, or `{ path }` of a file or a folder on this machine, whose content and mode count     |
 | `folder` | where the copies are kept, made where it is missing; every checkout of one user can share it                               |
 | `build`  | handed the socket of a fresh server that `ready` accepted; resolves once the server holds the state to keep, still running |
 
 **Which copy a run gets.** A copy is found by a hash of the image's digest,
-`command`, `env`, the content of `files`, `data` and `from`. Any change to one of
-them builds a new copy. Where a checkout is on the machine does not count, nor
-does the order of `env`.
+`command`, `env`, `files`, `data`, `from` and how this release packs. Any change
+to one of them builds a new copy. A file counts by its content and its mode,
+since MySQL, for one, skips a config file that everyone can write, so two
+checkouts share a copy only where their files have the same modes. Where a
+checkout is on the machine does not count, nor does the order of `env`.
 
 **An input that `from` forgets gives a run the wrong data**, without a word: the
 run starts on what an older version of that input built. Name everything `build`
@@ -185,20 +187,37 @@ alone (mode 600).
 **Several runs at once.** One builds and the others write
 `Waiting for another run, which is building …` and start from its copy. A run
 that is killed while it builds leaves nothing a later run would use: a copy gets
-its name only once it is whole and on the disk, and a waiting run takes over. The
-runs that share a folder have to see each other's processes, so a suite in a
-process namespace of its own gets a folder of its own.
+its name only once it is whole and on the disk. A run waits for one other at
+most: where that one was killed or its data cannot be kept, every run that waited
+builds for itself alone, at the same time. The runs that share a folder have to
+see each other's processes, so a suite in a process namespace of its own gets a
+folder of its own.
 
 **Where a copy cannot be kept**, as in a folder that cannot be written, on a full
 disk, or with a server that does not stop cleanly, the run writes
 `Building the data of … for this run alone: …` with the reason, builds it in its
 own container and goes on. A `build` that fails is no such case, and rejects.
 
-**A folder keeps five copies.** After a build, those whose last start is longest
-ago are removed, but never one that a run is starting from. A copy is the size of
-the data folder: with 150 small tables, 219 MB for MySQL 8.0, 173 for MariaDB
-11.8 and 51 for Postgres 17, most of it the server's own log files. Removing the whole folder is
-safe whenever no run is starting.
+A run that finds out only once it packs has built by then, and **builds twice**.
+Three kinds of image or `command` make that so on every run, and are better off
+without `prepared`:
+
+- an image without `tar`;
+- a first process that does not run as root;
+- a server wrapped in a shell that turns its status. `sh -c "server; exit 3"`
+  does, and so does any shell that does not `exec` the server, since the stop
+  signal then ends the shell.
+
+**A start from a copy that fails** names the copy's path under the container's
+output. Where the copy itself is broken, remove that file, and the next run
+builds it again.
+
+**A folder keeps five copies**, those that a run took last. A build that makes
+more removes the others, and a run that is starting from one of those keeps the
+file until it is ready. Any other file in the folder is left alone. A copy is the
+size of the data folder: with 150 small tables, 219 MB for MySQL 8.0, 173 for
+MariaDB 11.8 and 51 for Postgres 17, most of it the server's own log files.
+Removing the whole folder is safe whenever no run is starting.
 
 **Deadlines.** `deadlineMs` bounds the start, then `build`, then the stop and the
 packing, each on its own.
@@ -243,4 +262,5 @@ A name in `env` that the `docker` client reads itself, such as `DOCKER_HOST`,
 
 It runs under Bun, and under Node 24 or later, which is the first with
 `await using`. The specifier resolves to `dist/run-container.js`, because node
-refuses to strip types under `node_modules`; the source is `run-container.ts`.
+refuses to strip types under `node_modules`; the source is
+`run-container.ts`, `container.ts` and `prepared-data.ts`.
