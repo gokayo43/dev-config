@@ -16,6 +16,7 @@ import {
 } from "../_lib/gate.ts";
 import { checkPins, isExactVersion } from "../_lib/dependency-specs.ts";
 import { declaredIn } from "../_lib/lifecycle.ts";
+import { checkHookCalls, checkLint, checkLintSettings, checkReplaced } from "./bun-tools.ts";
 import {
   type Call,
   checkCall,
@@ -26,7 +27,6 @@ import {
 import { checkOffReasons } from "./lint-switch-offs.ts";
 import { checkLifecycle, checkLive, lifecycleAtBase, ownsDatabase } from "./live.ts";
 import { checkRequestTiming } from "./request-timing.ts";
-import { checkTypeAwarePair } from "./lockfile.ts";
 import { checkTestPreload } from "./test-preload.ts";
 import { checkWeakenedFlags } from "./tsconfig-flags.ts";
 import { checkTypecheck } from "./typecheck.ts";
@@ -37,7 +37,7 @@ const OXLINT_BASE = "oxlint.base.json";
 
 const DESIGN_SYSTEM_BASE = "design-system.base.json";
 
-/** The oxlint configs this repo ships, which are the only files a repo's `extends` may name. */
+/** The lint configs this repo ships, which are the only files a repo's `extends` may name. */
 const SHARED_BASES = [OXLINT_BASE, DESIGN_SYSTEM_BASE] as const;
 
 type SharedBase = (typeof SHARED_BASES)[number];
@@ -103,7 +103,7 @@ async function checkLockfiles(root: string): Promise<Problem[]> {
 }
 
 /**
- * oxlint reads the nearest config to the file it is linting, so a config in a
+ * The linter reads the nearest config to the file it is linting, so a config in a
  * subdirectory REPLACES the root's rules for that whole subtree rather than
  * adding to them — an empty one turns the base off wherever it sits. There is
  * no diagnostic a reader of the root config could get from it, so the file is
@@ -170,7 +170,6 @@ function checkDesignSystem(
 
 async function checkLineage(
   root: string,
-  contents: ConfigObject,
   linting: Promise<LintConfig>,
   exempt: boolean,
 ): Promise<Problem[]> {
@@ -209,15 +208,6 @@ async function checkLineage(
       problems.push({
         file: ".oxlintrc.json",
         message: `.oxlintrc.json must extend ./node_modules/${DEV_CONFIG}/${OXLINT_BASE}`,
-      });
-    }
-    // Only the base turns the type-aware rules on, so only a repo that
-    // inherits it needs the package that runs them.
-    if (inherits && specOf(contents, "oxlint-tsgolint") === undefined) {
-      problems.push({
-        file: "package.json",
-        message:
-          "oxlint-tsgolint is missing — the base turns on type-aware rules, and without that package oxlint runs them over nothing and reports clean",
       });
     }
   }
@@ -414,6 +404,8 @@ async function checkLefthook(root: string): Promise<Problem[]> {
     });
   }
 
+  problems.push(...checkHookCalls(hookRuns(hooks, "pre-commit")));
+
   if (hookRunsAnything(hooks, "pre-push")) {
     problems.push({
       file: "lefthook.yml",
@@ -597,12 +589,12 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
   const reading = readConfig(root, ".oxlintrc.json");
   const linting = reading.then((file) => readLintConfig(file, exempt("config-lineage")));
 
-  // One read of the root's bunfig, two subjects asking about it: the policy it
-  // declares, and the preload its own `bun test` run takes. The same read every
-  // other config here gets, in the dialect this one is written in.
-  // `Bun.TOML.parse` throws on a malformed file, and a bare throw leaves the
-  // step with a parse error naming no file and takes every finding the other
-  // checks had already produced with it.
+  // One read of the root's bunfig, three subjects asking about it: the policy
+  // it declares, the lint settings no bunfig may carry, and the preload its own
+  // `bun test` run takes. The same read every other config here gets, in the
+  // dialect this one is written in. `Bun.TOML.parse` throws on a malformed
+  // file, and a bare throw leaves the step with a parse error naming no file
+  // and takes every finding the other checks had already produced with it.
   const readingBunfig = readConfig(root, "bunfig.toml", "TOML");
 
   const none = Promise.resolve<Problem[]>([]);
@@ -616,8 +608,8 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     nested,
     offReasons,
     weakened,
-    typeAwarePair,
     bunfig,
+    lintSettings,
     testPreload,
     lefthook,
     secrets,
@@ -630,13 +622,13 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     // ahead of them.
     lifecycleAtBase(root, contract.event),
     checkLockfiles(root),
-    checkLineage(root, rootManifest.value, linting, exempt("config-lineage")),
+    checkLineage(root, linting, exempt("config-lineage")),
     linting.then((lint) => checkDesignSystem(all.read, lint, exempt("config-lineage"))),
     checkNestedConfigs(root),
     reading.then(checkOffReasons),
     checkWeakenedFlags(root),
-    checkTypeAwarePair(root),
     readingBunfig.then(checkBunfig),
+    readingBunfig.then(async (file) => await checkLintSettings(root, file)),
     readingBunfig.then(async (file) => await checkTestPreload(root, all.read, file)),
     checkLefthook(root),
     exempt("secrets") ? none : checkSecrets(root),
@@ -675,6 +667,8 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
   return [
     ...checkRoot(rootManifest.value, contract),
     ...checkTypecheck(pinnedBun(rootManifest.value["packageManager"]), all.read),
+    ...checkLint(all.read),
+    ...checkReplaced(all.read),
     ...checkLifecycle(declared, base, exempt("lifecycle-retire")),
     ...all.problems,
     ...checkPins(all.read),
@@ -684,8 +678,8 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     ...nested,
     ...offReasons,
     ...weakened,
-    ...typeAwarePair,
     ...bunfig,
+    ...lintSettings,
     ...testPreload,
     ...lefthook,
     ...secrets,

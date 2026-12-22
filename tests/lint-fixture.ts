@@ -5,7 +5,7 @@ import { type ConfigObject, isList, readConfig, record } from "../.github/action
 import { materialise, type Tree } from "./tree.ts";
 
 const REPO = dirname(import.meta.dir);
-const OXLINT = join(REPO, "node_modules/.bin/oxlint");
+const BUN_TOOLS = join(REPO, "dist/bun-tools.js");
 /** The shipped base, which is what a scoping case has to be graded against rather than a copy. */
 export const BASE = join(REPO, "oxlint.base.json");
 const PLUGIN = join(REPO, "anti-slop/index.js");
@@ -75,7 +75,7 @@ function countAt(held: ConfigObject, key: string): number {
 /**
  * Where a diagnostic sits: the first label's span, which is the one every
  * reporter prints. A diagnostic with no labels belongs to no line — and, as
- * `oxlint` below reads it, to no file either.
+ * `lint` below reads it, to no file either.
  */
 function decoded(held: ConfigObject): Diagnostic {
   const labels = held["labels"];
@@ -94,7 +94,7 @@ function decoded(held: ConfigObject): Diagnostic {
 /**
  * What a fixture run is told about where it is running, over the environment
  * the suite was started in. An empty value is how one is taken away, which is
- * what oxlint reads a variable it selects on as.
+ * what the linter reads a variable it selects on as.
  */
 export type Environment = Record<string, string>;
 
@@ -108,11 +108,11 @@ function stated({ filename, line, column, severity, code, message }: Diagnostic)
 }
 
 /**
- * A case is linted by the same binary CI runs, in a tree of its own: the rules
- * here are a plugin oxlint loads and drives, so nothing short of running it
+ * A case is linted by the command CI runs, in a tree of its own: the rules
+ * here are a plugin `bun lint` loads and drives, so nothing short of running it
  * says whether a rule fires. Type-aware checking is off because a fixture tree
  * has no tsconfig — every rule in this plugin is syntactic, and the ones that
- * are not live in `oxlint.base.json` as oxlint's own, graded by `lintAt` below
+ * are not live in `oxlint.base.json` as the linter's own, graded by `lintAt` below
  * against a tree carrying both.
  *
  * One run per block rather than per case: a case is a file in the tree, and
@@ -120,7 +120,7 @@ function stated({ filename, line, column, severity, code, message }: Diagnostic)
  * One spawn per rule instead of one per case, with no case able to see
  * another's.
  *
- * The format is pinned, and the report is parsed rather than matched. oxlint
+ * The format is pinned, and the report is parsed rather than matched. The linter
  * chooses a reporter from the environment when nothing says otherwise —
  * `github` on a runner, `agent` under an AI agent's shell, a graphical one in
  * an ordinary terminal — and only the agent shape reads as
@@ -128,7 +128,7 @@ function stated({ filename, line, column, severity, code, message }: Diagnostic)
  * shape agreed with itself on a developer's machine and called every case on CI
  * a clean tree.
  */
-export async function oxlint(
+export async function lint(
   tree: Tree,
   environment: Environment = {},
 ): Promise<readonly Diagnostic[]> {
@@ -144,7 +144,7 @@ export async function lintAt(
   root: string,
   environment: Environment = {},
 ): Promise<readonly Diagnostic[]> {
-  const proc = Bun.spawn([OXLINT, "--format=json", "."], {
+  const proc = Bun.spawn([process.execPath, BUN_TOOLS, "lint", "--format=json", "."], {
     cwd: root,
     env: { ...process.env, ...environment },
     stdout: "pipe",
@@ -160,9 +160,9 @@ export async function lintAt(
   try {
     report = JSON.parse(output) as unknown;
   } catch {
-    // A config oxlint refuses, and a plugin it cannot load, never reach the
+    // A config the linter refuses, and a plugin it cannot load, never reach the
     // reporter at all: the run says so in prose and exits non-zero.
-    throw new Error(`oxlint exited ${status} without a JSON report:\n${output}${failed}`);
+    throw new Error(`bun lint exited ${status} without a JSON report:\n${output}${failed}`);
   }
 
   const held = record(report)["diagnostics"];
@@ -175,11 +175,11 @@ export async function lintAt(
   const loose = diagnostics.filter(({ filename }) => filename === "");
   if (loose.length > 0) throw new Error(loose.map(({ message }) => message).join("\n"));
 
-  // oxlint exits 1 for an error and 0 for warnings alone, so the count and the
+  // The linter exits 1 for an error and 0 for warnings alone, so the count and the
   // status have to agree or something other than the rules answered.
   const errors = diagnostics.filter(({ severity }) => severity === "error").length;
   if (status !== (errors > 0 ? 1 : 0)) {
-    throw new Error(`oxlint exited ${status} with ${errors} error(s):\n${output}`);
+    throw new Error(`bun lint exited ${status} with ${errors} error(s):\n${output}`);
   }
 
   return diagnostics.toSorted(
@@ -193,7 +193,7 @@ export async function lintAt(
 /**
  * A report grouped by the file each diagnostic belongs to, which is what puts
  * one back with the case that drew it — a file in a flat tree of cases, or a
- * path a rule is scoped by. oxlint answers paths relative to the root it ran in,
+ * path a rule is scoped by. The linter answers paths relative to the root it ran in,
  * so the name a caller looks up is the one it wrote into the tree.
  */
 export function byFile(
@@ -208,7 +208,7 @@ export function byFile(
 
 /** Every diagnostic written out, for a caller grading a whole tree at once. */
 export async function lines(tree: Tree): Promise<string[]> {
-  return (await oxlint(tree)).map(stated);
+  return (await lint(tree)).map(stated);
 }
 
 /** The rule under test and nothing else, so a case cannot pass on another rule's diagnostic. */
@@ -230,7 +230,7 @@ interface Run {
 const runs = new Map<string, Run>();
 
 /**
- * Every case in one block, lit by one oxlint run and handed back per case.
+ * Every case in one block, lit by one lint run and handed back per case.
  * Memoised on the key so the block's cases share the run rather than repeating
  * it, and started by whichever case is executed first.
  *
@@ -254,7 +254,7 @@ export async function reportsFor(
 
   const reported = (async () => {
     const files = sources.map((_, index) => `case-${index}.ts`);
-    const diagnostics = await oxlint({
+    const diagnostics = await lint({
       ".oxlintrc.json": alone(rule),
       ...Object.fromEntries(files.map((file, index) => [file, sources[index] ?? ""])),
     });
@@ -322,7 +322,7 @@ export function baseConfig(extra: ConfigObject = {}): string {
 export async function gradedByBase(
   files: Record<string, string>,
 ): Promise<ReadonlyMap<string, readonly Diagnostic[]>> {
-  return byFile(await oxlint({ ".oxlintrc.json": baseConfig(), ...files }));
+  return byFile(await lint({ ".oxlintrc.json": baseConfig(), ...files }));
 }
 
 /**

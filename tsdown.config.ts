@@ -1,5 +1,5 @@
 /**
- * Why these fifteen entries, and why no others.
+ * Why these sixteen entries, and why no others.
  *
  * `count-budget.ts`, `invariant-sweep.ts`, `narrowing.ts` and `route-log.ts`
  * are imported by a repo's Playwright specs. Playwright's runner is node, and node refuses to
@@ -17,6 +17,8 @@
  * `AsyncLocalStorage`, serves both.
  * `run-container.ts` is imported by a wrapper script or a suite that may run
  * under node.
+ * `bun-tools.ts` is a command, also in a repo that has npm and node and no
+ * Bun.
  * Everything else here is imported by `bun test` or
  * run by Bun, which strips types, and its source is what ships.
  *
@@ -41,6 +43,7 @@ import { defineConfig } from "tsdown";
 
 export default defineConfig({
   entry: [
+    "bun-tools.ts",
     "count-budget.ts",
     "invariant-sweep.ts",
     "narrowing.ts",

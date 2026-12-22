@@ -1,14 +1,14 @@
-import { a as lock, c as messageOf, i as linked, n as alive, o as thisProcess, r as bootId, s as hasCode, t as LockHeld } from "./file-lock-BdmMk04A.js";
+import { a as lock, c as messageOf, i as linked, n as alive, o as thisProcess, r as bootId, s as hasCode, t as LockHeld } from "./file-lock-BSIfmnNg.js";
 import { must } from "./narrowing.js";
-import { chmod, mkdir, mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
+import { constants, release } from "node:os";
 import { join, posix, relative, resolve } from "node:path";
+import { chmod, mkdir, mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as setTimeout$1 } from "node:timers/promises";
-import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
 import { createConnection } from "node:net";
-import { constants, release } from "node:os";
 import { text } from "node:stream/consumers";
 // docker.ts
 /** The `docker` command line, as every module here runs it, under Bun and under Node. */

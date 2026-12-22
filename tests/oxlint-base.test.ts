@@ -8,8 +8,8 @@ import {
   baseConfig,
   byFile,
   type Diagnostic,
+  lint,
   lintAt,
-  oxlint,
   shippedBase,
 } from "./lint-fixture.ts";
 import { CLEAN, contract, withoutReasonFor } from "./repo-contract-fixture.ts";
@@ -71,7 +71,7 @@ export const c = typeof require;
   }
 
   async function restricted(override: ConfigObject | undefined): Promise<number> {
-    const reported = await oxlint({
+    const reported = await lint({
       ".oxlintrc.json": config(override),
       "case.test.ts": USES_ALL,
     });
@@ -145,7 +145,7 @@ export const id = randomUUID;
 
   /** What the base plus a repo's own entry refuse, in a file at that path. */
   async function refusedAt(path: string): Promise<string[]> {
-    const reported = await oxlint({
+    const reported = await lint({
       ".oxlintrc.json": baseConfig({
         rules: {
           "no-restricted-imports": [
@@ -174,9 +174,8 @@ export const id = randomUUID;
 
 /**
  * A tree linted by the shipped base with type-aware rules on, grouped by path.
- * None of the base's own type-aware rules answer otherwise: the analysis runs in
- * `oxlint-tsgolint`, so the tree gets this repo's install to resolve it out of,
- * and a tsconfig for the checker to read.
+ * The tree gets a tsconfig for the checker to read, and this repo's install for
+ * the types its cases import.
  */
 async function typeAware(
   files: Record<string, string>,
@@ -208,7 +207,7 @@ async function typeAware(
 /**
  * What the base says about a widened binding asserted back to what it was.
  *
- * This repo shipped a rule for exactly that and deleted it, because oxlint's
+ * This repo shipped a rule for exactly that and deleted it, because the linter's
  * own `typescript/no-unsafe-type-assertion` refuses every one of the shapes
  * below at the same line and column. That is the whole reason the rule is gone,
  * so it is graded here rather than asserted in a commit message: widening a
@@ -446,6 +445,24 @@ export const fromMap = { ...new Map<string, number>() };
 export const wrapped = wrap<unknown>(1);
 `,
 
+  "src/chosen.ts": `declare function label(): string | undefined;
+export const chosen = label()! ?? "none";
+`,
+  "src/level.ts": `enum Level {
+  Low = 0,
+  High = 1,
+}
+declare const read: number;
+export const level: Level = read;
+`,
+  "src/failure.ts": `export class Failure extends Error {
+  constructor(message: string) {
+    super(message);
+    Error.captureStackTrace(this, Failure);
+  }
+}
+`,
+
   "tests/render.tsx": RENDERED,
   "src/render.test.tsx": RENDERED,
   "src/render.tsx": RENDERED,
@@ -482,6 +499,19 @@ describe("a rule the base switches off everywhere", () => {
   test("leaves a constructed context value and an object default prop to the compiler", () => {
     expect(codesIn("src/provider.tsx")).not.toContain("react(jsx-no-constructed-context-values)");
     expect(codesIn("src/provider.tsx")).not.toContain("react(no-object-type-as-default-prop)");
+  });
+});
+
+// Bun files these three under no tier the base takes, so a base that leaves
+// them to `suspicious` draws nothing here and nothing else says so.
+describe("a rule the base has to name to keep", () => {
+  test.each([
+    ["src/chosen.ts", "typescript(no-non-null-asserted-nullish-coalescing)"],
+    ["src/level.ts", "typescript(no-unsafe-enum-assignment)"],
+    ["src/failure.ts", "unicorn(no-useless-error-capture-stack-trace)"],
+  ])("%s draws %s at error", (file, code) => {
+    const drawn = (RELAXED.get(file) ?? []).map((each) => `${each.severity} ${each.code}`);
+    expect(drawn).toContain(`error ${code}`);
   });
 });
 
