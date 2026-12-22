@@ -93,6 +93,7 @@ describe("an import", () => {
     ["a type handed on, marked by itself", 'export { type Book } from "~/books";'],
     ["everything, as types", 'export type * from "~/books";'],
     ["a module in a type", 'export type A = import("~/books").Book;'],
+    ["a module in a type, after a space", 'export type A = import ("~/books").Book;'],
     ["a module in a type of a type", 'export type A = Array<typeof import("~/books")>;'],
     ["a name another shadows", 'import { ok } from "~/books"; export const f = (ok) => ok;'],
     [
@@ -186,6 +187,11 @@ describe("a specifier", () => {
     [
       "a name with no star",
       '{ "compilerOptions": { "paths": { "~/books": ["./src/books/index.ts"] } } }',
+      {},
+    ],
+    [
+      "a shorter alias before a longer one",
+      '{ "compilerOptions": { "paths": { "~/*": ["./gone/*"], "~/boo*": ["./src/boo*"] } } }',
       {},
     ],
     [

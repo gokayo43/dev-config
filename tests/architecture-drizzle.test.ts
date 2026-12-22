@@ -4,7 +4,10 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { seen } from "./architecture-library.ts";
+import type { Architecture } from "../architecture/map.ts";
+import { judged, seen } from "./architecture-library.ts";
+
+const TABLES = ["books", "loans"];
 
 const IMPORTS = `import { books, loans, members } from "~/library/tables";\n`;
 
@@ -63,6 +66,57 @@ describe("a Drizzle sample", () => {
       "const f = (table) => db.select().from(table);",
       ["unread from(table)"],
     ],
+    [
+      "each of a list, in a call back",
+      "const all = [books, loans]; all.map((each) => db.delete(each));",
+      ["unread all.map"],
+    ],
+    [
+      "each of a list, with a word between",
+      "const all = [books, loans]; all.forEach((each) => db.insert(each).ignore().values(row));",
+      ["unread all.forEach", "unread insert(each)"],
+    ],
+    [
+      "one of a list",
+      "const all = [books, loans]; db.delete(all.find((each) => each)); db.delete(all.at(0)); db.delete(all[0]);",
+      ["unread all.at", "unread all.find", "unread all[0]"],
+    ],
+    [
+      "a list taken apart",
+      "const [first] = [books, loans]; db.delete(first);",
+      ["unread books", "unread loans"],
+    ],
+    [
+      "each of an object",
+      "const all = { books, loans }; Object.values(all).map((each) => db.delete(each));",
+      ["unread Object.values(all)"],
+    ],
+    [
+      "what a spread leaves",
+      "const { books: one, ...rest } = { books, loans }; run(rest);",
+      ["unread books", "unread loans"],
+    ],
+    [
+      "objects that spread each other",
+      "const a = { ...b }; const b = { ...a }; db.insert(a.books).values(row);",
+      ["unread insert(a.books)"],
+    ],
+    [
+      "a name given another table later",
+      "let shelf = loans; shelf = books; db.delete(shelf);",
+      ["unread shelf", "write books", "write loans"],
+    ],
+    [
+      "laid over an object",
+      "const all = {}; Object.assign(all, { one: books }); db.delete(all.one);",
+      ["unread Object.assign(all, { one: books })", "write books"],
+    ],
+    [
+      "a method by name, pulled off or called apart",
+      "const f = (db, method) => { db[method](books); const { delete: drop } = db; drop(books); db.delete.call(db, books); };",
+      ["unread db.delete.call(db, books)", "unread db[method](books)", "unread drop(books)"],
+    ],
+    ["how many a list holds", "const all = [books, loans]; const size = all.length;", []],
     ["another library's from", "Array.from(rows);", []],
     ["another library's delete", "cache.delete(key);", []],
   ])("%s", (_, source, expected) => {
@@ -114,6 +168,52 @@ describe("a Drizzle sample", () => {
       ["unread run(titles)"],
     ],
     [
+      "require",
+      'const { books } = require("~/library/tables"); db.delete(books);',
+      {},
+      ["write books"],
+    ],
+    [
+      "await import",
+      'const f = async () => { const { books } = await import("~/library/tables"); await db.delete(books); };',
+      {},
+      ["write books"],
+    ],
+    [
+      "import and then",
+      'import("~/library/tables").then(({ books }) => db.delete(books));',
+      {},
+      ['unread import("~/library/tables").then'],
+    ],
+    [
+      "a default that spreads a namespace",
+      'import all from "~/library/all"; db.delete(all.books);',
+      { "src/library/all.ts": 'import * as t from "./tables"; export default { ...t };' },
+      ["write books"],
+    ],
+    [
+      "one of a spread namespace, handed on",
+      'import { all } from "~/library/all"; run(db, all.books);',
+      { "src/library/all.ts": 'import * as t from "./tables"; export const all = { ...t };' },
+      ["unread run(db, all.books)"],
+    ],
+    [
+      "a name handed on through a file and back",
+      'import { titles } from "~/library/all"; db.insert(titles).values(row);',
+      {
+        "src/library/all.ts": 'export { titles } from "./more";',
+        "src/library/more.ts": 'export * from "./names"; export * from "./tables";',
+        "src/library/names.ts": 'export { books as titles } from "./more";',
+      },
+      ["write books"],
+    ],
+    [
+      "a table the text does not say, in calls that may be skipped",
+      "const f = (db, table) => db?.delete?.(table)?.where(x);",
+      {},
+      ["unread delete(table)"],
+    ],
+    [
       "the client that is handed every table",
       `import { drizzle } from "drizzle-orm/mysql2"; import * as schema from "~/library/tables";
        export const db = drizzle(pool, { schema });`,
@@ -159,6 +259,22 @@ describe("a Drizzle sample", () => {
       ["read books", "unread o"],
     ],
     [
+      "options given their parts later",
+      "const options = {}; options.with = { loans: true }; db.query.books.findMany(options);",
+      ["read books", "read loans"],
+    ],
+    [
+      "an option chosen by name",
+      "db.query.books.findMany({ [key]: { loans: true } });",
+      ["read books", "unread [key]: { loans: true }"],
+    ],
+    [
+      "a relation chosen by name",
+      "db.query.books.findMany({ with: { [key]: true } });",
+      ["read books", "unread with [key]: true of books"],
+    ],
+    ["every query handed on", "run(db.query);", ["unread db.query"]],
+    [
       "a table chosen by name",
       "const f = (n) => db.query[n].findMany();",
       ["unread db.query[n]", "unread db.query[n].findMany"],
@@ -176,7 +292,7 @@ describe("a Drizzle sample", () => {
       { name: "crud", table: { key: "table" }, does: "write" },
       { name: "count", table: { columnOf: 1 }, does: "read" },
     ] as const;
-    expect(seen("drizzle", source, { tables: { helpers } })).toEqual([
+    expect(seen("drizzle", source, { tables: { reader: "drizzle", helpers } })).toEqual([
       "read members",
       "write books",
       "write loans",
@@ -201,6 +317,9 @@ describe("SQL as text", () => {
       ["write books"],
     ],
     ["replace into", "REPLACE INTO books VALUES (1)", ["write books"]],
+    ["replace, without into", "REPLACE books VALUES (1)", ["write books"]],
+    ["insert, without into", "INSERT books VALUES (1)", ["write books"]],
+    ["insert of a table", "INSERT INTO books TABLE loans", ["read loans", "write books"]],
     ["update", "UPDATE books SET title = 'from loans'", ["write books"]],
     [
       "update by a join",
@@ -218,6 +337,18 @@ describe("SQL as text", () => {
     ["load data", "LOAD DATA LOCAL INFILE 'x' INTO TABLE books", ["write books"]],
     ["create table", "CREATE TABLE IF NOT EXISTS books (id int)", ["write books"]],
     ["alter table", "ALTER TABLE books ADD COLUMN x int", ["write books"]],
+    [
+      "alter table, in a comment that runs",
+      "/*!40000 ALTER TABLE books DISABLE KEYS */",
+      ["write books"],
+    ],
+    [
+      "exchange partition",
+      "ALTER TABLE books EXCHANGE PARTITION p WITH TABLE loans",
+      ["write books", "write loans"],
+    ],
+    ["alter table, renamed", "ALTER TABLE books RENAME TO loans", ["write books", "write loans"]],
+    ["show create table", "SHOW CREATE TABLE books", []],
     ["drop table", "DROP TABLE books, loans", ["write books", "write loans"]],
     ["rename table", "RENAME TABLE books TO loans", ["write books", "write loans"]],
     [
@@ -234,6 +365,17 @@ describe("SQL as text", () => {
       "WITH late AS (SELECT 1 FROM loans) SELECT 1 FROM late JOIN books",
       ["read books", "read loans"],
     ],
+    [
+      "with, under the name of the table it reads",
+      "WITH loans AS (SELECT id FROM loans) SELECT id FROM loans",
+      ["read loans"],
+    ],
+    [
+      "with, which reads itself",
+      "WITH RECURSIVE loans AS (SELECT 1 UNION SELECT id FROM loans) SELECT id FROM loans",
+      [],
+    ],
+    ["from with nothing after it", "SELECT 1 FROM", ["unread FROM"]],
     [
       "a comment and a text",
       "SELECT 'FROM loans' /* FROM loans */ FROM books -- FROM loans",
@@ -305,14 +447,82 @@ describe("SQL as text", () => {
       'const text = "DELETE FROM loans"; run(text);',
       ['unread "DELETE FROM loans"'],
     ],
+    [
+      "a text that grows",
+      'const f = (table) => { let text = "DELETE FROM " + table; text += " WHERE late"; pool.execute(text); };',
+      ["unread table"],
+    ],
+    [
+      "a text that grows to a table",
+      'let text = "DELETE FROM "; text += "loans"; pool.execute(text);',
+      ["write loans"],
+    ],
+    [
+      "a text out of sight",
+      "const f = (job) => pool.query(job.statement);",
+      ["unread job.statement"],
+    ],
+    [
+      "another library's tag",
+      'import SQL from "sql-template-strings"; pool.query(SQL`DELETE FROM loans WHERE id = ${id}`);',
+      ["write loans"],
+    ],
+    ["a client as the tag", "const f = (tx) => tx`DELETE FROM loans`;", ["write loans"]],
+    ["another tag that holds a table", "pool.query(q`DELETE FROM ${books}`);", ["write books"]],
+    ["a table in another tag's prose", "const page = html`<p>${books}</p>`;", ["unread books"]],
+    ["another language's tag", "const ask = gql`query { loans }`;", []],
+    ["a client that takes no text", "const f = (client) => client.query({ queryKey: [1] });", []],
     ["prose", 'const text = "Update the books and take one from loans"; run(text);', []],
   ])("built with %s", (_, source, expected) => {
     expect(seen("drizzle", `${SQL} ${source}`)).toEqual(expected);
   });
 
+  // The desk's own statement holds a fragment of the library's, and each read or write is said of the file that wrote it.
+  test.each<[string, string, string, string[]]>([
+    [
+      "a table neither text says",
+      "export const late = (name) => sql`DELETE FROM ${sql.identifier(name)} WHERE late`;",
+      "db.execute(sql`${late(name)} LIMIT 10`);",
+      ["src/library/all.ts: unread sql.identifier(name)"],
+    ],
+    [
+      "a table no program declares",
+      "export const late = sql`JOIN shelves ON 1`;",
+      "db.execute(sql`SELECT 1 FROM books ${late}`);",
+      ["src/desk/a.ts: read books", "src/library/all.ts: unread shelves"],
+    ],
+    [
+      "the table the other file reads as well",
+      "export const late = sql`SELECT 1 FROM loans`;",
+      "db.execute(sql`SELECT 1 FROM loans WHERE id IN (${late})`);",
+      ["src/desk/a.ts: read loans", "src/library/all.ts: read loans"],
+    ],
+  ])("a fragment of another file, with %s", (_, theirs, ours, expected) => {
+    const map: Architecture = {
+      base: ["src/base/"],
+      subjects: {
+        library: { title: "Library", paths: ["src/library/"], uses: [], uncut: true },
+        desk: { title: "Desk", paths: ["src/desk/"], uses: ["library"], uncut: true },
+        shelf: { title: "Shelf", paths: ["src/shelf/"], uses: [], tables: TABLES, uncut: true },
+      },
+      tables: { reader: "drizzle" },
+    };
+    const { findings } = judged(map, {
+      "src/base/a.ts": "export {};",
+      "src/shelf/tables.ts": `import { mysqlTable } from "drizzle-orm/mysql-core"; ${TABLES.map((each) => `export const ${each} = mysqlTable("${each}", {});`).join(" ")}`,
+      "src/library/all.ts": `import { sql } from "drizzle-orm"; ${theirs}`,
+      "src/desk/a.ts": `import { sql } from "drizzle-orm"; import { late } from "~/library/all"; ${ours}`,
+    });
+    expect(findings.map(({ rule, from, to }) => `${from}: ${rule} ${to}`).toSorted()).toEqual(
+      expected,
+    );
+  });
+
   test("a function the map says takes SQL is read as one that runs it", () => {
     const source = 'migrate("DELETE FROM loans");';
     expect(seen("drizzle", source)).toEqual(['unread "DELETE FROM loans"']);
-    expect(seen("drizzle", source, { tables: { sql: ["migrate"] } })).toEqual(["write loans"]);
+    expect(seen("drizzle", source, { tables: { reader: "drizzle", sql: ["migrate"] } })).toEqual([
+      "write loans",
+    ]);
   });
 });

@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import { seen } from "./architecture-library.ts";
+import { SCHEMA, seen } from "./architecture-library.ts";
 
 const PRISMA = `import { Prisma, PrismaClient } from "@prisma/client"; const prisma = new PrismaClient();\n`;
 const WRITES =
@@ -32,6 +32,47 @@ describe("a Prisma sample", () => {
     [
       "any receiver",
       "class Desk { run() { return this.store.db.book.create({}); } }",
+      ["write Book"],
+    ],
+    [
+      "a transaction under any name",
+      "prisma.$transaction(async (trx) => { await save(trx.loan); await trx[name].delete({}); });",
+      ["unread trx.loan", "unread trx[name].delete"],
+    ],
+    [
+      "a transaction taken apart",
+      "prisma.$transaction(async ({ loan }) => loan.create({}));",
+      ["write Loan"],
+    ],
+    [
+      "a client under a name of its own",
+      "const orm = new PrismaClient(); sweep(orm.book); orm[name].delete({});",
+      ["unread orm.book", "unread orm[name].delete"],
+    ],
+    [
+      "a client a class is given",
+      "class Desk { constructor(private database: any) {} run() { return save(this.database.loan); } }",
+      ["unread this.database.loan"],
+    ],
+    ["a name that may change", "let shelf = prisma.loan; shelf.create({});", ["write Loan"]],
+    [
+      "each of a list of them",
+      "[prisma.loan].map((each) => each.update({}));",
+      ["unread prisma.loan"],
+    ],
+    [
+      "the row another answers with",
+      "prisma.book.findUnique({ where: { id: 1 } }).loans({ include: { member: true } });",
+      ["read Book", "read Loan", "read Member"],
+    ],
+    [
+      "a client with code put between",
+      "prisma.$extends({ query: { loan: { create: ({ args, query }) => query(args) } } });",
+      ["unread $extends({ query: { loan: { create: () => … } } })"],
+    ],
+    [
+      "a client a package extends",
+      'import { traced } from "traces"; prisma.$extends(traced()).book.create({});',
       ["write Book"],
     ],
     ["keys in quotes", 'prisma["book"]["create"]({});', ["write Book"]],
@@ -113,6 +154,7 @@ describe("a Prisma sample", () => {
     ["where, under OR", "where: { OR: [{ loans: { none: {} } }] }", ["read Loan"]],
     ["orderBy", "orderBy: { loans: { _count: 'desc' } }", ["read Loan"]],
     ["_count", "select: { _count: { select: { loans: true } } }", ["read Loan"]],
+    ["_count of everything", "select: { _count: true }", ["read Loan"]],
     ["a spread", "where: { ...{ loans: { some: {} } } }", ["read Loan"]],
     ["a column's name chosen as it runs", "where: { [column]: { contains: 'a' } }", []],
     [
@@ -153,6 +195,36 @@ describe("a Prisma sample", () => {
       ["read Book", "read Loan"],
     ],
     [
+      "in a constant given to a function whose parameter has the type",
+      "const find = (where: Prisma.BookWhereInput) => prisma.book.findMany({ where }); const by = { loans: { some: {} } }; find(by);",
+      ["read Book", "read Loan"],
+    ],
+    [
+      "answered by a call and given to a function whose parameter has the type",
+      "const save = (data: Prisma.BookUpdateInput) => prisma.book.update({ data }); const data = () => ({ loans: { create: {} } }); save(data());",
+      ["write Book", "write Loan"],
+    ],
+    [
+      "out of sight and given to a function whose parameter has the type",
+      "const find = (where: Prisma.BookWhereInput) => prisma.book.findMany({ where }); const f = (by) => find(by);",
+      ["read Book", "unread where: by"],
+    ],
+    [
+      "given to a method whose parameter has the type",
+      "class Desk { save(data: Prisma.BookUpdateInput) { return prisma.book.update({ data }); } } new Desk().save({ loans: { create: {} } });",
+      ["write Book", "write Loan"],
+    ],
+    [
+      "of the type of a nested write",
+      "const each: Prisma.BookUpdateManyWithWhereWithoutLoansInput = { where: {}, data: { loans: { create: {} } } };",
+      ["write Loan"],
+    ],
+    [
+      "made of two that spread each other",
+      "const a = { ...b }; const b = { ...a, include: { loans: true } }; prisma.book.findMany(a);",
+      ["read Book", "read Loan"],
+    ],
+    [
       "of a type with another name",
       "type By = Prisma.BookWhereInput; const by: By = { loans: { some: {} } };",
       ["read Loan"],
@@ -176,6 +248,11 @@ describe("a Prisma sample", () => {
       "data out of sight",
       "const f = (data) => prisma.book.create({ data });",
       ["unread data: data", "write Book"],
+    ],
+    [
+      "with a key chosen as it runs",
+      "prisma.book.update({ data: { [key]: { create: {} } } });",
+      ["unread data: [key]: { create: {} }", "write Book"],
     ],
   ])("an object %s", (_, source, expected) => {
     expect(seen("prisma", PRISMA + source)).toEqual(expected);
@@ -209,10 +286,32 @@ describe("a Prisma sample", () => {
     expect(seen("prisma", PRISMA + source)).toEqual(expected);
   });
 
+  // The schema's own words around a relation, which changes nothing of what a query reads by it.
+  test.each([
+    ["with a comment after it", "loans Loan[] // the ones that are out"],
+    ["with a comment of many lines", "/* the ones\n  that are out */ loans Loan[]"],
+    ["with a space after it", "loans Loan[]  "],
+    ["described above it", "/// The loans { of a book }\n  loans Loan[]"],
+    ["on several lines", 'loans Loan[] @relation(\n    "loans"\n  )'],
+    ["beside a field called model", "model String\n  loans Loan[]"],
+  ])("a relation %s", (_, field) => {
+    const tree = { "prisma/schema.prisma": SCHEMA.replace("loans Loan[]", field) };
+    const source = `${PRISMA} prisma.book.findMany({ include: { loans: true } });`;
+    expect(seen("prisma", source, { tree })).toEqual(["read Book", "read Loan"]);
+  });
+
+  test.each([
+    ["in a model", SCHEMA.replace("loans Loan[]", "loans: Loan[]"), "loans: Loan[]"],
+    ["outside one", `${SCHEMA}\nmodel Shelf\n`, "model Shelf"],
+  ])("a line of the schema that is none, %s", (_, schema, line) => {
+    const tree = { "prisma/schema.prisma": schema };
+    expect(() => seen("prisma", PRISMA, { tree })).toThrow(line);
+  });
+
   test("a helper is handed a delegate", () => {
     const helpers = [{ name: "sweep", table: { argument: 1 }, does: "write" }] as const;
-    expect(seen("prisma", `${PRISMA} sweep(prisma.loan);`, { tables: { helpers } })).toEqual([
-      "write Loan",
-    ]);
+    expect(
+      seen("prisma", `${PRISMA} sweep(prisma.loan);`, { tables: { reader: "prisma", helpers } }),
+    ).toEqual(["write Loan"]);
   });
 });
