@@ -12,7 +12,7 @@ export interface Field {
 }
 
 /** Something that may give the object fields nobody can name from the text. */
-export interface Lost {
+interface Lost {
   readonly text: string;
   /** Every key it may give, where a type says so. */
   readonly keys: ReadonlySet<string> | undefined;

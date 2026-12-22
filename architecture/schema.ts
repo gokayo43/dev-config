@@ -3,7 +3,7 @@ import { must } from "../narrowing.ts";
 import { Unable } from "./syntax.ts";
 
 /** A field of a model that leads to another. */
-export interface Relation {
+interface Relation {
   readonly model: string;
   readonly isList: boolean;
   /** Whether this side's row holds the key, so that `connect` changes this row alone. */
@@ -70,7 +70,7 @@ function joined(body: string): string[] {
 }
 
 /** What an object is for, by its place in a query or its declared type. */
-export type TypeKind =
+type TypeKind =
   | "select"
   | "include"
   | "where"

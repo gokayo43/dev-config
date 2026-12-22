@@ -13,7 +13,7 @@ export type Piece<T> = { readonly by: T } & ({ readonly text: string } | { reado
 export const OTHERWISE = "\u0001";
 
 /** A table as the text names it. */
-export type Named<T> = { readonly name: string } | { readonly hole: T };
+type Named<T> = { readonly name: string } | { readonly hole: T };
 
 export interface SqlUse<T> {
   readonly does: "read" | "write";

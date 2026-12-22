@@ -85,7 +85,7 @@ export interface Binding {
 }
 
 /** What happens to a name after its declaration, in the scope it happens in. */
-export type Change =
+type Change =
   | {
       /** `set` is `x = …`, `lay` puts keys over those there were, `add` puts a value behind them, as `+=` and `push` do. */
       readonly does: "set" | "lay" | "add";

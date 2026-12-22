@@ -6,7 +6,7 @@ import type { ModuleFacts, Spot, TakenName } from "./facts.ts";
 import { keyOf, type Parser, Unable } from "./syntax.ts";
 
 /** What a specifier names. */
-export type Resolved =
+type Resolved =
   | { readonly file: string }
   | { readonly package: string }
   /** A stylesheet, a picture or another file that holds no code. */
@@ -136,7 +136,7 @@ function literal(node: Node): Json | undefined {
   return read;
 }
 
-export function field(value: Json | undefined, key: string): Json | undefined {
+function field(value: Json | undefined, key: string): Json | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) && key in value
     ? Object.entries(value).find(([name]) => name === key)?.[1]
     : undefined;

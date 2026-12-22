@@ -38,7 +38,7 @@ interface Written {
 /** Where an exported name comes from: declared in the file, or taken from another. */
 type Exported = { readonly local: string } | { readonly from: string; readonly name: string };
 
-export interface Exports {
+interface Exports {
   readonly names: ReadonlyMap<string, Exported>;
   /** The modules `export *` hands on. */
   readonly stars: readonly string[];
