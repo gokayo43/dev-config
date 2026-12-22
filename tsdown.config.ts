@@ -1,5 +1,9 @@
 /**
- * Why these fourteen entries, and why no others.
+ * Why these sixteen entries, and why no others.
+ *
+ * `architecture.ts` and its command run in a consumer's checkout under Node as
+ * well as Bun: a repo may call the check from a Vitest suite, and may have no
+ * Bun at all.
  *
  * `count-budget.ts`, `invariant-sweep.ts`, `narrowing.ts` and `route-log.ts`
  * are imported by a repo's Playwright specs. Playwright's runner is node, and node refuses to
@@ -39,6 +43,8 @@ import { defineConfig } from "tsdown";
 
 export default defineConfig({
   entry: [
+    "architecture.ts",
+    "architecture-command.ts",
     "count-budget.ts",
     "invariant-sweep.ts",
     "narrowing.ts",
