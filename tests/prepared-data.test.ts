@@ -20,7 +20,8 @@ import { heard } from "./proc-reading.ts";
 import { asked, containers, lines, PREPARED_REDIS, until } from "./run-container-fixture.ts";
 import { scratch } from "./tree.ts";
 
-const CHILD = join(import.meta.dir, "prepared-data-child.ts");
+const CHILD = [process.execPath, join(import.meta.dir, "prepared-data-child.ts")];
+const NODE_CHILD = ["node", join(import.meta.dir, "prepared-data-node-child.ts")];
 
 /** A scratch folder for the containers and a folder for the copies, the second one not made yet. */
 async function folders() {
@@ -31,8 +32,14 @@ async function folders() {
 }
 
 /** A process that starts a Redis on prepared data; its stdin's end is its own. */
-function child(mine: string, folder: string, stop = "", env: Record<string, string> = {}) {
-  const running = Bun.spawn([process.execPath, CHILD, mine, folder, stop], {
+function child(
+  mine: string,
+  folder: string,
+  stop = "",
+  env: Record<string, string> = {},
+  command = CHILD,
+) {
+  const running = Bun.spawn([...command, mine, folder, stop], {
     env: { ...process.env, ...env },
     stdin: "pipe",
     stdout: "pipe",
@@ -198,6 +205,26 @@ describe("a run on prepared data", () => {
     },
   );
 
+  // The built module, which is what Node loads. The first process is only told
+  // that its stdin has closed, and the second one is killed. Kills a call only Bun
+  // has, a `dist/` without this, and a container that holds a Node script open or
+  // outlives it.
+  test("works under Node, and its container ends with the Node process that is done or killed", async () => {
+    const { mine, folder } = await folders();
+    const node = () => child(mine, folder, "", {}, NODE_CHILD);
+    await using first = node();
+    expect(await heard(first.running.stdout, 2)).toEqual(["building", "by Node"]);
+    await first.running.stdin.end();
+    expect(await first.running.exited).toBe(0);
+    await until(async () => (await containers(mine)).length === 0);
+
+    await using second = node();
+    expect(await heard(second.running.stdout, 1)).toEqual(["by Node"]);
+    expect(await containers(mine)).toHaveLength(1);
+    second.running.kill("SIGKILL");
+    await until(async () => (await containers(mine)).length === 0);
+  });
+
   test("is refused where its data folder is not in memory", async () => {
     const { mine, folder } = await folders();
     const prepared = { data: "/date", from: [], folder, build: async () => {} };
@@ -216,7 +243,7 @@ interface Engine {
 
 const PASSWORD = "a password";
 
-function mysqlLike(image: string, dump: readonly string[]): Engine {
+function mysqlLike(image: string, smallLog: string, dump: readonly string[]): Engine {
   const connected = async <T>(
     socketPath: string,
     work: (ask: (sql: string) => Promise<RowDataPacket[]>) => Promise<T>,
@@ -237,7 +264,7 @@ function mysqlLike(image: string, dump: readonly string[]): Engine {
     input: {
       image,
       socket: "/run/sockets/db.sock",
-      command: ["--socket=/run/sockets/db.sock"],
+      command: ["--socket=/run/sockets/db.sock", smallLog],
       env: { MYSQL_ROOT_PASSWORD: PASSWORD },
       tmpfs: { "/var/lib/mysql": "1g" },
       ready: async (socket) => {
@@ -314,6 +341,7 @@ describe("a server on prepared data", () => {
       () =>
         mysqlLike(
           "mysql:8.0.42@sha256:63823b8e2cbe4ae0c558155e02d00beba56130fbc3d147efccbdb328ae2dbb9e",
+          "--innodb-redo-log-capacity=8M",
           ["mysqldump"],
         ),
     ],
@@ -322,6 +350,7 @@ describe("a server on prepared data", () => {
       () =>
         mysqlLike(
           "mariadb:11.8.10@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
+          "--innodb-log-file-size=4M",
           ["mariadb-dump", "--system=users"],
         ),
     ],
@@ -360,5 +389,7 @@ describe("a server on prepared data", () => {
       expect(log).toContain("ready");
       expect(log).not.toMatch(/recover|not properly shut down|not shut ?down/i);
     },
+    // Three starts and a build, each of which the module itself gives two minutes.
+    480_000,
   );
 });

@@ -93,9 +93,9 @@ that file's name and place are part of what this package promises. Of the rest,
 `request-timing/elysia`, `request-timing/mysql2`, `request-timing/bun-redis`,
 `request-timing/fetch`, `request-timing/tanstack-start`, `request-timing/bun-sql`,
 `request-timing/next`, `request-timing/trpc`,
-`invariant-sweep`, `count-budget` and `narrowing` are **built** — `bun run
-build` writes them to `dist/`, which is committed and held equal to a
-fresh build by `tests/dist.test.ts` — and the others ship their source.
+`invariant-sweep`, `count-budget`, `narrowing` and `run-container` are
+**built** — `bun run build` writes them to `dist/`, which is committed and held
+equal to a fresh build by `tests/dist.test.ts` — and the others ship their source.
 `tsdown.config.ts` has why those and no others. Either way the `.ts` files
 stay the sources.
 
@@ -1690,8 +1690,9 @@ and Docker's forwarding rule answers it on the box's public address whatever
 
 The run container's suite starts its containers itself, so it needs no address,
 only a Docker this user may use, on this machine's own kernel, and so does the
-suite of its prepared data. They pull the Redis, MySQL, MariaDB and Postgres
-images they name where they are missing.
+suite of its prepared data, which also runs a case under `node`, 24 or later.
+They pull the Redis, MySQL, MariaDB and Postgres images they name where they are
+missing.
 
 The invariant sweep's suite and the count budget's browser suite drive a real
 browser against a real server, because what those fixtures claim is a browser

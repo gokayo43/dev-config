@@ -11,8 +11,19 @@
  * gone.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { link, mkdir, open, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import {
+  link,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { alive, bootId, hasCode, lock, LockHeld, thisProcess } from "./file-lock.ts";
 
@@ -52,7 +63,7 @@ async function contentOf(path: string): Promise<string> {
       hash.update(JSON.stringify([relative(path, file), await contentOf(file)]));
     }
   } else {
-    for await (const chunk of Bun.file(path).stream()) hash.update(chunk);
+    hash.update(await readFile(path));
   }
   return hash.digest("hex");
 }
@@ -220,7 +231,7 @@ export async function heldCopy(
           if (next !== "wait") return;
           if (!said) process.stderr.write(`Waiting for another run, which is building ${what}\n`);
           said = true;
-          await Bun.sleep(POLL_MS);
+          await sleep(POLL_MS);
         }),
     );
     if (!(await start())) {

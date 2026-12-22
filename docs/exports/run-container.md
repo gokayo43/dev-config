@@ -165,9 +165,9 @@ does the order of `env`.
 run starts on what an older version of that input built. Name everything `build`
 reads: the migrations, the seed, the script that applies them, and the lock file
 where a package decides what they do. To test the list, change one input at a
-time and start a run: the first line it writes is
-`Building the data of …, to be kept in …`, and an input that gives no such line
-is missing. To be sure of one run, give it an empty `folder`.
+time and start a run: one that builds writes
+`Building the data of …, to be kept in …`, and an input whose change gives no
+such line is missing. To be sure of one run, give it an empty `folder`.
 
 **What a copy holds** is what the server wrote as it stopped, so a table kept in
 memory alone, or a `SET GLOBAL`, is not in it. The run that builds also starts
@@ -196,8 +196,8 @@ own container and goes on. A `build` that fails is no such case, and rejects.
 
 **A folder keeps five copies.** After a build, those whose last start is longest
 ago are removed, but never one that a run is starting from. A copy is the size of
-the data folder, about 200 MB for a small MySQL, 150 for MariaDB and 50 for
-Postgres, most of it the server's own log files. Removing the whole folder is
+the data folder: with 150 small tables, 219 MB for MySQL 8.0, 173 for MariaDB
+11.8 and 51 for Postgres 17, most of it the server's own log files. Removing the whole folder is
 safe whenever no run is starting.
 
 **Deadlines.** `deadlineMs` bounds the start, then `build`, then the stop and the
@@ -236,8 +236,11 @@ keeps the password off the command line.
 `sh` and `rm`, which every image built on a distribution has, Alpine included,
 and an image with neither rejects with Docker's own error. `prepared` also needs
 `tar`, and a first process that runs as root, as it does in the official images:
-the copy belongs to this machine's user. A name in `env` that
-the `docker` client reads itself, such as `DOCKER_HOST`, `HOME` or `PATH`,
-reaches the client too.
+the copy belongs to this machine's user, and nobody else may read it.
 
-It runs under Bun: `bun test`, or a script Bun starts.
+A name in `env` that the `docker` client reads itself, such as `DOCKER_HOST`,
+`HOME` or `PATH`, reaches the client too.
+
+It runs under Bun, and under Node 24 or later, which is the first with
+`await using`. The specifier resolves to `dist/run-container.js`, because node
+refuses to strip types under `node_modules`; the source is `run-container.ts`.

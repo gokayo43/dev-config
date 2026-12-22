@@ -16,14 +16,20 @@
  * its server and packs the data folder, and every run then starts a container
  * whose data folder is unpacked from that before its server starts.
  */
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { closeSync, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { release } from "node:os";
 import { join, posix, resolve } from "node:path";
+import type { Writable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 
-import { docker, dockerAnswer, DockerUnreachable, inspectedImage } from "./docker.ts";
+import { docker, dockerAnswer, DockerUnreachable, ended, inspectedImage } from "./docker.ts";
 import { CannotKeep, heldCopy, nameFor, type Source } from "./kept-copies.ts";
+import { must } from "./narrowing.ts";
 
 const POLL_MS = 200;
 const DEADLINE_MS = 120_000;
@@ -153,7 +159,6 @@ interface Image {
  * machine's own: not in a virtual machine and not on another host.
  */
 async function requireDocker(): Promise<void> {
-  if (Bun.which("docker") === null) throw new DockerUnreachable("`docker` is not on PATH");
   const endpoint = await asked("context", "inspect", "--format", "{{.Endpoints.docker.Host}}");
   if (!endpoint.startsWith("unix://")) throw elsewhere(`at ${endpoint}`);
   const kernel = await asked("version", "--format", "{{.Server.KernelVersion}}");
@@ -234,11 +239,13 @@ function lastLines(fd: number): string {
  * `ready` that resolved without the server never passes for a live one.
  */
 async function requireListener(socket: string): Promise<void> {
+  const connection = createConnection(socket);
   try {
-    const connection = await Bun.connect({ unix: socket, socket: { data() {} } });
-    connection.end();
+    await once(connection, "connect");
   } catch (error) {
     throw new Error("`ready` resolved, but no server listens on the socket", { cause: error });
+  } finally {
+    connection.destroy();
   }
 }
 
@@ -269,8 +276,8 @@ async function untilReady(
     const found = existsSync(socket) ? "the socket was there" : "there was no socket";
     return `was not ready within ${deadlineMs} ms; ${found} at ${socket}`;
   });
-  const ended = exited.then((code) => `ended with status ${code} before it was ready`);
-  const stopped = Promise.race([late, ended]).then((why) => ({ why }));
+  const over = exited.then((code) => `ended with status ${code} before it was ready`);
+  const stopped = Promise.race([late, over]).then((why) => ({ why }));
 
   let refusal = "";
   const answered = async (): Promise<boolean> => {
@@ -280,7 +287,7 @@ async function untilReady(
       return true;
     } catch (error) {
       refusal = `; the last attempt failed with "${messageOf(error)}"`;
-      await Bun.sleep(POLL_MS);
+      await sleep(POLL_MS);
       return false;
     }
   };
@@ -299,7 +306,7 @@ async function untilRemoved(name: string): Promise<void> {
         `the container ${name} is still there ${REMOVAL_MS} ms after it was ended; \`docker rm --force --volumes ${name}\` removes it`,
       );
     }
-    await Bun.sleep(POLL_MS);
+    await sleep(POLL_MS);
   }
 }
 
@@ -354,9 +361,9 @@ function run(
 ) {
   const { env = {}, tmpfs = {}, files = {} } = input;
   const inside = posix.dirname(input.socket);
-  return Bun.spawn(
+  const client = spawn(
+    "docker",
     [
-      "docker",
       "run",
       "--rm",
       "--interactive",
@@ -379,20 +386,23 @@ function run(
     ],
     {
       env: { ...process.env, ...env },
-      stdin: "pipe",
-      stdout: output,
-      stderr: output,
+      stdio: ["pipe", output, output],
       // A process group of its own: a Ctrl-C in the terminal reaches this
       // process alone, which then decides when the container goes.
       detached: true,
     },
   );
+  // A container that has ended takes no more input, which its status tells.
+  const stdin = must(client.stdin);
+  stdin.on("error", () => {});
+  return { client, stdin, exited: ended(client) };
 }
 
 /** A container that is ready, as the code that finishes its start sees it. */
 interface Ready {
   readonly socket: string;
-  readonly client: ReturnType<typeof run>;
+  readonly stdin: Writable;
+  readonly exited: Promise<number>;
   readonly output: number;
 }
 
@@ -408,11 +418,11 @@ async function started(
   await using made = new AsyncDisposableStack();
   const place = made.use(await madePlace(input));
   const name = `run-container-${randomUUID()}`;
-  const client = run(input, launch, name, place);
+  const { client, stdin, exited } = run(input, launch, name, place);
   const end = async () => {
     client.ref();
-    await client.stdin.end();
-    return await client.exited;
+    stdin.end();
+    await exited;
   };
   made.defer(async () => {
     await end();
@@ -421,7 +431,7 @@ async function started(
 
   const { socket, output } = place;
   const failure =
-    (await untilReady(input, socket, client.exited)) ?? (await finish({ socket, client, output }));
+    (await untilReady(input, socket, exited)) ?? (await finish({ socket, stdin, exited, output }));
   if (failure !== undefined) {
     // Its output is whole only once the client has copied the last of it.
     await end();
@@ -438,11 +448,11 @@ async function started(
 async function built(
   { build }: PreparedData,
   { deadlineMs = DEADLINE_MS }: RunContainerInput,
-  { socket, client }: Ready,
+  { socket, exited }: Ready,
 ): Promise<string | undefined> {
   using limit = timeLimit(deadlineMs);
   return await Promise.race([
-    client.exited.then((code) => `ended with status ${code} during \`build\``),
+    exited.then((code) => `ended with status ${code} during \`build\``),
     limit.passed.then(() => `was not built within ${deadlineMs} ms`),
     build(socket).then(
       () => undefined,
@@ -459,12 +469,11 @@ async function built(
 async function packed(
   { stopSignal }: Image,
   { deadlineMs = DEADLINE_MS }: RunContainerInput,
-  { client, output }: Ready,
+  { stdin, exited, output }: Ready,
 ): Promise<undefined> {
   using limit = timeLimit(deadlineMs);
-  await client.stdin.write(`${stopSignal}\n`);
-  await client.stdin.flush();
-  const status = await Promise.race([client.exited, limit.passed]);
+  stdin.write(`${stopSignal}\n`);
+  const status = await Promise.race([exited, limit.passed]);
   if (status === 0) return;
   const how = status === undefined ? `took over ${deadlineMs} ms` : `ended with status ${status}`;
   const said = lastLines(output).split("\n").slice(-2).join("; ");

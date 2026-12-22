@@ -1,5 +1,5 @@
 /**
- * Why these fourteen entries, and why no others.
+ * Why these fifteen entries, and why no others.
  *
  * `count-budget.ts`, `invariant-sweep.ts`, `narrowing.ts` and `route-log.ts`
  * are imported by a repo's Playwright specs. Playwright's runner is node, and node refuses to
@@ -15,6 +15,8 @@
  * built alone: built, the check takes them from the chunk the app's own
  * `request-timing` import loads, so one copy of the core, and of its
  * `AsyncLocalStorage`, serves both.
+ * `run-container.ts` is imported by a wrapper script or a suite that may run
+ * under node.
  * Everything else here is imported by `bun test` or
  * run by Bun, which strips types, and its source is what ships.
  *
@@ -53,6 +55,7 @@ export default defineConfig({
     "request-timing-trpc.ts",
     "request-timing-tanstack-start.ts",
     "route-log.ts",
+    "run-container.ts",
   ],
   platform: "neutral",
   dts: true,

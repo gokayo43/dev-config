@@ -1,4 +1,9 @@
-/** The `docker` command line, as every module here runs it. */
+/** The `docker` command line, as every module here runs it, under Bun and under Node. */
+import { type ChildProcess, spawn } from "node:child_process";
+import { constants } from "node:os";
+import { text } from "node:stream/consumers";
+
+import { hasCode } from "./file-lock.ts";
 
 /** Docker could not be reached at all, which a caller may tell apart from a Docker call that failed. */
 export class DockerUnreachable extends Error {
@@ -14,22 +19,34 @@ export interface DockerAnswer {
   readonly stderr: string;
 }
 
+/** The status a child ends with, 128 and the signal's number where a signal ended it; rejects where it never started. */
+export async function ended(child: ChildProcess): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      resolve(signal === null ? Number(code) : 128 + constants.signals[signal]);
+    });
+  });
+}
+
 /** Runs one docker command to its end, whatever its status; `program` is what reaches Docker for this user. */
 export async function dockerAnswer(
   args: readonly string[],
   program: readonly string[] = ["docker"],
 ): Promise<DockerAnswer> {
-  const child = Bun.spawn([...program, ...args], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+  const [command = "", ...before] = program;
+  const child = spawn(command, [...before, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+  try {
+    const [code, stdout, stderr] = await Promise.all([
+      ended(child),
+      text(child.stdout),
+      text(child.stderr),
+    ]);
+    return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+  } catch (error) {
+    if (hasCode(error, "ENOENT")) throw new DockerUnreachable(`\`${command}\` is not on PATH`);
+    throw error;
+  }
 }
 
 /** What a docker command printed; rejects with what it said where it fails. */
