@@ -7,8 +7,8 @@ formatter width, the workspace-agnostic knip settings, the Renovate policy, the
 coverage floor, the secret-scanning gate, the stack denylist, the contract a
 repo declares about itself, and the CI workflow every repo calls.
 
-Repos install it straight from GitHub — no registry, no build step, the files are
-consumed exactly as they are committed:
+Repos install it straight from GitHub with no build step, and the files are
+consumed exactly as they are committed. Only its dependencies come from npm:
 
 ```sh
 bun add -d github:gokayo43/dev-config \
@@ -416,7 +416,7 @@ reads `p.current?.x`; it still reports the read without the `?.`. And
 `[p.current]`, though the memo ban
 ([The anti-slop plugin](#the-anti-slop-plugin)) refuses that `useCallback` anyway.
 
-Four of those need a word beyond the row.
+Four rules of the table need a word beyond the row.
 
 **`react/rule-suppression`, and the suppression nothing catches.** The compiler
 skips any function holding a suppression of one of its rules — the violation it
@@ -1428,7 +1428,10 @@ The knip peer range starts at 6.38, the first release that follows
 package as used, and with it the `@shadcn/lint` the package declares as a peer,
 so a repo extending [the design-system base](#design-system) ignores nothing for
 it, and an ignore of it is a configuration hint (probed, knip 6.37.0 and
-6.38.0).
+6.38.0). knip opens `.oxlintrc.json` by itself only in a repo that lists
+`oxlint`, which the contract refuses, so the base switches that reading on with
+`oxlint: true`. Without it, a lint plugin of the repo's own and the packages it
+imports are reported as unused.
 
 ## Tests and coverage
 
@@ -1503,12 +1506,16 @@ Three families move as a unit rather than as packages. Every `expo*`,
 `@expo/*` and `react-native*` pin belongs to one Expo SDK release, and a partial
 bump builds and then fails on a device, so they group into one "Expo SDK" PR that
 never merges itself. `better-auth` and its `@better-auth/*` plugins are versioned
-in lockstep, and a plugin ahead of its core fails at import. The `@oven/bun-*`
-packages under `bun-tools`, which only this repo pins, are one Bun on several
-systems, so they move in one "bun-tools" PR. It never merges itself: a new Bun
-can find or format what the last one did not, and someone then has to run the
-formatter on the PR's branch and commit what it wrote, which Renovate never
-does.
+in lockstep, and a plugin ahead of its core fails at import. `oxlint`,
+`@oxlint/plugins` and `oxlint-tsgolint` move in one "oxlint" PR, and `oxfmt` in
+an "oxfmt" PR that waits for someone to run the formatter on its branch. Those
+two serve the repos that do not lint and format with `bun-tools` yet: this
+preset reaches every repo the day it lands, and the rest of the package only
+when a repo moves its pin (dev-config#269).
+
+The preset leaves an `@oven/bun-*` package that a repo pins itself
+([The bun-tools command](docs/commands/bun-tools.md#where-the-program-comes-from))
+where it is. Its version is this package's, so it moves by hand with the pin.
 
 The `gokayo43/dev-config` and `gokayo43/dev-config-db` pins move in a
 "dev-config" PR of their own, never in the week's group: the branch
@@ -1538,10 +1545,15 @@ group as one PR to read, which is the same decision for all of it.
 The file is named `default.json` because that is the name Renovate resolves for a
 bare `github>owner/repo`; `renovate.json` as a preset name is deprecated.
 
-This repo consumes its own preset: the `renovate.json` beside `default.json` is
-the one line above, so the policy the fleet inherits is the policy this repo is
+This repo consumes its own preset: the `renovate.json` beside `default.json`
+extends it as above, so the policy the fleet inherits is the policy this repo is
 held to. The two files are not the same subject — `default.json` is what other
-repos extend, `renovate.json` is this repo extending it.
+repos extend, `renovate.json` is this repo extending it. It adds two rules on
+packages only this repo chooses the version of. The `@oven/bun-*` packages move
+in one "bun-tools" PR that never merges itself: a new Bun can find or format
+what the last one did not, and someone then has to run the formatter on the PR's
+branch and commit what it wrote, which Renovate never does. `@oxlint/plugins`
+moves by hand in the same PR.
 
 ### The pinned-binary custom manager
 
