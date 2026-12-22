@@ -53,6 +53,7 @@ settings every repo shares; what a single gate asserts, and why, lives beside it
 | `mutation-lane`       | [docs/gates/mutation-lane.md](docs/gates/mutation-lane.md)                                                                                                                                                                                             |
 | `duplicate-code`      | [docs/gates/duplicate-code.md](docs/gates/duplicate-code.md)                                                                                                                                                                                           |
 | `test-suite`          | [docs/gates/test-suite.md](docs/gates/test-suite.md)                                                                                                                                                                                                   |
+| `architecture`        | [docs/gates/architecture.md](docs/gates/architecture.md), which a repo runs itself, as the command `architecture` or from a test                                                                                                                       |
 
 Beside the gates CI runs are the modules a consuming repo **imports**. A gate
 refuses a tree from the outside; an export is code the repo calls, and it is the
@@ -93,7 +94,7 @@ that file's name and place are part of what this package promises. Of the rest,
 `request-timing/elysia`, `request-timing/mysql2`, `request-timing/bun-redis`,
 `request-timing/fetch`, `request-timing/tanstack-start`, `request-timing/bun-sql`,
 `request-timing/next`, `request-timing/trpc`,
-`invariant-sweep`, `count-budget` and `narrowing` are **built** — `bun run
+`invariant-sweep`, `count-budget`, `narrowing` and `architecture` are **built** — `bun run
 build` writes them to `dist/`, which is committed and held equal to a
 fresh build by `tests/dist.test.ts` — and the others ship their source.
 `tsdown.config.ts` has why those and no others. Either way the `.ts` files
@@ -116,12 +117,13 @@ and `narrowing` is one import:
 import { must, nth, only, rejectionOf } from "@gokayo43/dev-config/narrowing";
 ```
 
-Four root modules are **commands** a repo runs rather than imports: installing
+Five root modules are **commands** a repo runs rather than imports: installing
 this package puts each in `node_modules/.bin`, so `bun run <command>` reaches it
 with no script of the repo's own.
 
 | Command                 | What it answers                                                                         | Page                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `architecture`          | what the architecture gate refuses, and the list of exceptions it still accepts         | [docs/gates/architecture.md](docs/gates/architecture.md)           |
 | `capacity-ramp`         | how many simultaneous users an address holds, and which path slowed first when it broke | [docs/commands/capacity-ramp.md](docs/commands/capacity-ramp.md)   |
 | `dev-server`            | one boot of the checkout's app per worktree, with an empty Postgres of its own          | [One dev server per worktree](#one-dev-server-per-worktree), below |
 | `duplicate-code`        | what the duplicate-code gate says of HEAD, before the check workflow runs it            | [docs/commands/duplicate-code.md](docs/commands/duplicate-code.md) |
@@ -133,7 +135,9 @@ whenever the lockfile does. Anything a repo calls directly is one of these
 instead. The duplicate-code gate's modules ship in `files` only so that the
 `duplicate-code` command can run them, and no `exports` entry names them, so
 importing one stays unsupported. The gate that decides is still the
-workflow's step.
+workflow's step. [`architecture`](docs/gates/architecture.md) is the one gate a
+repo imports and runs itself, since its map is the repo's own code: the repo's
+workflow names the command as a step, and a test may call it.
 
 ## TypeScript
 
@@ -1234,6 +1238,9 @@ Where an assertion sits is a fact of the syntax, so that half is the linter's,
 in `no-unfailable-assertions` above.
 
 ## Architecture boundaries
+
+A repository whose map names its subjects and the tables each of them owns runs
+the [`architecture`](docs/gates/architecture.md) gate instead of what follows.
 
 `eslint-plugin-boundaries` runs under oxlint's JS-plugin support. The element and
 layer matrix is a per-repo fact and lives in `.oxlintrc.json`:

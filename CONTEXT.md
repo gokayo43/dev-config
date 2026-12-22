@@ -30,9 +30,30 @@ importable, so anything a repo imports from this package is an export.
 imports: installing the package puts it in `node_modules/.bin`, and
 `bun run <command>` reaches it with no script of the repo's own. Distinct from
 a gate, since nothing in CI runs it, and from an export, since nothing imports
-it. `duplicate-code` is the one command whose module is a gate's: it runs the
-duplicate-code gate in a checkout, and CI runs that gate as a step, never the
-command.
+it. Two commands have a gate's modules. `duplicate-code` runs the duplicate-code
+gate in a checkout, and CI runs that gate as a step, never the command.
+`architecture` is itself how its gate runs, in a checkout and in the repo's CI.
+
+**Map** — what a repo says of its own shape in `architecture.ts`: the place of
+every file, the subjects, which of them may use which, and who owns each table.
+It says how things are meant to be, and never excuses that they are not.
+
+**Subject** — one thing a program is about, such as the loans of a library: a
+folder with everything that is known and done about it, and the owner of its
+tables. A subject is _cut_ once its files lie in the layers, and _uncut_ until
+then.
+
+**Front** — the files of a subject that other subjects may import. What a front
+does not export is the subject's own business, a table included.
+
+**Layer** — one part of a cut subject, named for what its code may know: from
+the doors, which a caller comes in by, down to the model, which knows nothing
+but itself. An import runs down the layers and never up.
+
+**Exception** — a breach of the architecture that was there when the map was
+drawn and is still accepted, as one line of a list that only gets shorter.
+Distinct from an exemption, which lasts, and from a ratchet, which is a lint
+rule's: an exception is held against the list the branch started from.
 
 **Conformance suite** — an export that registers tests rather than answering
 with problems, because what it grades is a sequence rather than a value. It

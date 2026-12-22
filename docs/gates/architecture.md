@@ -1,0 +1,295 @@
+# Architecture
+
+`architecture` holds a repository to one folder for each subject of its
+program, imports that run one way, and each database table written by its owner
+alone. The repository keeps a map of itself and a list of today's exceptions.
+The gate refuses everything else, and the list only gets shorter.
+
+```
+::error file=src/desk/drop.ts,line=3::write: src/desk/drop.ts -> books. The table books is library's, and a table is written by its owner alone. Call a step of library that makes this change, and add the step where there is none.
+```
+
+## Running it
+
+The repository runs it itself, as a step of its pull request check. There is no
+composite action and no input of the shared check workflow.
+
+```sh
+bun run architecture                     # npx architecture, in a repository without Bun
+bun run architecture --base origin/main  # against where the branch and that commit part
+bun run architecture --shrink            # rewrites the list without what no longer holds
+bun run architecture --record            # writes a first list, or one for a map drawn finer
+```
+
+It runs under Node from 22.18 and under Bun, on Linux and on Windows. It reads
+source with `oxc-parser`, an optional peer that the repository names in its own
+`package.json`. `git` must be on the PATH.
+
+| Status | When                                                                                                                                                       |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0      | nothing is refused                                                                                                                                         |
+| 1      | a finding is on no list, the map holds an error, or the list holds a line it may not                                                                       |
+| 2      | it could not judge: an argument, map, `tsconfig`, schema or list it cannot read, no parser, a clone too shallow to hold the base, or a base it cannot find |
+
+A test may ask for the same verdict as data. It throws where the command would
+exit 2:
+
+```ts
+import { checkArchitecture } from "@gokayo43/dev-config/architecture";
+
+import map from "../architecture.ts";
+
+const { passes, refused, errors, problems } = await checkArchitecture({ map });
+```
+
+`root`, `exceptions` and `base` are its other options. Each left out is what the
+command uses: the working directory, `architecture.exceptions.json`, and
+origin's default branch.
+
+The gate judges the files git tracks, as they are on disk. A new file counts
+once it is added to git. A checkout on GitHub needs `fetch-depth: 0`, and there
+`--base "origin/$GITHUB_BASE_REF"` names the branch the pull request targets,
+since a checkout by action sets no `origin/HEAD`.
+
+## The map
+
+`architecture.ts` at the repository's root exports it:
+
+```ts
+import { defineArchitecture } from "@gokayo43/dev-config/architecture";
+
+export default defineArchitecture({
+  outside: [{ paths: ["generated/"], why: "a program writes it" }],
+  tests: ["**/*.test.ts"],
+  base: ["src/base/", "*.config.ts", "architecture.ts"],
+  wiring: ["src/server.ts"],
+  pages: ["src/pages/"],
+  joints: [
+    {
+      file: "src/base/database.ts",
+      may: "src/*/tables.ts",
+      why: "Drizzle's client is made with every table",
+    },
+  ],
+  subjects: {
+    library: { title: "Books and shelves", paths: ["src/library/"], uses: [], tables: ["books"] },
+    desk: {
+      title: "Loans at the desk",
+      paths: ["src/desk/", "src/loans.ts"],
+      uses: ["library"],
+      tables: ["loans"],
+      fronts: ["src/desk/index.ts"],
+      uncut: true,
+    },
+  },
+  reserved: [
+    { file: "src/base/database.ts", by: ["src/*/store.ts"], why: "it opens the database" },
+  ],
+  unreachable: [
+    {
+      from: { directive: "use client" },
+      to: [{ file: "src/base/database.ts" }, { package: "node:*" }],
+      why: "a browser has neither",
+    },
+  ],
+  tables: { reader: "drizzle" },
+});
+```
+
+- A **path pattern** is a folder, which ends in `/`, a file, or a glob with `*`,
+  `**`, `?` or `{a,b}`. Paths are written with `/` and start at the root.
+- **Every TypeScript and JavaScript file has one place.** The pattern that names
+  a file most closely places it: the file named whole, then the pattern with the
+  longer fixed beginning, then the one with more fixed characters. A file no
+  pattern matches is an error of the map, and so is a file two owners name
+  equally closely. A file `tests` matches is a test wherever it lies, and is
+  judged neither as importer nor as imported.
+- `outside` is what the gate leaves alone. Importing such a file is an `unread`.
+- `base` is what everything stands on and `wiring` puts the subjects together,
+  such as a root router. `pages` are the routes of a program that has pages.
+- A **joint** lets one file of the base import what `may` matches. It lifts
+  `base` for that import and nothing else, and one that lifts nothing is an
+  error.
+- A **subject** names the subjects it `uses`, which may form no circle, and the
+  `tables` it owns: a Drizzle table by its name in the database, a Prisma one by
+  its model.
+- A **cut** subject is one folder whose files lie in the parts below. One that
+  is not there yet says `uncut: true`, may span several paths, and names its
+  `fronts`. Without `fronts` every file of it may be imported, and it hands out
+  no table.
+- `reserved` is a module or a package only the files in `by` may import as a
+  value.
+- `unreachable` starts at files, by pattern or by the directive they open with,
+  and says what no chain of run-time imports may lead them to. `node:*` is every
+  module of Node's. The gate does not know that a bundler ends a chain at a
+  file with `"use server"`.
+- `tsconfig` names the file whose `paths` give the aliases, where that is not
+  `tsconfig.json`.
+
+A pattern that matches no file is an error, `tests` and `by` excepted, since a
+misspelt one would switch its rule off.
+
+### Tables
+
+`tables.reader` is `drizzle` or `prisma`. The other fields:
+
+- `schema`: Prisma's schema, a file or a folder; `prisma/schema.prisma` where
+  left out.
+- `base`: tables the base owns. The base alone writes them and anything may
+  read them. Every other table belongs to one subject, and a table with no
+  owner is an error.
+- `helpers`: functions of the program that take a table, and what each does with
+  it. `{ name: "patch", table: { argument: 2 }, does: "write" }` counts
+  arguments from 1. `{ key: "schema" }` takes the table by a key of an argument
+  and `{ columnOf: 1 }` from a column of it. The gate takes `does` at its word,
+  though what Drizzle's and Prisma's own methods do outranks it.
+- `sql`: further functions whose text is SQL.
+- `handlers`: files that work on any table handed to them as the program runs,
+  each with its reason. It lifts their `unread` on tables, never a `read` or a
+  `write`, and one with nothing to lift is an error.
+
+**Nothing in the map excuses a read or a write of another subject's table.**
+
+## The parts of a cut subject
+
+Each is a file or a folder of that name directly in the subject's folder. An
+empty one is left out, and a file in none of them is an error of the map.
+
+| Part      | May import, of its own subject                         |
+| --------- | ------------------------------------------------------ |
+| `doors`   | `steps`, `store`, `client`, `rules`, `tables`, `model` |
+| `steps`   | `store`, `client`, `rules`, `tables`, `model`          |
+| `store`   | `rules`, `tables`, `model`                             |
+| `client`  | `rules`, `tables`, `model`                             |
+| `rules`   | `model`, and types of `tables`                         |
+| `tables`  | `model`                                                |
+| `model`   | nothing                                                |
+| `screens` | `rules`, `model`                                       |
+| `index`   | everything but `doors`, `screens` and `server`         |
+| `server`  | everything but `doors` and `screens`                   |
+
+Every part may import itself. `index`, `server` and `screens` are the
+**fronts**, the files other subjects may import; of a front that is a folder,
+each file directly in it. `index` is for everybody. `server` is for a program
+that also ships code to a browser, and holds what only a server may load.
+`screens` holds components, for pages and other subjects' `screens`.
+
+## The rules
+
+Each finding opens with one of these words.
+
+| Rule          | Refuses                                                                                                                                                                      |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `order`       | an import of a subject that is not in the importer's `uses`                                                                                                                  |
+| `front`       | an import into another subject that lands on no front of it, or on its `screens` from a part that is no screen                                                               |
+| `layer`       | an import inside a cut subject that the table above does not hold                                                                                                            |
+| `pure`        | in `rules` and `model`: the clock or chance, a value import of what is `reserved`, or of a name another subject's front takes from its `doors`, `steps`, `store` or `client` |
+| `door`        | an import of a file in `doors` by anything but the wiring and the subject's own `doors`                                                                                      |
+| `base`        | an import by the base of a subject, a page or the wiring                                                                                                                     |
+| `wiring`      | an import of the wiring by anything else                                                                                                                                     |
+| `pages`       | an import of a page by anything but pages and the wiring                                                                                                                     |
+| `circle`      | each import inside a circle of files that load each other                                                                                                                    |
+| `reserved`    | a value import of what the map reserves, outside the files in `by`                                                                                                           |
+| `unreachable` | a chain of run-time imports the map rules out, printed whole, the shortest one                                                                                               |
+| `write`       | a write of a table outside its owner's `store`, or outside its owner's files where that is uncut; in a cut subject, a name of its own `store` that writes, taken by a door   |
+| `read`        | a read of another subject's table that its front does not hand out                                                                                                           |
+| `lent`        | a table a front hands out that no other subject reads or points a foreign key at                                                                                             |
+| `unread`      | what the gate could not follow, so that it is never silent: see below                                                                                                        |
+
+`order`, `front`, `layer`, `door`, `base`, `wiring` and `pages` count an import
+of a type. `circle`, `reserved`, `unreachable` and `pure` count what is there as
+the program runs, `import()` and `require` with it. A value whose every use is
+in a type is erased by the compiler, and counts as a type.
+
+`pure` follows a name through the front to the file that declares it, so a front
+may hand out steps and rules side by side. A value the front itself makes out of
+a step passes.
+
+### Handing a table out
+
+With Drizzle, a subject hands a table out by exporting it from its front. A
+join on it, `db.query.<table>`, a relation in `with` and its name in SQL are
+then all right for another subject, and none of them is without it.
+
+With Prisma, a model is no object to export. The front exports a named piece: a
+constant or a function whose declared or `satisfies` type is
+`Prisma.<Model>Select`, `Include`, `WhereInput` or an `OrderBy` type. A foreign
+read is right when it has at least one of `select`, `include`, `where` and
+`orderBy`, and each it has is such a piece imported from the owner's front. A
+part written by hand beside a piece is refused, a spread of one with more keys
+among them. SQL text has no piece, so another subject's model in SQL is
+refused, and so is a `findUnique` by a `where`, since its type is no
+`WhereInput`.
+
+Writing is never handed out. The command prints, for each subject, the tables it
+hands out and how many others read each.
+
+### What counts as a write
+
+- Drizzle: `insert`, `update` and `delete` of the table on any receiver. Reads
+  are `from`, the joins, `$count`, `db.query.<table>` and each table a `with`
+  reaches by the declared relations.
+- Prisma: the nine write methods on the model's delegate, on any receiver, and a
+  nested write of a related model inside `data`, `create` or `update`.
+  `connect` and `disconnect` on the side that holds the key set that row's own
+  key, and are no write of the other model.
+- SQL, in tagged templates, in what is given to `execute`, `query`, the raw
+  methods and the map's `sql` functions: `INSERT`, `REPLACE`, `UPDATE`,
+  `DELETE`, `TRUNCATE`, `LOAD DATA`, and `CREATE`, `ALTER`, `DROP` and `RENAME
+  TABLE`. `FROM` and `JOIN` read.
+
+A door reads its store and never writes through it, since a write is a step
+every way in shares. A name of the store writes when its declaration holds a
+write, or uses another name of that store that writes; a name handed on or
+renamed on the way is followed to its declaration. An object or a class is one
+declaration, so one method that writes makes the whole of it a writer, and
+`import * as store` takes every name of the file. The line is `write <door> ->
+<store file>`, with the file that declares the name.
+
+### Unread
+
+- an import that lands on no file, or on one `outside`
+- an `import()` or `require` whose module is worked out as the program runs
+- a table, a delegate or a relational query that is chosen as the program runs,
+  or handed to a function the map's `helpers` do not name
+- part of a Prisma query that may hold a relation and is out of sight
+- SQL the gate cannot classify, or that names a table the program does not
+  declare, such as one of `information_schema`
+- a file that does not parse
+
+The finding names the text the gate stopped at, laid out the same however the
+source is formatted.
+
+## Exceptions
+
+`architecture.exceptions.json`, beside the map, holds what the repository still
+accepts:
+
+```json
+{
+  "lines": ["read src/desk/late.ts -> books"],
+  "redrawn": []
+}
+```
+
+A line is `<rule> <from> -> <to>`, and `lines` is sorted. A finding on no line is
+refused, and so is a line whose finding is gone.
+
+**The list only gets shorter.** It is compared with the list at the merge base
+of HEAD and the base, by default origin's default branch. A line passes only
+where the base's list has one with the same two files, whichever rule it names.
+Files git sees as renamed since are followed to their new names. Any other line
+is refused, however it got there.
+
+- `--shrink` takes out the lines that no longer hold, follows renames, and puts
+  a line under the rule that now names it. It adds none.
+- `--record` writes the list of every finding. The comparison accepts that only
+  where the base has no such file. Keep the file once it is empty: with it gone,
+  a later branch could record a first list again.
+- A map drawn finer finds what a coarser one could not see. For that alone,
+  `redrawn` holds one sentence for each redrawing, and new lines pass only in a
+  change that adds one. Whose word that needs is the repository's own rule.
+- `layer`, `pure` and `door` are never on the list. A subject is marked cut in
+  the change that leaves it none.
+- An error of the map is never on it either, and neither command writes a list
+  while the map has one.
