@@ -193,6 +193,24 @@ describe("the list", () => {
     expect(accepts(listOf([write]), [write], base(listOf([read])))).toBe(false);
   });
 
+  test("two files that swap names keep their lines, though each new name is an old one", () => {
+    const write = findingOf({ rule: "write", from: "b.ts", to: "books" });
+    const swapped: BaseList = {
+      exceptions: listOf([read, write]),
+      renames: new Map([
+        ["a.ts", "b.ts"],
+        ["b.ts", "a.ts"],
+      ]),
+    };
+    const now = [
+      { ...read, from: "b.ts" },
+      { ...write, from: "a.ts" },
+    ];
+    const list = shrunk(listOf([read, write]), now, swapped);
+    expect(list.lines).toEqual(["read b.ts -> books", "write a.ts -> books"]);
+    expect(shrunk(list, now, swapped)).toEqual(list);
+  });
+
   test("one line does not cover a second finding between the same two files", () => {
     const front = findingOf({ rule: "front", from: "a.ts", to: "b.ts" });
     const { refused } = compared(listOf([order]), [order, front], base(listOf([order])));

@@ -157,16 +157,14 @@ export function shrunk(
   base: BaseList,
 ): Exceptions {
   const old = new Set(lines(base.exceptions ?? NONE).map(pairOf));
-  const now = new Set(before(base).map(pairOf));
   const own = lines(listed);
-  // A list this command already rewrote names files as they are now, and a
-  // name may be both one file's old one and another's new one.
-  const isCurrent = own.every((line) => now.has(pairOf(line)) || !old.has(pairOf(line)));
-  const moved = isCurrent
-    ? own
-    : own.map((line) => (old.has(pairOf(line)) ? renamed(line, base.renames) : line));
+  const moved = own.map((line) => (old.has(pairOf(line)) ? renamed(line, base.renames) : line));
   const holds = findings.filter(({ rule }) => !NEVER.has(rule));
-  const mine = accepted(holds, moved);
+  // A list this command already rewrote names files as they are now, and a
+  // name may be both one file's old one and another's new one: the reading
+  // under which more of its lines still hold is the list's own.
+  const [current, followed] = [accepted(holds, own), accepted(holds, moved)];
+  const mine = followed.size > current.size ? followed : current;
   const kept = mayAdd(listed, base)
     ? mine
     : accepted(
