@@ -31,7 +31,7 @@ const NEVER: ReadonlySet<Rule> = new Set(["layer", "pure", "door"]);
 const FILES = ["a.ts", "b.ts", "c.ts", "d.ts"];
 
 const line = record({
-  rule: constantFrom<Rule>("order", "front", "read", "layer"),
+  rule: constantFrom<Rule>("order", "front", "read", "write", "lent", "unread", "layer"),
   from: constantFrom(...FILES),
   to: constantFrom(...FILES, "books"),
 });
@@ -53,14 +53,20 @@ const moved = (each: Line, names: ReadonlyMap<string, string>): Line => ({
   to: names.get(each.to) ?? each.to,
 });
 
-/** Whether each line of a list can be given a line of the base's list of its own, with the same two files: tries every way. */
+const BINDS: ReadonlySet<Rule> = new Set(["read", "write", "lent", "unread"]);
+
+/** Whether a line of the base's list lets one of today's stand: the same two files, and for what is done to a table the same word, or a read where there was a write. */
+function lets(base: Line, now: Line): boolean {
+  if (base.from !== now.from || base.to !== now.to) return false;
+  if (!BINDS.has(base.rule) && !BINDS.has(now.rule)) return true;
+  return base.rule === now.rule || (base.rule === "write" && now.rule === "read");
+}
+
+/** Whether each line of a list can be given a line of the base's list of its own that lets it stand: tries every way. */
 function mapsInto(list: readonly Line[], base: readonly Line[]): boolean {
   const [first, ...rest] = list;
   if (first === undefined) return true;
-  return base.some(
-    (each, at) =>
-      each.from === first.from && each.to === first.to && mapsInto(rest, base.toSpliced(at, 1)),
-  );
+  return base.some((each, at) => lets(each, first) && mapsInto(rest, base.toSpliced(at, 1)));
 }
 
 const accepts = (listed: Exceptions, findings: readonly Finding[], base: BaseList): boolean =>
@@ -138,6 +144,34 @@ test("a branch that only gives files other names passes once shrunk", () => {
   );
 });
 
+// The lists this grades are nearly always one line apart, so a pair the base
+// holds a read of and a branch a write of is met in most runs.
+test("a list whose sentences are only reworded accepts no line the base does not let stand, and a read never lets a write in", () => {
+  const word = constantFrom("the desk was cut", "The desk was cut.", "the shelves were cut", " ");
+  const sentences = uniqueArray(word, { maxLength: 3 });
+  const table = record({
+    rule: constantFrom<Rule>("read", "write"),
+    from: constantFrom("a.ts", "b.ts"),
+    to: constantFrom("books", "loans"),
+  });
+  const tables = uniqueArray(table, { minLength: 1, maxLength: 4, selector: lineOf });
+  check(
+    property(tables, tables, sentences, sentences, (before, listed, had, has) => {
+      const grew =
+        has.filter((each) => each.trim() !== "").length >
+        had.filter((each) => each.trim() !== "").length;
+      const base: BaseList = { exceptions: listOf(before, had), renames: new Map() };
+      const findings = listed.map(findingOf);
+      expect(accepts(listOf(listed, has), findings, base)).toBe(grew || mapsInto(listed, before));
+      const { lines: left } = shrunk(listOf(before, has), findings, base);
+      const isNew = (now: Line): boolean => !before.some((each) => lets(each, now));
+      const leaked = listed.filter((each) => isNew(each) && left.includes(lineOf(each)));
+      expect(grew ? [] : leaked).toEqual([]);
+    }),
+    { numRuns: 1000 },
+  );
+});
+
 describe("the list", () => {
   const read = findingOf({ rule: "read", from: "a.ts", to: "books" });
   const order = findingOf({ rule: "order", from: "a.ts", to: "b.ts" });
@@ -148,6 +182,15 @@ describe("the list", () => {
     const list = shrunk(listOf([order]), [front], base(listOf([order])));
     expect(list.lines).toEqual(["front a.ts -> b.ts"]);
     expect(compared(list, [front], base(listOf([order])))).toEqual({ refused: [], problems: [] });
+  });
+
+  test("a write that became a read is the same exception, and a read that became a write is none", () => {
+    const write = findingOf({ rule: "write", from: "a.ts", to: "books" });
+    const list = shrunk(listOf([write]), [read], base(listOf([write])));
+    expect(list.lines).toEqual(["read a.ts -> books"]);
+    expect(compared(list, [read], base(listOf([write])))).toEqual({ refused: [], problems: [] });
+    expect(shrunk(listOf([read]), [write], base(listOf([read]))).lines).toEqual([]);
+    expect(accepts(listOf([write]), [write], base(listOf([read])))).toBe(false);
   });
 
   test("one line does not cover a second finding between the same two files", () => {
@@ -178,6 +221,8 @@ describe("the list", () => {
         base(had),
       ),
     ).toBe(true);
+    const reworded = { lines: [lineOf(read)], redrawn: ["The desk was cut from the books."] };
+    expect(accepts(reworded, [read], base(had))).toBe(false);
   });
 
   test.each([

@@ -3,6 +3,7 @@
  * it is held against the findings of today and against the list the branch
  * started from.
  */
+import { byCodeUnit } from "../.github/actions/_lib/gate.ts";
 import { type Finding, lineOf, type Rule, RULES } from "./findings.ts";
 import { grouped } from "./walks.ts";
 
@@ -25,8 +26,9 @@ export interface BaseList {
 }
 
 /** Rules a subject that is marked cut has met once and for all. */
-const NEVER: ReadonlySet<string> = new Set<Rule>(["layer", "pure", "door"]);
-const KNOWN: ReadonlySet<string> = new Set(RULES);
+const NEVER: ReadonlySet<Rule> = new Set(["layer", "pure", "door"]);
+/** Rules whose word is what a line accepts: a read is no write of the same table. */
+const BINDS: ReadonlySet<Rule> = new Set(["read", "write", "lent", "unread"]);
 
 interface Line {
   readonly rule: Rule;
@@ -35,10 +37,11 @@ interface Line {
 }
 
 function parsed(line: string): Line | undefined {
-  const [, rule, from, to] = /^(\S+) (.+?) -> ([\s\S]+)$/.exec(line) ?? [];
-  return rule !== undefined && from !== undefined && to !== undefined && KNOWN.has(rule)
-    ? { rule, from, to }
-    : undefined;
+  const [, word, from, to] = /^(\S+) (.+?) -> ([\s\S]+)$/.exec(line) ?? [];
+  const rule = RULES.find((each) => each === word);
+  return rule === undefined || from === undefined || to === undefined
+    ? undefined
+    : { rule, from, to };
 }
 
 const pairOf = ({ from, to }: Pick<Line, "from" | "to">): string => `${from}\n${to}`;
@@ -51,21 +54,43 @@ function renamed(line: Line, renames: BaseList["renames"]): Line {
   };
 }
 
-function counted(lines: readonly Line[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const line of lines) counts.set(pairOf(line), (counts.get(pairOf(line)) ?? 0) + 1);
-  return counts;
+/** The lines of the base's list, each file under the name it has now. */
+const before = ({ exceptions = NONE, renames }: BaseList): Line[] =>
+  lines(exceptions).map((line) => renamed(line, renames));
+
+/** Whether a line of a list still accepts the same breach once it is worded otherwise. */
+function rewords(one: Line, other: Line): boolean {
+  if (BINDS.has(one.rule) || BINDS.has(other.rule)) {
+    return one.rule === "write" && other.rule === "read";
+  }
+  return one.rule !== other.rule;
+}
+
+/** Those of `wanted` that a list accepts, each by a line of its own: the one that says the same first, then one that rewords to it. */
+function accepted(wanted: readonly Line[], list: readonly Line[]): Set<string> {
+  const left = grouped(list, pairOf, (line) => line);
+  const found = new Set<string>();
+  const take = (line: Line, covers: (one: Line) => boolean): void => {
+    const here = left.get(pairOf(line)) ?? [];
+    const at = found.has(lineOf(line)) ? -1 : here.findIndex(covers);
+    if (at === -1) return;
+    here.splice(at, 1);
+    found.add(lineOf(line));
+  };
+  for (const line of wanted) take(line, (one) => one.rule === line.rule);
+  for (const line of wanted) take(line, (one) => rewords(one, line));
+  return found;
 }
 
 const lines = ({ lines: written }: Exceptions): Line[] =>
   written.map(parsed).filter((line) => line !== undefined);
 
-/** Whether this change records a map drawn finer, or a first list, and so may add lines. */
+const sentences = ({ redrawn }: Exceptions): number =>
+  new Set(redrawn.map((each) => each.trim()).filter((each) => each !== "")).size;
+
+/** Whether this change records a map drawn finer, by one sentence more than the base has, or a first list, and so may add lines. */
 export function mayAdd(listed: Exceptions, base: BaseList): boolean {
-  const { exceptions } = base;
-  return (
-    exceptions === undefined || listed.redrawn.some((each) => !exceptions.redrawn.includes(each))
-  );
+  return base.exceptions === undefined || sentences(listed) > sentences(base.exceptions);
 }
 
 /** What is wrong with the list, and the findings it does not cover. */
@@ -84,10 +109,7 @@ export function compared(
   const problems: string[] = [];
   const found = new Set(findings.map(lineOf));
   const on = new Set(listed.lines);
-  const room =
-    base.exceptions === undefined || mayAdd(listed, base)
-      ? undefined
-      : counted(lines(base.exceptions).map((line) => renamed(line, base.renames)));
+  const old = mayAdd(listed, base) ? undefined : accepted(lines(listed), before(base));
   let last: string | undefined;
   for (const written of listed.lines) {
     if (last === written) {
@@ -117,10 +139,7 @@ export function compared(
       problems.push(`\`${written}\` no longer occurs: ${SHRINK}, which takes it out`);
       continue;
     }
-    if (room === undefined) continue;
-    const left = room.get(pairOf(line)) ?? 0;
-    room.set(pairOf(line), left - 1);
-    if (left <= 0) {
+    if (old?.has(written) === false) {
       problems.push(
         `\`${written}\` is not in the list this branch started from, and the list only shrinks: correct the code and take the line out; a map drawn finer says so with a sentence in \`redrawn\``,
       );
@@ -129,8 +148,7 @@ export function compared(
   return { refused: findings.filter((finding) => !on.has(lineOf(finding))), problems };
 }
 
-const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-const sorted = (written: Iterable<string>): string[] => [...new Set(written)].toSorted(byText);
+const sorted = (written: Iterable<string>): string[] => [...new Set(written)].toSorted(byCodeUnit);
 
 /** The list with what no longer holds taken out, files under their new names, and each line under the rule that now names it. */
 export function shrunk(
@@ -138,9 +156,8 @@ export function shrunk(
   findings: readonly Finding[],
   base: BaseList,
 ): Exceptions {
-  const before = base.exceptions === undefined ? [] : lines(base.exceptions);
-  const old = new Set(before.map(pairOf));
-  const now = counted(before.map((line) => renamed(line, base.renames)));
+  const old = new Set(lines(base.exceptions ?? NONE).map(pairOf));
+  const now = new Set(before(base).map(pairOf));
   const own = lines(listed);
   // A list this command already rewrote names files as they are now, and a
   // name may be both one file's old one and another's new one.
@@ -148,20 +165,14 @@ export function shrunk(
   const moved = isCurrent
     ? own
     : own.map((line) => (old.has(pairOf(line)) ? renamed(line, base.renames) : line));
-  const was = new Set(moved.map(lineOf));
-  const byPair = grouped(
-    findings.filter(({ rule }) => !NEVER.has(rule)),
-    pairOf,
-    lineOf,
-  );
-  const kept: string[] = [];
-  for (const [pair, many] of counted(moved)) {
-    const room = mayAdd(listed, base) ? many : Math.min(many, now.get(pair) ?? 0);
-    const here = byPair.get(pair) ?? [];
-    const same = here.filter((line) => was.has(line));
-    const reworded = here.filter((line) => !was.has(line));
-    kept.push(...[...same, ...reworded].slice(0, room));
-  }
+  const holds = findings.filter(({ rule }) => !NEVER.has(rule));
+  const mine = accepted(holds, moved);
+  const kept = mayAdd(listed, base)
+    ? mine
+    : accepted(
+        holds.filter((line) => mine.has(lineOf(line))),
+        before(base),
+      );
   return { lines: sorted(kept), redrawn: listed.redrawn };
 }
 
