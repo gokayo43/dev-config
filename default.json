@@ -66,7 +66,7 @@
     },
     {
       "description": "dev-config's bun-tools runs one Bun, which npm holds as one package per platform. The packages move together, or people on two systems lint, format and type-check with two versions. A new Bun can find or format something it did not before, so the PR waits for a reader.",
-      "matchPackageNames": ["/^@oven\\/bun-/"],
+      "matchPackageNames": ["@oven/bun-*"],
       "groupName": "bun-tools",
       "automerge": false
     },
