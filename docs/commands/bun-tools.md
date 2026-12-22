@@ -42,6 +42,19 @@ and that signal's number. Three statuses are `bun-tools`' own:
 | 126    | Bun's program is installed and does not start                |
 | 127    | the package that holds Bun for this machine is not installed |
 
+## Where it differs from oxlint
+
+Measured with Bun 1.5.0 against oxlint 1.94 and oxlint-tsgolint 7.0.2007.
+
+- A `disable-next-line` for `typescript/no-unsafe-type-assertion` does nothing
+  above an expression that starts on that line and carries its `as` on a later
+  one. The finding is reported and the directive is reported as unused
+  ([oven-sh/bun#50853](https://github.com/oven-sh/bun/issues/50853)). A
+  `/* oxlint-disable … -- reason */` before the statement and a
+  `/* oxlint-enable … */` after it work.
+- Two React judgements stay silent on a prop with a field named `current`, as
+  [the README](../../README.md#what-the-react-compiler-declines-to-optimize) says.
+
 ## Where the program comes from
 
 This package names Bun's program for Linux, macOS and Windows in its
