@@ -1,15 +1,15 @@
 import { i as messageOf, r as hasCode, t as linked } from "./file-lock-DuySa0h0.js";
 import { must } from "./narrowing.js";
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
-import { constants, release } from "node:os";
-import { join, posix, relative, resolve } from "node:path";
-import { chmod, mkdir, mkdtemp, open, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
+import { constants as constants$1, release, tmpdir } from "node:os";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
+import { access, chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as setTimeout$1 } from "node:timers/promises";
-import { once } from "node:events";
-import { createConnection } from "node:net";
 import { text } from "node:stream/consumers";
+import { once } from "node:events";
+import { createConnection, createServer } from "node:net";
 // docker.ts
 /** The `docker` command line, as every module here runs it, under Bun and under Node. */
 /** Docker could not be reached at all, which a caller may tell apart from a Docker call that failed. */
@@ -26,7 +26,7 @@ async function ended(child) {
 	return await new Promise((resolve, reject) => {
 		child.once("error", reject);
 		child.once("exit", (code, signal) => {
-			resolve(signal === null ? Number(code) : 128 + constants.signals[signal]);
+			resolve(signal === null ? Number(code) : 128 + constants$1.signals[signal]);
 		});
 	});
 }
@@ -79,6 +79,111 @@ async function inspectedImage(image, format) {
 	]);
 	return await docker(inspect);
 }
+// run-folder.ts
+/**
+* A folder of one run, where a server's socket has a short path whatever the
+* caller's own folders are called.
+*
+* It stands in the system's temporary folder, and the run listens on a socket
+* in it for as long as its process lives. The kernel refuses a connection to
+* that from the moment the process is gone, SIGKILL included and in whatever
+* pid namespace it ran, and takes one for a process whose event loop is
+* blocked. So each start asks at the folders it finds there and removes those
+* where nobody listens.
+*
+* Between the making of a folder and the listening in it, it looks like one
+* whose run is gone. It therefore has a name no start looks for until its run
+* listens; a socket goes on answering once its folder is renamed.
+*/
+/** What Linux holds of a socket's path: `sun_path` is 108 bytes, its closing zero included. */
+const SOCKET_PATH_BYTES = 107;
+/** How a folder's name begins, before the six letters and digits of `mkdtemp`: once its run listens, and until then. */
+const NAME$1 = "run-container-";
+const UNFINISHED = "run-container.";
+const FORM = /^run-container-[0-9A-Za-z]{6}$/;
+/** The socket a run listens on. Its path is shorter than that of any server's socket, `s/x`, so it fits where those do. */
+const LISTENER = "up";
+/** Resolves where a server listens on the socket, and rejects with the system's error where none does. */
+async function reached(socket) {
+	const connection = createConnection(socket);
+	try {
+		await once(connection, "connect");
+	} finally {
+		connection.destroy();
+	}
+}
+/** The folder to make a run's folder in: the temporary one, or `/tmp` where the path of a socket would not fit in that. */
+async function roomFor(socket) {
+	const bytesIn = (root) => Buffer.byteLength(join(root, `${NAME$1}XXXXXX`, socket));
+	const own = resolve(tmpdir());
+	if (bytesIn(own) <= SOCKET_PATH_BYTES) return own;
+	if (bytesIn("/tmp") <= SOCKET_PATH_BYTES && await isOpen("/tmp")) return "/tmp";
+	throw new Error(`the path of the socket ${basename(socket)} is ${bytesIn(own)} bytes in ${own}, Linux allows ${SOCKET_PATH_BYTES}, and /tmp has no room for it either: give a shorter \`TMPDIR\` or a shorter name in \`socket\``);
+}
+async function isOpen(folder) {
+	return await access(folder, constants.R_OK | constants.W_OK | constants.X_OK).then(() => true, () => false);
+}
+/**
+* Whether a folder is this user's and nobody listens in it. One without the
+* socket is a removal that was cut short, since a folder has the name only with
+* its listener there. Any other failure to ask is no answer, and the folder
+* stays. Bun reports a full queue as a refusal too, which takes 512 starts while
+* one run's event loop is blocked.
+*/
+async function isLeft(folder) {
+	const about = await lstat(folder);
+	if (!about.isDirectory() || about.uid !== process.geteuid?.()) return false;
+	try {
+		await reached(join(folder, LISTENER));
+		return false;
+	} catch (error) {
+		return hasCode(error, "ECONNREFUSED") || hasCode(error, "ENOENT");
+	}
+}
+/** Removes the folders of runs that are gone, one at a time: Bun reports a process out of file descriptors as a refusal. */
+async function sweep$1(root) {
+	for (const name of await readdir(root)) {
+		if (!FORM.test(name)) continue;
+		const found = join(root, name);
+		try {
+			if (await isLeft(found)) await rm(found, {
+				recursive: true,
+				force: true
+			});
+		} catch {}
+	}
+}
+/**
+* Makes a folder in which `socket`, a path relative to it, is one a client can
+* connect to, and removes what runs that are gone have left. `between` runs
+* where the folder is made and nobody listens in it yet, which is where a race
+* probe holds a start.
+*/
+async function runFolder(socket, between = async () => {}) {
+	const root = await roomFor(socket);
+	await sweep$1(root);
+	await using made = new AsyncDisposableStack();
+	const server = createServer((asker) => void asker.destroy());
+	made.defer(() => void server.close());
+	const unfinished = await mkdtemp(join(root, UNFINISHED));
+	let path = unfinished;
+	made.defer(async () => await rm(path, {
+		recursive: true,
+		force: true
+	}));
+	await between();
+	server.listen(join(unfinished, LISTENER));
+	await once(server, "listening");
+	server.unref();
+	const finished = join(root, `${NAME$1}${unfinished.slice(-6)}`);
+	await rename(unfinished, finished);
+	path = finished;
+	const kept = made.move();
+	return {
+		path,
+		[Symbol.asyncDispose]: async () => await kept.disposeAsync()
+	};
+}
 // container.ts
 /**
 * A container that lives exactly as long as the process that started it, and
@@ -98,8 +203,6 @@ const POLL_MS = 200;
 const DEADLINE_MS = 12e4;
 const REMOVAL_MS = 3e4;
 const FAILURE_BYTES = 65536;
-/** What Linux holds of a socket's path: `sun_path` is 108 bytes, its closing zero included. */
-const SOCKET_PATH_BYTES = 107;
 /**
 * Where a container has the packed data: a file it fills when it packs, and
 * reads when it unpacks. It is not compressed: with 20 runnable processes a
@@ -185,18 +288,13 @@ function bindMount(host, container, ...options) {
 		...options
 	].map((field) => `"${field.replaceAll("\"", "\"\"")}"`).join(",")}`;
 }
-/** Refuses a path no client on this machine could connect to; the short one inside the container would still work. */
-function requireShortPath(socket) {
-	const bytes = Buffer.byteLength(socket);
-	if (bytes > SOCKET_PATH_BYTES) throw new Error(`the socket path ${socket} is ${bytes} bytes and Linux allows ${SOCKET_PATH_BYTES}: give a shorter \`scratch\``);
-}
 /**
 * A file with no name, for the container's output: it takes the output of a
 * container whose starter blocks its event loop, where a full pipe would stop
 * the server, and it is gone with the last process that holds it.
 */
 function unnamedFile(folder) {
-	const path = join(folder, "output");
+	const path = join(folder, `run-container-${randomUUID()}`);
 	const fd = openSync(path, "wx+", 384);
 	unlinkSync(path);
 	return fd;
@@ -215,13 +313,10 @@ function lastLines(fd) {
 * `ready` that resolved without the server never passes for a live one.
 */
 async function requireListener(socket) {
-	const connection = createConnection(socket);
 	try {
-		await once(connection, "connect");
+		await reached(socket);
 	} catch (error) {
 		throw new Error("`ready` resolved, but no server listens on the socket", { cause: error });
-	} finally {
-		connection.destroy();
 	}
 }
 /** Resolves once `ms` have passed, and holds no script open once it is disposed. */
@@ -280,28 +375,29 @@ async function untilRemoved(name) {
 }
 async function madePlace(input) {
 	await using made = new AsyncDisposableStack();
-	const own = await mkdtemp(join(resolve(input.scratch), "r-"));
-	made.defer(async () => await rm(own, {
+	const beneath = join("s", posix.basename(input.socket));
+	const own = made.use(await runFolder(beneath));
+	const socket = join(own.path, beneath);
+	const mounted = dirname(socket);
+	await mkdir(mounted);
+	made.defer(async () => await rm(mounted, {
 		recursive: true,
 		force: true
 	}));
-	const folder = join(own, "s");
-	const socket = join(folder, posix.basename(input.socket));
-	requireShortPath(socket);
-	const output = unnamedFile(own);
+	await chmod(mounted, 511);
+	const output = unnamedFile(resolve(input.scratch));
 	made.defer(() => closeSync(output));
-	await mkdir(folder);
-	await chmod(folder, 511);
 	const kept = made.move();
 	return {
-		folder,
+		folder: own.path,
+		mounted,
 		socket,
 		output,
 		[Symbol.asyncDispose]: async () => await kept.disposeAsync()
 	};
 }
 /** The one `docker run`, whose container lives until the stdin of the client answered here closes. */
-function run({ id, command, socket, env, tmpfs, files }, packs, name, { folder, output }) {
+function run({ id, command, socket, env, tmpfs, files }, packs, name, { mounted, output }) {
 	const inside = posix.dirname(socket);
 	const client = spawn("docker", [
 		"run",
@@ -313,7 +409,7 @@ function run({ id, command, socket, env, tmpfs, files }, packs, name, { folder, 
 		...Object.keys(env).map((variable) => `--env=${variable}`),
 		...Object.entries(tmpfs).map(([path, size]) => `--tmpfs=${path}:size=${size}`),
 		...Object.entries(files).map(([path, host]) => bindMount(host, path, "readonly")),
-		bindMount(folder, inside),
+		bindMount(mounted, inside),
 		...packs === void 0 ? [] : [bindMount(packs.into, PACKED)],
 		"--entrypoint=sh",
 		id,
@@ -361,7 +457,7 @@ async function started(container, finish = async () => void 0, packs) {
 		await end();
 		await untilRemoved(name);
 	});
-	const { socket, output } = place;
+	const { folder, socket, output } = place;
 	const failure = await untilReady(container, socket, exited) ?? await finish({
 		socket,
 		stdin,
@@ -377,6 +473,7 @@ async function started(container, finish = async () => void 0, packs) {
 	return {
 		name,
 		socket,
+		folder,
 		[Symbol.asyncDispose]: async () => await running.disposeAsync()
 	};
 }
@@ -653,10 +750,10 @@ async function startedPrepared(container, prepared) {
 * `prepared-data.ts`.
 */
 /**
-* Starts one container and answers its name and its socket once `ready` has
-* resolved. The container ends when it is disposed or when this process ends,
-* however it ends. Rejects, with the container's last output and nothing left
-* behind, where it ends or the deadline passes before it is ready.
+* Starts one container and answers its name, its socket and the run's own folder
+* once `ready` has resolved. The container ends when it is disposed or when this
+* process ends, however it ends. Rejects, with the container's last output and
+* nothing left behind, where it ends or the deadline passes before it is ready.
 */
 async function startRunContainer(input) {
 	const { prepared, ...own } = input;

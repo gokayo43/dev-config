@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { constants } from "node:os";
+import { constants as constants$1 } from "node:os";
 import { dirname, join } from "node:path";
 // bun-tools.ts
 /**
@@ -102,5 +102,5 @@ const tool = spawn(program, [
 ], { stdio: "inherit" });
 tool.on("error", (error) => stop(`${program}: ${error.message}`, CANNOT_RUN));
 tool.on("exit", (code, signal) => {
-	process.exitCode = code ?? 128 + (signal === null ? 0 : constants.signals[signal]);
+	process.exitCode = code ?? 128 + (signal === null ? 0 : constants$1.signals[signal]);
 });

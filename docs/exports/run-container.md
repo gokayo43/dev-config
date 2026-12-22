@@ -40,7 +40,7 @@ const pool = createPool({ socketPath: database.socket, user: "root", password })
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `image`      | the image, pulled first where the machine does not have it                                                                                    |
 | `socket`     | the path inside the container where the server makes its socket; its folder is mounted from this machine, so it holds nothing the image needs |
-| `scratch`    | an existing folder on this machine that is the caller's own; keep its path short ([below](#the-socket))                                       |
+| `scratch`    | an existing folder on this machine that is the caller's own; the disk under it holds the container's output until it ends                     |
 | `ready`      | handed the socket's path on this machine; resolves once the server answers, rejects while it does not yet                                     |
 | `command`    | the arguments after the image's own entrypoint; the image's own arguments where absent                                                        |
 | `env`        | the container's variables, handed over through docker's environment, so no value is on a command line                                         |
@@ -49,9 +49,11 @@ const pool = createPool({ socketPath: database.socket, user: "root", password })
 | `prepared`   | data that is built once on a machine and kept for later runs ([below](#prepared-data))                                                        |
 | `deadlineMs` | how long the container may take to be ready, two minutes where absent; a pull of the image does not count                                     |
 
-It answers `{ name, socket }`, the container's name and the socket's path on this
-machine, and disposes with `await using`. Disposal returns once the container,
-its volumes and its folder are gone.
+It answers `{ name, socket, folder }`, and disposes with `await using`. `name` is
+the container's name and `socket` the socket's path on this machine. `folder` is
+the run's own folder, which `socket` stands under: a program that is handed the
+address of a server can check there that it is one of its own run. Disposal
+returns once the container, its volumes and that folder are gone.
 
 ## How it ends
 
@@ -60,17 +62,27 @@ line of `sh`, runs the image's own entrypoint and ends when that stdin closes,
 which the kernel does whenever the starting process ends, SIGKILL included. The
 server is killed rather than shut down, because its data goes with it, and Docker
 removes the container and its volumes. No other process, later run or shared
-cleaner is involved, one run's end never touches another's container, and no
-container holds Docker's own socket.
+cleaner is needed for that, one run's end never touches another's container, and
+no container holds Docker's own socket.
 
 That line of `sh` is process 1 of the container, so the image's entrypoint is
 not.
 
-A run that is killed leaves two empty folders in `scratch`, one in the other, for
-the caller to clear by its own rule. The inner one may belong to the image's own
-user, and the caller can still remove it.
+A run that is killed, or ends without disposing, leaves nothing in `scratch`, and
+its folder `run-container-XXXXXX` in the temporary folder. The next start of the
+same user removes that, from whatever checkout, as long as it uses the same
+temporary folder. A folder of a run that still lives stays: each run listens on a
+socket of its own there, `up`, and the next start removes only a folder where the
+kernel refuses a connection to that. A run whose event loop is blocked answers
+there too, for the first 512 starts that ask while it is.
 
-One case leaves more. `docker run` makes a container and then starts it, some
+A run that is killed as it makes its folder, before it listens in it, leaves one
+named `run-container.XXXXXX`, with a dot and with nothing in it but at most that
+socket. No start removes it, since it looks the same as the folder of a run that
+is starting at that moment. It stays until the system clears its temporary
+folder, and can be removed by hand whenever no run is starting.
+
+One case leaves a container. `docker run` makes one and then starts it, some
 tenths of a second later, or longer on a busy machine. Where the starting process
 **and** its `docker` client are both killed between the two, Docker keeps a
 container that never ran, and the volume it made for it. This lists them, and
@@ -94,11 +106,18 @@ reaches its database like any other.
   `redis-server --port 0 --unixsocket /run/sockets/redis.sock --unixsocketperm 777`.
   Redis opens its socket to its own user alone without that last option. Postgres
   makes `/var/run/postgresql/.s.PGSQL.5432` without being told.
-- **Other users of the machine cannot reach it.** The folder is inside one only
-  its owner can enter.
-- **Its path on this machine has at most 107 bytes**, which is Linux's limit. A
-  longer one is refused before anything starts, with its length. The starter adds
-  12 bytes and the socket's name to `scratch`.
+- **Other users of the machine cannot reach it.** It stands in the run's folder,
+  which only its owner can enter.
+- **Its path on this machine is short, whatever `scratch` is called.** Linux
+  allows 107 bytes. The run's folder is made in the system's temporary folder,
+  which `TMPDIR` names and which is `/tmp` otherwise, and the starter adds 24 bytes
+  and the socket's name to its path. Where that is too long, the folder is made in
+  `/tmp`. Where it does not fit there either, the start is refused before a
+  container is made, and asks for a shorter `TMPDIR` or a shorter name in `socket`.
+- **Docker has to see the same temporary folder**, since it mounts the socket's
+  folder from there. One installed by snap has a `/tmp` of its own, and so has a
+  job in a container that uses the Docker outside it, and there the mount fails
+  or no socket appears. Set `TMPDIR` to a folder that both see at the same path.
 - **Docker has to run on this machine's own kernel**, since a socket file does
   not cross into a virtual machine. That is Docker Engine on Linux. Docker
   Desktop and a Docker on another host are refused, and so are macOS and
@@ -261,4 +280,4 @@ A name in `env` that the `docker` client reads itself, such as `DOCKER_HOST`,
 It runs under Bun, and under Node 24 or later, which is the first with
 `await using`. The specifier resolves to `dist/run-container.js`, because node
 refuses to strip types under `node_modules`; the source is
-`run-container.ts`, `container.ts` and `prepared-data.ts`.
+`run-container.ts`, `container.ts`, `run-folder.ts` and `prepared-data.ts`.

@@ -15,10 +15,10 @@ export interface RunContainerInput extends ContainerInput {
 }
 
 /**
- * Starts one container and answers its name and its socket once `ready` has
- * resolved. The container ends when it is disposed or when this process ends,
- * however it ends. Rejects, with the container's last output and nothing left
- * behind, where it ends or the deadline passes before it is ready.
+ * Starts one container and answers its name, its socket and the run's own folder
+ * once `ready` has resolved. The container ends when it is disposed or when this
+ * process ends, however it ends. Rejects, with the container's last output and
+ * nothing left behind, where it ends or the deadline passes before it is ready.
  */
 export async function startRunContainer(input: RunContainerInput): Promise<RunContainer> {
   const { prepared, ...own } = input;
