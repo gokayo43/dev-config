@@ -15,7 +15,7 @@ import { createConnection } from "mysql2/promise";
 import { must, rejectionOf } from "../narrowing.ts";
 import { startRunContainer } from "../run-container.ts";
 import { heard } from "./proc-reading.ts";
-import { millisecondsUntil, REDIS, redisAnswers } from "./run-container-starter.ts";
+import { millisecondsUntil, REDIS, redisAnswers } from "./run-container-fixture.ts";
 import { scratch } from "./tree.ts";
 
 const STARTER = join(import.meta.dir, "run-container-starter.ts");
@@ -110,6 +110,7 @@ describe("a container ends with the process that started it", () => {
     first.child.kill("SIGKILL");
     const ms = await millisecondsUntil(async () => (await containers(killed.id)).length === 0);
     process.stdout.write(`gone ${ms} ms after SIGKILL\n`);
+    expect(ms).toBeLessThan(10_000);
     expect(await filesUnder(killed.sockets)).toEqual([]);
     await millisecondsUntil(async () => (await volumesLeft(killed.volumes)).length === 0);
 
@@ -147,7 +148,8 @@ describe("a container ends with the process that started it", () => {
 
 describe("a started container", () => {
   // Redis declares a volume no tmpfs covers here. Kills a network, a folder
-  // others can enter, a disposal that returns before Docker is done, one that
+  // others can enter, a disposal that returns before Docker is done, which the
+  // paused container cannot be before the case lets it go on, one that
   // leaves the volume or the folder, and a limit of one byte less.
   test("has a socket at the longest path and no network, and leaves nothing once disposal returns", async () => {
     const folder = await deepFor(107);
@@ -159,8 +161,11 @@ describe("a started container", () => {
     const volumes = await volumesOf(redis.id);
     expect(volumes).toHaveLength(1);
 
-    await redis[Symbol.asyncDispose]();
-    expect(await containers(redis.id)).toEqual([]);
+    await lines("docker", "pause", redis.id);
+    const left = redis[Symbol.asyncDispose]().then(async () => await containers(redis.id));
+    expect(await containers(redis.id)).toHaveLength(1);
+    await lines("docker", "unpause", redis.id);
+    expect(await left).toEqual([]);
     expect(await volumesLeft(volumes)).toEqual([]);
     expect(await readdir(folder)).toEqual([]);
   });
