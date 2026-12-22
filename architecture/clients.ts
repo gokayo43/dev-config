@@ -7,7 +7,8 @@ import type { Node } from "oxc-parser";
 import { type At, boundNames, type Module } from "./facts.ts";
 import { bare, calledName, type Binding, isFunction, keyOf, scopeWithin } from "./syntax.ts";
 import type { Types, Typing } from "./types.ts";
-import type { Found, Values } from "./values.ts";
+import type { Found } from "./answers.ts";
+import type { Values } from "./values.ts";
 
 const NAMES = "prisma|tx|trx|db|database|client|orm";
 const CLIENT = new RegExp(`^(?:get|use|create|make)?(?:${NAMES})$`, "i");

@@ -17,7 +17,8 @@ import {
   type Scope,
   walk,
 } from "./syntax.ts";
-import type { Found, Values } from "./values.ts";
+import type { Found } from "./answers.ts";
+import type { Values } from "./values.ts";
 
 /** What either reader is handed: the files that are judged, opened as it asks for them. */
 export interface Program {

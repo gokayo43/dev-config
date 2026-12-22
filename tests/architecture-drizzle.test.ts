@@ -458,6 +458,11 @@ describe("SQL as text", () => {
       ["write loans"],
     ],
     [
+      "a text written out of itself",
+      'let late = "late"; late = `${late} AND ${late}`; late += late; pool.execute("DELETE FROM loans WHERE " + late);',
+      ["write loans"],
+    ],
+    [
       "a text out of sight",
       "const f = (job) => pool.query(job.statement);",
       ["unread job.statement"],

@@ -5,7 +5,7 @@
  * of uses that reach no row.
  */
 import { describe, expect, test } from "bun:test";
-import { array, constantFrom, oneof, property, tuple } from "fast-check";
+import { array, constantFrom, integer, oneof, property, tuple } from "fast-check";
 
 import { check } from "../property.ts";
 import { seen } from "./architecture-library.ts";
@@ -98,6 +98,7 @@ const HANDLED = [
   "const { delete: drop } = db; drop(□);",
   "const one = □; run(one);",
   "let one; one = □; db.delete(one);",
+  "let one; one = one.next(□); run(one);",
   "for (const each of □) db.delete(each);",
   "for (const each in □) db.delete(□[each]);",
   "const list = []; list.push(□); run(list);",
@@ -166,4 +167,41 @@ describe("a table, a list of tables, a client's queries or a delegate", () => {
       for (const start of starts) expect(found(held, `run(${put(use, start)});`)).toEqual([]);
     },
   );
+});
+
+/** Ways to give one name what another holds, in a knot where that may lead back to the first. */
+const GIVEN = [
+  "■ = □;",
+  "■ = ■ ?? □;",
+  "■ = late ? ■ : □;",
+  "■ = ({ a: □ }).a;",
+  "■ = ({ ...{ a: □, b: ■ } }).a;",
+];
+const NAMES = 6;
+
+describe("names given out of each other", () => {
+  test("hold a table exactly where a chain of them leads to it", () => {
+    const name = integer({ min: 0, max: NAMES - 1 });
+    check(
+      property(
+        array(tuple(name, name, constantFrom(...GIVEN)), { maxLength: 30 }),
+        name,
+        (given, asked) => {
+          const reached = new Set([0]);
+          for (const _ of given) {
+            for (const [to, from] of given) if (reached.has(from)) reached.add(to);
+          }
+          const source = [
+            `let ${Array.from({ length: NAMES }, (_, each) => `n${each}`).join(", ")};`,
+            "n0 = books;",
+            ...given.map(([to, from, how]) => put(how, `n${from}`).replaceAll("■", `n${to}`)),
+            `db.delete(n${asked});`,
+          ].join("\n");
+          const isWritten = found("table", source).includes("write books");
+          expect({ source, isWritten }).toEqual({ source, isWritten: reached.has(asked) });
+        },
+      ),
+      { numRuns: 300 },
+    );
+  });
 });

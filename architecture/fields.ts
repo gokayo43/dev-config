@@ -3,7 +3,8 @@ import { type At } from "./facts.ts";
 import { bare, isFunction, keyOf, said, scopeWithin } from "./syntax.ts";
 import { isNothing } from "./tables.ts";
 import type { Types } from "./types.ts";
-import type { Found, Values } from "./values.ts";
+import type { Found } from "./answers.ts";
+import type { Values } from "./values.ts";
 
 export interface Field {
   readonly key: string;

@@ -5,6 +5,7 @@
  */
 import type { Node } from "oxc-parser";
 
+import { Answers, type Found, type Named } from "./answers.ts";
 import type { At, Module } from "./facts.ts";
 import type { Declared, Graph } from "./imports.ts";
 import {
@@ -19,30 +20,21 @@ import {
   scopeWithin,
 } from "./syntax.ts";
 
-/** A name, in the file that binds it. */
-export interface Named {
-  readonly binding: Binding;
-  readonly module: Module;
-}
-
-/** What following an expression ends at. */
-export type Found =
-  /** An expression that is no name, a literal, a call or a function, with the names that led to it. */
-  | { readonly at: At; readonly names: readonly Named[] }
-  /** The whole of a file of the repository. */
-  | { readonly whole: string }
-  /** A name of a package, `*` for the whole of it, `sql.raw` for a member of a name. */
-  | { readonly package: string; readonly name: string }
-  /** A name whose value the text does not say: a parameter, what a loop hands out. */
-  | Named
-  /** A name nothing in the file binds. */
-  | { readonly global: string };
-
 /** What is done to a name's value after its declaration, wherever that is written. */
 export interface Changed {
   readonly does: "lay" | "add";
   readonly at: At;
 }
+
+/** The kinds of expression that come to what others do; any other is what it comes to itself. */
+const LEADS: ReadonlySet<Node["type"]> = new Set([
+  "ConditionalExpression",
+  "LogicalExpression",
+  "AssignmentExpression",
+  "Identifier",
+  "ThisExpression",
+  "MemberExpression",
+]);
 
 const isClass = (node: Node): node is Class =>
   node.type === "ClassDeclaration" || node.type === "ClassExpression";
@@ -51,12 +43,7 @@ export class Values {
   readonly parser: Parser;
   readonly graph: Graph;
   readonly #open: (file: string) => Module | undefined;
-  readonly #known = new WeakMap<Node, readonly Found[]>();
-  readonly #held = new WeakMap<Binding, readonly Found[]>();
-  /** What is being followed right now, so that a value built from itself ends. */
-  readonly #busy: { readonly node: Node | Binding; readonly key: string }[] = [];
-  /** How often a value led back to itself: an answer such a turn was cut from is not the whole one, and is not kept. */
-  #turns = 0;
+  readonly #answers = new Answers();
 
   constructor(parser: Parser, graph: Graph, open: (file: string) => Module | undefined) {
     this.parser = parser;
@@ -80,28 +67,10 @@ export class Values {
     return found.length === 0 ? [hereOf(at)] : found;
   }
 
-  /** Answers with what `work` does, and with nothing where this very question is still being answered. */
-  #once<T>(node: Node | Binding, key: string, work: () => readonly T[]): readonly T[] {
-    if (this.#busy.some((each) => each.node === node && each.key === key)) {
-      this.#turns += 1;
-      return [];
-    }
-    this.#busy.push({ node, key });
-    try {
-      return work();
-    } finally {
-      this.#busy.pop();
-    }
-  }
-
   #each(at: At): readonly Found[] {
     const node = bare(at.node);
-    const known = this.#known.get(node);
-    if (known !== undefined) return known;
-    const turns = this.#turns;
-    const found = this.#once(node, "", () => this.#comesTo({ ...at, node }, node));
-    if (this.#turns === turns) this.#known.set(node, found);
-    return found;
+    const work = (): readonly Found[] => this.#comesTo({ ...at, node }, node);
+    return LEADS.has(node.type) ? this.#answers.ask(node, undefined, work) : work();
   }
 
   #comesTo(at: At, node: Node): readonly Found[] {
@@ -142,12 +111,7 @@ export class Values {
 
   /** Every value a name may have; the name itself where the text does not say. */
   named(named: Named): readonly Found[] {
-    const known = this.#held.get(named.binding);
-    if (known !== undefined) return known;
-    const turns = this.#turns;
-    const found = this.#valuesOf(named);
-    if (this.#turns === turns) this.#held.set(named.binding, found);
-    return found;
+    return this.#answers.ask(named.binding, undefined, () => this.#valuesOf(named));
   }
 
   #valuesOf(named: Named): readonly Found[] {
@@ -171,7 +135,10 @@ export class Values {
       if (change.does === "set") found.push(...this.#each({ module, ...change }));
     }
     if (found.length === 0) return [named];
-    return found.map((each) => ("at" in each ? { ...each, names: [named, ...each.names] } : each));
+    return found.map((each) => {
+      if (!("at" in each) || each.names.some((name) => name.binding === binding)) return each;
+      return { ...each, names: [named, ...each.names] };
+    });
   }
 
   #taken(from: string, specifier: string, name: string): readonly Found[] {
@@ -216,7 +183,7 @@ export class Values {
 
   #field(at: At, key: string): readonly Found[] {
     const node = bare(at.node);
-    return this.#once(node, key, () => {
+    return this.#answers.ask(node, key, () => {
       if (node.type === "ObjectExpression") {
         const inner = { ...at, scope: scopeWithin(node, at.scope) };
         const found: Found[] = [];
@@ -274,20 +241,20 @@ export class Values {
   }
 
   /** What the program does to a value after it is made, by each name that leads to it: here, or in a function it is given to. */
-  changes(found: Found): readonly Changed[] {
+  changes(found: Found, seen: Set<Binding> = new Set()): readonly Changed[] {
     const names = "at" in found ? found.names : "binding" in found ? [found] : [];
-    return names.flatMap(({ binding, module }) =>
-      this.#once(binding, "changes", () =>
-        binding.changes.flatMap((change): readonly Changed[] => {
-          if (change.does === "set") return [];
-          if (change.does !== "give") {
-            return [{ does: change.does, at: { module, scope: change.scope, node: change.node } }];
-          }
-          const param = this.#parameter({ module, ...change }, change.argument);
-          return param === undefined ? [] : this.changes(param);
-        }),
-      ),
-    );
+    return names.flatMap(({ binding, module }) => {
+      if (seen.has(binding)) return [];
+      seen.add(binding);
+      return binding.changes.flatMap((change): readonly Changed[] => {
+        if (change.does === "set") return [];
+        if (change.does !== "give") {
+          return [{ does: change.does, at: { module, scope: change.scope, node: change.node } }];
+        }
+        const param = this.#parameter({ module, ...change }, change.argument);
+        return param === undefined ? [] : this.changes(param, seen);
+      });
+    });
   }
 
   /** The parameter a call's argument becomes, where the program's own text declares the function. */

@@ -36,8 +36,8 @@ describe("a Prisma sample", () => {
     ],
     [
       "a transaction under any name",
-      "prisma.$transaction(async (trx) => { await save(trx.loan); await trx[name].delete({}); });",
-      ["unread trx.loan", "unread trx[name].delete"],
+      "prisma.$transaction(async (work) => { await save(work.loan); await work[name].delete({}); });",
+      ["unread work.loan", "unread work[name].delete"],
     ],
     [
       "a transaction taken apart",
@@ -79,6 +79,13 @@ describe("a Prisma sample", () => {
     ["a constant", "const books = prisma.book; books.create({});", ["write Book"]],
     ["taken apart", "const { book } = prisma; book.create({});", ["write Book"]],
     ["another library's names", "cache.delete(key); list.count(); Object.groupBy(list, by);", []],
+    ["a name given out of itself", "let page; page = page.next();", []],
+    [
+      "names and keys given out of each other",
+      `let a = b; let b = c.a; let c = a.b; const f = (x) => c = x; f(b); c = a.a;
+      Object.assign(c, db.execute(c)); b.a = b ?? c; b = () => b; c = c.$extends(c);`,
+      ["unread $extends(c)", "unread c"],
+    ],
     ["handed on", "run(prisma.book);", ["unread prisma.book"]],
     ["a constant handed on", "const books = prisma.book; run(books);", ["unread books"]],
     ["chosen by name", "const f = (tx, name) => tx[name].update({});", ["unread tx[name].update"]],

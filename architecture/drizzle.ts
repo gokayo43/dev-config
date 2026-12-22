@@ -27,7 +27,8 @@ import {
   isKeptAs,
 } from "./tables.ts";
 import { Types } from "./types.ts";
-import { type Found, moduleOf, type Values } from "./values.ts";
+import type { Found } from "./answers.ts";
+import { moduleOf, type Values } from "./values.ts";
 import { grouped } from "./walks.ts";
 
 /** Each method that writes, with what may follow it to say that it is a builder's. */

@@ -6,7 +6,8 @@ import type { At, ModuleFacts } from "./facts.ts";
 import { beginsStatement, type Piece, readsAsSql, readSql, type SqlUse } from "./sql.ts";
 import { bare, calledName, type Call, isFunction, keyOf, said } from "./syntax.ts";
 import { isNothing, type Tally } from "./tables.ts";
-import type { Found, Values } from "./values.ts";
+import type { Found } from "./answers.ts";
+import type { Values } from "./values.ts";
 
 const TEMPLATES: ReadonlySet<string> = new Set(["sql", "$queryRaw", "$executeRaw"]);
 /** Methods whose first argument is SQL and nothing else. */
@@ -292,33 +293,39 @@ export class SqlText {
   }
 
   /** The text an expression comes to, with what is put behind it later; none where one of its values is no text. */
-  #textAt(at: At, depth = 0): Pieces | undefined {
-    const founds = this.#values.each(at);
-    const sides = founds.map((found) => this.#text(found, depth + 1));
-    if (!sides.every((side) => side !== undefined)) return undefined;
-    const behind = new Set(
+  #textAt(at: At, through: readonly Node[] = []): Pieces | undefined {
+    // What a text is built from again, as in `text = text + more`, adds nothing to it.
+    const founds = this.#values
+      .each(at)
+      .filter((found) => !("at" in found && through.includes(found.at.node)));
+    const sides = founds.map((found) => this.#text(found, through));
+    if (sides.length === 0 || !sides.every((side) => side !== undefined)) return undefined;
+    const inside = [...through, at.node];
+    const added = new Map(
       founds
         .flatMap((found) => this.#values.changes(found))
         .filter(({ does }) => does === "add")
-        .map(({ at: added }) => added.node),
+        .map((change) => [change.at.node, change.at]),
     );
-    const added = founds
-      .flatMap((found) => this.#values.changes(found))
-      .filter(({ does, at: each }) => does === "add" && behind.delete(each.node));
-    return [...apart(sides, at), ...added.flatMap((each) => this.#part(each.at, depth))];
+    for (const node of inside) added.delete(node);
+    return [
+      ...apart(sides, at),
+      ...[...added.values()].flatMap((each) => this.#part(each, inside)),
+    ];
   }
 
   /** A part of a text: what it spells, or a hole. */
-  #part(at: At, depth: number): Pieces {
-    return this.#textAt(at, depth) ?? [{ hole: at, by: at }];
+  #part(at: At, through: readonly Node[]): Pieces {
+    return this.#textAt(at, through) ?? [{ hole: at, by: at }];
   }
 
   /** The text an expression spells, with a hole for each part it does not; none where it is no text at all. */
-  #text(found: Found, depth = 0): Pieces | undefined {
-    if (!("at" in found) || depth > DEEPEST) return undefined;
+  #text(found: Found, within: readonly Node[] = []): Pieces | undefined {
+    if (!("at" in found) || within.length > DEEPEST) return undefined;
     const { at } = found;
     const { node } = at;
-    const inner = (each: Node): Pieces => this.#part({ ...at, node: each }, depth);
+    const through = [...within, node];
+    const inner = (each: Node): Pieces => this.#part({ ...at, node: each }, through);
     switch (node.type) {
       case "Literal":
         if (typeof node.value !== "string") return undefined;
@@ -338,17 +345,17 @@ export class SqlText {
         return sides;
       }
       case "CallExpression":
-        return this.#textCall(at, node, depth);
+        return this.#textCall(at, node, through);
       default:
         return undefined;
     }
   }
 
-  #textCall(at: At, node: Call, depth: number): Pieces | undefined {
+  #textCall(at: At, node: Call, through: readonly Node[]): Pieces | undefined {
     const callee = bare(node.callee);
     const fn = this.#values.follow({ ...at, node: callee });
     if ("at" in fn && isFunction(fn.at.node)) {
-      const answers = this.#values.returned(fn.at).map((answer) => this.#textAt(answer, depth));
+      const answers = this.#values.returned(fn.at).map((answer) => this.#textAt(answer, through));
       return answers.length > 0 && answers.every((answer) => answer !== undefined)
         ? apart(answers, at)
         : undefined;
@@ -356,14 +363,14 @@ export class SqlText {
     if (callee.type !== "MemberExpression") return undefined;
     const method = keyOf(callee.property, callee.computed);
     const text = { ...at, node: callee.object };
-    if (method === "trim") return this.#part(text, depth);
+    if (method === "trim") return this.#part(text, through);
     if (method !== "join") return undefined;
     const [separator] = node.arguments;
     const between =
       separator === undefined
         ? [{ text: ",", by: at }]
-        : this.#part({ ...at, node: separator }, depth);
-    return this.#listed(text, between, (each) => this.#part(each, depth));
+        : this.#part({ ...at, node: separator }, through);
+    return this.#listed(text, between, (each) => this.#part(each, through));
   }
 
   /** Reads all the SQL, now that `named` holds every table by its name in the database, in lower case. */

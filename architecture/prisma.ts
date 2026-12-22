@@ -35,7 +35,8 @@ import {
   visitEach,
 } from "./tables.ts";
 import { Types, type Typing } from "./types.ts";
-import type { Found, Values } from "./values.ts";
+import type { Found } from "./answers.ts";
+import type { Values } from "./values.ts";
 import { grouped } from "./walks.ts";
 
 const READS = new Set(
@@ -476,11 +477,11 @@ class Prisma {
   }
 
   /** What a call does to a model: an operation on its delegate, or `.member()` on the row such a one answers with. */
-  #operationsOf(at: At, node: Node): Operation[] {
+  #operationsOf(at: At, node: Node, seen: ReadonlySet<Node> = new Set()): Operation[] {
     const callee = node.type === "CallExpression" ? bare(node.callee) : undefined;
     if (node.type !== "CallExpression" || callee?.type !== "MemberExpression") return [];
     const method = keyOf(callee.property, callee.computed);
-    if (method === undefined) return [];
+    if (method === undefined || seen.has(node)) return [];
     const [first] = node.arguments;
     const args = first === undefined ? undefined : { ...at, node: first };
     const on = { ...at, node: callee.object };
@@ -491,7 +492,8 @@ class Prisma {
     }
     const found = this.#values.follow(on);
     if (!("at" in found) || found.at.node.type !== "CallExpression") return [];
-    return this.#operationsOf(found.at, found.at.node).flatMap(({ model }) => {
+    const row = this.#operationsOf(found.at, found.at.node, new Set([...seen, node]));
+    return row.flatMap(({ model }) => {
       const related = this.#models.get(model.relations.get(method)?.model ?? "");
       return related === undefined ? [] : [{ at, args, model: related, does: "read" } as const];
     });
