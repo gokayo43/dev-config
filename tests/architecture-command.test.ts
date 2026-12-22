@@ -232,17 +232,14 @@ describe("the command never passes what it could not judge", () => {
   });
 
   test.each([
-    ["--bose", "main"],
-    ["--shrink", "--record"],
-    ["here"],
-    ["--base"],
-    ["--base", "gone"],
-    ["--base", "--shrink"],
-  ])("the arguments %s %s", async (...args) => {
-    const { said, status } = await command(
-      await branch(CLEAN),
-      ...args.filter((each) => typeof each === "string"),
-    );
+    { args: ["--bose", "main"] },
+    { args: ["--shrink", "--record"] },
+    { args: ["here"] },
+    { args: ["--base"] },
+    { args: ["--base", "gone"] },
+    { args: ["--base", "--shrink"] },
+  ])("the arguments $args", async ({ args }) => {
+    const { said, status } = await command(await branch(CLEAN), ...args);
     expect(said).toContain("::error::architecture: ");
     expect(status).toBe(2);
   });

@@ -115,27 +115,52 @@ describe("an import", () => {
 });
 
 describe("a specifier", () => {
-  test.each([
-    ["a folder's index", "~/books", { [FRONT]: "" }],
+  test.each<[string, string, Tree, string]>([
+    ["a folder's index", "~/books", { [FRONT]: "" }, FRONT],
     [
       "a file beside a folder of its name",
       "~/books",
       { [FRONT]: "", "src/books.ts": "" },
       "src/books.ts",
     ],
-    ["a path from the file", "../books/shelf", { "src/books/shelf.tsx": "" }],
-    ["a file by its ending", "~/books/shelf.ts", { "src/books/shelf.ts": "" }],
-    ["the file the compiler would write", "~/books/shelf.js", { "src/books/shelf.ts": "" }],
+    [
+      "a path from the file",
+      "../books/shelf",
+      { "src/books/shelf.tsx": "" },
+      "src/books/shelf.tsx",
+    ],
+    [
+      "a file by its ending",
+      "~/books/shelf.ts",
+      { "src/books/shelf.ts": "" },
+      "src/books/shelf.ts",
+    ],
+    [
+      "the file the compiler would write",
+      "~/books/shelf.js",
+      { "src/books/shelf.ts": "" },
+      "src/books/shelf.ts",
+    ],
     [
       "a script beside a source of its name",
       "~/books/shelf.js",
       { "src/books/shelf.js": "", "src/books/shelf.ts": "" },
       "src/books/shelf.js",
     ],
-    ["a declaration", "~/books/shelf", { "src/books/shelf.d.ts": "" }],
-    ["a file with a query", "~/books/shelf?worker", { "src/books/shelf.ts": "" }],
-    ["a name with a dot in it", "~/books/shelf.front", { "src/books/shelf.front.ts": "" }],
-  ])("of %s", (_, specifier, tree: Tree, lands = Object.keys(tree).at(0) ?? "") => {
+    ["a declaration", "~/books/shelf", { "src/books/shelf.d.ts": "" }, "src/books/shelf.d.ts"],
+    [
+      "a file with a query",
+      "~/books/shelf?worker",
+      { "src/books/shelf.ts": "" },
+      "src/books/shelf.ts",
+    ],
+    [
+      "a name with a dot in it",
+      "~/books/shelf.front",
+      { "src/books/shelf.front.ts": "" },
+      "src/books/shelf.front.ts",
+    ],
+  ])("of %s", (_, specifier, tree, lands) => {
     expect(taken(`import "${specifier}";`, tree)).toEqual({ [lands]: "run-time" });
   });
 
