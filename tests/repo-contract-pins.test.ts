@@ -38,8 +38,8 @@ describe("how a dependency spec is graded", () => {
     "npm:@scope/pkg",
     "npm:bar@^1.2.3",
   ])("a floating spec (%s) is refused", async (spec) => {
-    expect(await contract(withSpec("oxfmt", spec))).toEqual([
-      containing(`devDependencies.oxfmt is declared as '${spec}'`),
+    expect(await contract(withSpec("knip", spec))).toEqual([
+      containing(`devDependencies.knip is declared as '${spec}'`),
     ]);
   });
 
@@ -55,7 +55,7 @@ describe("how a dependency spec is graded", () => {
     "git+ssh://git@github.com/o/r.git#04d2938c7e1368d79169426d944107c9a0674fbc",
     "npm:@scope/other@1.2.3",
   ])("a spec that resolves to one thing (%s) passes", async (spec) => {
-    expect(await contract(withSpec("oxfmt", spec))).toEqual([]);
+    expect(await contract(withSpec("knip", spec))).toEqual([]);
   });
 
   // A tag can be repointed at any commit, `#main` moves by design, and
@@ -68,7 +68,7 @@ describe("how a dependency spec is graded", () => {
     "github:gokayo43/dev-config#semver:^1.0.0",
     "git+ssh://git@github.com/o/r.git#3f9a1c2",
   ])("a git ref that is not a commit (%s) is refused", async (spec) => {
-    expect(await contract(withSpec("oxfmt", spec))).toEqual([containing("devDependencies.oxfmt")]);
+    expect(await contract(withSpec("knip", spec))).toEqual([containing("devDependencies.knip")]);
   });
 
   // The field where a range is the point, so anything that constrains is fine —

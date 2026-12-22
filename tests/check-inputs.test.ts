@@ -3,6 +3,7 @@ import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 
 import { type ConfigObject, isList, record } from "../.github/actions/_lib/gate.ts";
+import { LINT_LANE } from "../.github/actions/repo-contract/bun-tools.ts";
 import { TYPECHECK_LANE } from "../.github/actions/repo-contract/typecheck.ts";
 import { nth, only } from "../narrowing.ts";
 import {
@@ -814,19 +815,17 @@ describe("what the build steps are handed", () => {
   });
 });
 
-// The repo contract grades what `bun run typecheck` reaches because that is
-// the command this job runs. Renaming the step's command without the contract
-// would leave it grading a lane CI no longer runs.
-describe("the typecheck lane the repo contract reads", () => {
-  test("is a command the static job runs", () => {
+// The repo contract grades what `bun run typecheck` and `bun run lint` reach
+// because those are the commands this job runs. Renaming a step's command
+// without the contract would leave it grading a lane CI no longer runs.
+describe("a lane the repo contract reads", () => {
+  test.each([TYPECHECK_LANE, LINT_LANE])("%s is a command the static job runs", (lane) => {
     const commands = STEPS.flatMap((step) =>
       scriptOf(step)
         .split("\n")
         .map((line) => line.trim()),
     );
-    expect(
-      commands.some((line) => line === TYPECHECK_LANE || line.startsWith(`${TYPECHECK_LANE} `)),
-    ).toBe(true);
+    expect(commands.some((line) => line === lane || line.startsWith(`${lane} `))).toBe(true);
   });
 });
 

@@ -12,32 +12,31 @@ consumed exactly as they are committed:
 
 ```sh
 bun add -d github:gokayo43/dev-config \
-  oxlint oxlint-tsgolint oxfmt knip \
-  eslint-plugin-boundaries eslint-import-resolver-typescript
+  knip eslint-plugin-boundaries eslint-import-resolver-typescript
 ```
 
-The tools are peer dependencies, all optional: a repo installs the ones it uses.
-The type checker is not among them: it is `bun check`, which ships with Bun
-([TypeScript](#typescript)).
-`oxlint-tsgolint` is not optional in practice — without it `oxlint` skips every
-type-aware rule (see below). A repo that builds its pages with Tailwind adds
-`@shadcn/lint` ([Design system](#design-system)).
+The linter, the formatter and the type checker come with this package, as the
+command [`bun-tools`](docs/commands/bun-tools.md): it runs one pinned Bun's
+`lint`, `fmt` and `check`, and leaves the Bun or Node the repo itself runs on
+alone. The other tools are peer dependencies, all optional: a repo installs the
+ones it uses. A repo that builds its pages with Tailwind adds `@shadcn/lint`
+([Design system](#design-system)).
 
 Consuming repos keep only their own facts locally (paths, JSX, globals, entry
 points, ignore globs, the layer matrix) and inherit everything else. If a repo has
 to override a shared setting, the override carries a comment naming the reason.
 
-| File                           | Consumed by    | How                                        |
-| ------------------------------ | -------------- | ------------------------------------------ |
-| `tsconfig.base.json`           | `bun check`    | `extends` by package name                  |
-| `oxlint.base.json`             | `oxlint`       | `extends` by `node_modules` path           |
-| `anti-slop/`                   | `oxlint`       | `jsPlugins` in `oxlint.base.json`          |
-| `design-system.base.json`      | `oxlint`       | `extends` beside it, in a Tailwind repo    |
-| `knip.base.ts`                 | `knip`         | imported by `knip.ts`                      |
-| `lighthouserc.json`            | `lhci`         | `configPath` into `node_modules`           |
-| `default.json`                 | Renovate       | `extends` by GitHub preset name            |
-| `.github/workflows/*.yml`      | GitHub Actions | `uses` by repository path, pinned to a SHA |
-| `.github/actions/*/action.yml` | GitHub Actions | `uses` by repository path, pinned to a SHA |
+| File                           | Consumed by       | How                                        |
+| ------------------------------ | ----------------- | ------------------------------------------ |
+| `tsconfig.base.json`           | `bun-tools check` | `extends` by package name                  |
+| `oxlint.base.json`             | `bun-tools lint`  | `extends` by `node_modules` path           |
+| `anti-slop/`                   | `bun-tools lint`  | `jsPlugins` in `oxlint.base.json`          |
+| `design-system.base.json`      | `bun-tools lint`  | `extends` beside it, in a Tailwind repo    |
+| `knip.base.ts`                 | `knip`            | imported by `knip.ts`                      |
+| `lighthouserc.json`            | `lhci`            | `configPath` into `node_modules`           |
+| `default.json`                 | Renovate          | `extends` by GitHub preset name            |
+| `.github/workflows/*.yml`      | GitHub Actions    | `uses` by repository path, pinned to a SHA |
+| `.github/actions/*/action.yml` | GitHub Actions    | `uses` by repository path, pinned to a SHA |
 
 Each gate has a reference page of its own. This file holds the map and the
 settings every repo shares; what a single gate asserts, and why, lives beside it:
@@ -86,13 +85,13 @@ through `files` and `exports`, and each has a page of its own:
 No specifier carries an extension, and what one resolves to is this package's
 business: `route-log`, `request-timing`, `request-timing/conformance/effect`,
 `request-timing/elysia`, `request-timing/mysql2`, `request-timing/bun-redis`,
-`request-timing/fetch`, `request-timing/tanstack-start`, `request-timing/bun-sql`,
-`request-timing/next`, `request-timing/trpc`,
-`invariant-sweep`, `count-budget` and `narrowing` are **built** — `bun run
-build` writes them to `dist/`, which is committed and held equal to a
-fresh build by `tests/dist.test.ts` — and the others ship their source.
-`tsdown.config.ts` has why those and no others. Either way the `.ts` files
-stay the sources.
+`request-timing/fetch`, `request-timing/tanstack-start`,
+`request-timing/bun-sql`, `request-timing/next`, `request-timing/trpc`,
+`invariant-sweep`, `count-budget` and `narrowing`, and the command `bun-tools`,
+are **built** — `bun run build` writes them to `dist/`, which is committed and
+held equal to a fresh build by `tests/dist.test.ts` — and the others ship their
+source. `tsdown.config.ts` has why those and no others. Either way the `.ts`
+files stay the sources.
 
 The last two are type declarations, which a repo names in its own
 `tsconfig.json` rather than imports. They go in `types`, since an entry there is
@@ -111,12 +110,13 @@ and `narrowing` is one import:
 import { must, nth, only, rejectionOf } from "@gokayo43/dev-config/narrowing";
 ```
 
-Four root modules are **commands** a repo runs rather than imports: installing
+Five root modules are **commands** a repo runs rather than imports: installing
 this package puts each in `node_modules/.bin`, so `bun run <command>` reaches it
 with no script of the repo's own.
 
 | Command                 | What it answers                                                                         | Page                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `bun-tools`             | lint, format and type findings, from one pinned Bun on any runtime                      | [docs/commands/bun-tools.md](docs/commands/bun-tools.md)           |
 | `capacity-ramp`         | how many simultaneous users an address holds, and which path slowed first when it broke | [docs/commands/capacity-ramp.md](docs/commands/capacity-ramp.md)   |
 | `dev-server`            | one boot of the checkout's app per worktree, with an empty Postgres of its own          | [One dev server per worktree](#one-dev-server-per-worktree), below |
 | `duplicate-code`        | what the duplicate-code gate says of HEAD, before the check workflow runs it            | [docs/commands/duplicate-code.md](docs/commands/duplicate-code.md) |
@@ -132,22 +132,22 @@ workflow's step.
 
 ## TypeScript
 
-The type checker is `bun check`, Bun's port of TypeScript 7's checker, which
-reports what `tsc` reports. A repo's `typecheck` script is `bun check
---no-script`: without the flag, `bun check` runs the repo's own `check` script,
-and that script runs `typecheck`. The flag arrived in Bun 1.4.4, a release after
-the command, and 1.4.3 hands it to the `check` script instead. So a repo
-installs no `typescript` to type-check, and the repo contract holds the script
-and a `packageManager` of `bun@1.4.4` or later. A repo adds `typescript` only
-for a tool that calls its API; this one does, because tsdown's declaration pass
-builds the `.d.ts` files in `dist/` with it.
+The type checker is Bun's port of TypeScript 7's checker, which reports what
+`tsc` reports. A repo's `typecheck` script is [`bun-tools
+check`](docs/commands/bun-tools.md), so a repo installs no `typescript` to
+type-check. The repo contract holds the script, and also takes `bun check
+--no-script`, which checks with the repo's own Bun and so needs a
+`packageManager` of `bun@1.4.4` or later: without the flag, `bun check` runs the
+repo's own `check` script, and 1.4.3 hands the flag to that script instead of
+reading it. A repo adds `typescript` only for a tool that calls its API; this
+one does, because tsdown's declaration pass builds the `.d.ts` files in `dist/`
+with it.
 
 A repo whose types are partly generated runs the generator inside `typecheck`,
-ahead of the checker, because `bun check` checks only the files on disk. For
-Next.js that is `next typegen && bun check --no-script`, since Next writes the
-route types its pages are checked against only when it generates them. The
-contract reads the script as commands joined by `&&`, so the generator ahead of
-the checker passes.
+ahead of the checker, which checks only the files on disk. For Next.js that is
+`next typegen && bun-tools check`, since Next writes the route types its pages
+are checked against only when it generates them. The contract reads the script
+as commands joined by `&&`, so the generator ahead of the checker passes.
 
 `tsconfig.base.json` resolves through Node module resolution, so it is referenced
 by package name:
@@ -211,6 +211,10 @@ noise is not this project's bug to fix.
 
 ## oxlint
 
+A repo lints with [`bun-tools lint`](docs/commands/bun-tools.md), which is
+oxlint's rule set, configuration file and directives inside Bun. This page says
+oxlint for all of those.
+
 `.oxlintrc.json` cannot resolve package names — its `extends` entries are paths
 relative to the config file — so the base is referenced through `node_modules`:
 
@@ -240,7 +244,7 @@ that tier which is genuinely wrong for a repo becomes a disable carrying its
 reason, or an `overrides` entry — both visible, and both expiring the moment the
 finding does.
 
-**`warn` is advisory and cannot fail a build.** `oxlint` exits 0 with warnings
+**`warn` is advisory and cannot fail a build.** The linter exits 0 with warnings
 outstanding, and no `--max-warnings` is passed anywhere in this repo's CI. So the
 deny tier is the gate and the warn tier is a report: a rule that has to hold goes
 to `error`, and a rule at `warn` is a hint whose count nobody is required to
@@ -398,6 +402,14 @@ name the port drops is refused at config-parse time rather than ignored:
 | `syntax`                         | code the compiler could not read at all                          |
 | `invariant`                      | an upstream assertion — see below; not a judgement about you     |
 | `todo`                           | a component the compiler skipped — see the bail-outs below       |
+
+Two judgements oxlint 1.94 makes and Bun 1.5.0 does not, both about a prop
+`p` whose field happens to be named `current`, never about a ref from `useRef`.
+`react/exhaustive-deps` stays silent on an effect that lists `[p.current]` and
+reads `p.current?.x`; it still reports the read without the `?.`. And
+`react/preserve-manual-memoization` stays silent on a `useCallback` that lists
+`[p.current]`, though the memo ban
+([The anti-slop plugin](#the-anti-slop-plugin)) refuses that `useCallback` anyway.
 
 Four of those need a word beyond the row.
 
@@ -715,9 +727,7 @@ union of two dozen members is over the limit by being answered at all.
 ### Type-aware rules
 
 `options.typeAware` is set in the base and survives `extends`, so a consuming
-repo gets type-aware linting from `oxlint` with no flag and no local config. The
-analysis runs in `oxlint-tsgolint`; without that package installed, oxlint runs
-and reports nothing from the rules below.
+repo gets type-aware linting with no flag, no local config and no second package.
 
 Denied: `typescript/no-floating-promises`, `typescript/no-misused-promises`,
 `typescript/await-thenable`, `typescript/no-unnecessary-condition`,
@@ -774,7 +784,7 @@ finding it was written for and quietly widens: the rule it names stops applying
 to that line for the next person who writes there.
 
 Type-aware rules need resolved types, so a repo whose types come from generated
-code runs its codegen before linting, exactly as it does before `bun check`.
+code runs its codegen before linting, exactly as it does before `typecheck`.
 
 ### The anti-slop plugin
 
@@ -1115,8 +1125,8 @@ Ported from [dmmulroy/anti-slop](https://github.com/dmmulroy/anti-slop) (MIT);
 `anti-slop/index.js` names the upstream commit this port is level with, because
 that file is the one a consuming repo can read. Upstream vendors the rules into each repo; they live here
 because oxlint's `jsPlugins` API is alpha and explicitly outside semver, so the
-rule code and the oxlint version have to move as one pin — which is what the
-release pair already does. `no-conditional-empty-object-spread` is deliberately not ported: with
+rule code and the linter's version have to move as one pin, which this package's
+own pin is. `no-conditional-empty-object-spread` is deliberately not ported: with
 `exactOptionalPropertyTypes` the conditional spread is the only type-legal way
 to conditionally include a field in an option bag you do not own. Two more are
 not ported either: `require-safety-comment-for-type-assertion`, whose goal the
@@ -1158,7 +1168,7 @@ Two facts about how it is wired, both load-bearing:
 - **The plugin is JavaScript, not TypeScript.** Node refuses to strip types from
   any file under `node_modules` (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`),
   and this directory is inside `node_modules` for every repo that consumes it.
-  `bun check` still checks it in this repo, through `checkJs` and JSDoc types.
+  `bun run typecheck` still checks it in this repo, through `checkJs` and JSDoc types.
 
 `tests/anti-slop.test.ts` drives the unscoped rules with the real binary: a block of cases
 per rule — alias chains, shadowed built-ins, type parameters bound by default,
@@ -1359,7 +1369,7 @@ to the repo's own paths is the repo's, in `.oxlintrc.json`:
 
 The base names the plugin by a bare specifier, so it resolves from the repo's
 own install: `@shadcn/lint` goes in the devDependencies of the manifest that
-declares this package, and it needs oxlint 1.80 or later. A repo extending the
+declares this package. A repo extending the
 base without the plugin installed fails to load its config rather than linting
 without the rules.
 
@@ -1368,14 +1378,15 @@ with `tailwindcss` in any manifest whose `.oxlintrc.json` does not extend it.
 
 ## Formatting
 
-`oxfmt` has no `extends`, so the config is copied into each repo as
-`.oxfmtrc.json`:
+[`bun-tools fmt`](docs/commands/bun-tools.md) formats as oxfmt does and reads
+its configuration file. That file has no `extends`, so it is copied into each
+repo as `.oxfmtrc.json`:
 
 ```json
 { "printWidth": 100 }
 ```
 
-100 is also oxfmt's default; writing it down pins the width against a default
+100 is also the default; writing it down pins the width against a default
 that could move.
 
 ## knip
@@ -1478,21 +1489,16 @@ pins GitHub Action digests. Renovate pushes to an open PR only inside that
 weekly window (`updateNotScheduled: false`). Left at its default, it rebases an
 open PR whenever the base branch moves, and every push runs the PR's CI again.
 
-An `oxfmt` update gets an "oxfmt" PR of its own that never merges itself. A
-formatter release can change how it writes a file, and the format check then
-fails until someone runs `oxfmt` on the PR's branch and commits the result,
-which Renovate never does; left in the week's group, it would stop the group
-merging itself every time.
-
 Three families move as a unit rather than as packages. Every `expo*`,
 `@expo/*` and `react-native*` pin belongs to one Expo SDK release, and a partial
 bump builds and then fails on a device, so they group into one "Expo SDK" PR that
 never merges itself. `better-auth` and its `@better-auth/*` plugins are versioned
-in lockstep, and a plugin ahead of its core fails at import. `oxlint`,
-`@oxlint/plugins` and `oxlint-tsgolint` move in one "oxlint" PR: each oxlint
-release declares the tsgolint range it runs, bun installs a pair outside that
-range without a warning, and the repo contract refuses such a pair in
-`bun.lock`.
+in lockstep, and a plugin ahead of its core fails at import. The `@oven/bun-*`
+packages under `bun-tools`, which only this repo pins, are one Bun on several
+systems, so they move in one "bun-tools" PR. It never merges itself: a new Bun
+can find or format what the last one did not, and someone then has to run the
+formatter on the PR's branch and commit what it wrote, which Renovate never
+does.
 
 The `gokayo43/dev-config` and `gokayo43/dev-config-db` pins move in a
 "dev-config" PR of their own, never in the week's group: the branch
@@ -2405,11 +2411,11 @@ tree, a codegen client — and a build over the changed packages alone leaves
 `lint`, `knip` and the root typecheck reading files nothing wrote this run.
 
 A repo with no `turbo.json` is refused rather than handed the flag, since
-without turbo it arrives at `bun check`. That check is the file, not the script:
-a repo that has a `turbo.json` and a `typecheck` that is still `bun check
---no-script` gets `--affected` passed to `bun check`, which fails with `Unknown
-flag "--affected"` — loudly, which is the better half of a wrong answer, but a
-wrong answer.
+without turbo it arrives at the type checker. That check is the file, not the
+script: a repo that has a `turbo.json` and a `typecheck` that is still
+`bun-tools check` gets `--affected` passed to the checker, which fails with
+`Unknown flag "--affected"` — loudly, which is the better half of a wrong
+answer, but a wrong answer.
 
 `TURBO_TELEMETRY_DISABLED` needs no input. It is set in this workflow's own
 `env:`, which is the only place a called workflow can be given one: `env:` is
@@ -2513,10 +2519,10 @@ The matching scripts:
 ```json
 {
   "scripts": {
-    "format": "oxfmt",
-    "format:check": "oxfmt --check",
-    "lint": "oxlint --report-unused-disable-directives-severity=error",
-    "typecheck": "bun check --no-script",
+    "format": "bun-tools fmt",
+    "format:check": "bun-tools fmt --check",
+    "lint": "bun-tools lint --report-unused-disable-directives-severity=error",
+    "typecheck": "bun-tools check",
     "knip": "knip",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run knip"
   }
@@ -2572,8 +2578,8 @@ drift.
 
 A repo whose types depend on generated code that is not committed — a TanStack
 route tree, a codegen client — passes `build: true`, since a clean checkout has
-none of it and both `bun check` and the type-aware lint rules would report the
-generated symbols as missing. So does an app the boot gate starts, which
+none of it and both the type checker and the type-aware lint rules would report
+the generated symbols as missing. So does an app the boot gate starts, which
 serves from its build; a Next app is that case, and the reason `build-cache`'s
 example is `.next/cache`.
 

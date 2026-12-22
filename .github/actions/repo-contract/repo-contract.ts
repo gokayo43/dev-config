@@ -16,6 +16,7 @@ import {
 } from "../_lib/gate.ts";
 import { checkPins, isExactVersion } from "../_lib/dependency-specs.ts";
 import { declaredIn } from "../_lib/lifecycle.ts";
+import { checkLint, checkReplaced } from "./bun-tools.ts";
 import {
   type Call,
   checkCall,
@@ -26,7 +27,6 @@ import {
 import { checkOffReasons } from "./lint-switch-offs.ts";
 import { checkLifecycle, checkLive, lifecycleAtBase, ownsDatabase } from "./live.ts";
 import { checkRequestTiming } from "./request-timing.ts";
-import { checkTypeAwarePair } from "./lockfile.ts";
 import { checkWeakenedFlags } from "./tsconfig-flags.ts";
 import { checkTypecheck } from "./typecheck.ts";
 
@@ -36,7 +36,7 @@ const OXLINT_BASE = "oxlint.base.json";
 
 const DESIGN_SYSTEM_BASE = "design-system.base.json";
 
-/** The oxlint configs this repo ships, which are the only files a repo's `extends` may name. */
+/** The lint configs this repo ships, which are the only files a repo's `extends` may name. */
 const SHARED_BASES = [OXLINT_BASE, DESIGN_SYSTEM_BASE] as const;
 
 type SharedBase = (typeof SHARED_BASES)[number];
@@ -102,7 +102,7 @@ async function checkLockfiles(root: string): Promise<Problem[]> {
 }
 
 /**
- * oxlint reads the nearest config to the file it is linting, so a config in a
+ * The linter reads the nearest config to the file it is linting, so a config in a
  * subdirectory REPLACES the root's rules for that whole subtree rather than
  * adding to them — an empty one turns the base off wherever it sits. There is
  * no diagnostic a reader of the root config could get from it, so the file is
@@ -169,7 +169,6 @@ function checkDesignSystem(
 
 async function checkLineage(
   root: string,
-  contents: ConfigObject,
   linting: Promise<LintConfig>,
   exempt: boolean,
 ): Promise<Problem[]> {
@@ -208,15 +207,6 @@ async function checkLineage(
       problems.push({
         file: ".oxlintrc.json",
         message: `.oxlintrc.json must extend ./node_modules/${DEV_CONFIG}/${OXLINT_BASE}`,
-      });
-    }
-    // Only the base turns the type-aware rules on, so only a repo that
-    // inherits it needs the package that runs them.
-    if (inherits && specOf(contents, "oxlint-tsgolint") === undefined) {
-      problems.push({
-        file: "package.json",
-        message:
-          "oxlint-tsgolint is missing — the base turns on type-aware rules, and without that package oxlint runs them over nothing and reports clean",
       });
     }
   }
@@ -308,6 +298,16 @@ async function checkBunfig(root: string): Promise<Problem[]> {
   const install = record(config["install"]);
   const test = record(config["test"]);
   const problems: Problem[] = [];
+
+  // A rule set here wins over `.oxlintrc.json`, and an ignore pattern adds to
+  // its own (probed, bun 1.5.0), so either would switch rules off unread.
+  if (config["lint"] !== undefined) {
+    problems.push({
+      file: "bunfig.toml",
+      message:
+        "[lint] is read beside .oxlintrc.json and wins over it — the gate reads .oxlintrc.json alone, so state it there",
+    });
+  }
 
   const minimumReleaseAge = install["minimumReleaseAge"];
   if (typeof minimumReleaseAge !== "number" || minimumReleaseAge < MINIMUM_RELEASE_AGE) {
@@ -612,7 +612,6 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     nested,
     offReasons,
     weakened,
-    typeAwarePair,
     bunfig,
     lefthook,
     secrets,
@@ -625,12 +624,11 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     // ahead of them.
     lifecycleAtBase(root, contract.event),
     checkLockfiles(root),
-    checkLineage(root, rootManifest.value, linting, exempt("config-lineage")),
+    checkLineage(root, linting, exempt("config-lineage")),
     linting.then((lint) => checkDesignSystem(all.read, lint, exempt("config-lineage"))),
     checkNestedConfigs(root),
     reading.then(checkOffReasons),
     checkWeakenedFlags(root),
-    checkTypeAwarePair(root),
     checkBunfig(root),
     checkLefthook(root),
     exempt("secrets") ? none : checkSecrets(root),
@@ -669,6 +667,8 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
   return [
     ...checkRoot(rootManifest.value, contract),
     ...checkTypecheck(pinnedBun(rootManifest.value["packageManager"]), all.read),
+    ...checkLint(all.read),
+    ...checkReplaced(all.read),
     ...checkLifecycle(declared, base, exempt("lifecycle-retire")),
     ...all.problems,
     ...checkPins(all.read),
@@ -678,7 +678,6 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     ...nested,
     ...offReasons,
     ...weakened,
-    ...typeAwarePair,
     ...bunfig,
     ...lefthook,
     ...secrets,

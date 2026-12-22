@@ -6,8 +6,8 @@ import type { Tree } from "./tree.ts";
 
 /**
  * What CI type-checks with: the script check.yml's typecheck lane runs, and the
- * Bun `packageManager` names, which is the one setup-bun installs and the only
- * place `bun check` can come from. Its own file because the two are one fact
+ * Bun `packageManager` names, which is the one setup-bun installs and where a
+ * script's own `bun check` comes from. Its own file because the two are one fact
  * seen from both ends — a script naming a command, and the runtime that has it.
  */
 describe("the Bun packageManager names", () => {
@@ -41,6 +41,17 @@ describe("the Bun packageManager names", () => {
     },
   );
 
+  // The floor is for the repo's own `bun check`. `bun-tools check` brings its
+  // Bun along, so a floor asked of every repo refuses one for a program its
+  // typecheck never runs.
+  test("holds to no floor where the typecheck runs bun-tools check", async () => {
+    const tree = manifestWith((contents) => {
+      contents.packageManager = "bun@1.4.3";
+      contents.scripts = { ...contents.scripts, typecheck: "bun-tools check" };
+    });
+    expect(await contract(tree)).toEqual([]);
+  });
+
   // A tag or a partial version names no one Bun, so it is no Bun to hold to a
   // floor either: comparing `1.5` as a range answers that it is below 1.4.4,
   // which is a diagnostic about the wrong fault.
@@ -63,7 +74,8 @@ describe("the Bun packageManager names", () => {
  * monorepo whose root hands the task to its workspaces.
  */
 describe("the typecheck script", () => {
-  const RUN_BUN_CHECK = "the typecheck script must run `bun check --no-script`";
+  const RUN_BUN_CHECK =
+    "the typecheck script must run `bun-tools check` or `bun check --no-script`";
 
   const typecheckWith = (scripts: Record<string, string>): Tree =>
     manifestWith((contents) => {

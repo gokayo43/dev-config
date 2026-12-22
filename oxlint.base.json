@@ -251,6 +251,12 @@
     "typescript/no-unsafe-assignment": "error",
     "typescript/no-unsafe-call": "error",
     "typescript/no-unsafe-enum-comparison": "error",
+    // Stated, because Bun files these three under no tier this base takes: left
+    // to `suspicious`, which is where oxlint has them, they would stop without a
+    // word.
+    "typescript/no-non-null-asserted-nullish-coalescing": "error",
+    "typescript/no-unsafe-enum-assignment": "error",
+    "unicorn/no-useless-error-capture-stack-trace": "error",
     "typescript/no-unsafe-member-access": "error",
     "typescript/no-unsafe-return": "error",
     "typescript/prefer-nullish-coalescing": "error",

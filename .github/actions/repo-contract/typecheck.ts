@@ -1,13 +1,14 @@
 /**
  * What CI type-checks with: the script check.yml's typecheck lane reaches, and
- * the Bun `packageManager` names, which setup-bun installs and which is the
- * only place `bun check` comes from.
+ * the Bun `packageManager` names, which setup-bun installs and which is where
+ * a script's own `bun check` comes from.
  *
  * Its own module beside the contract because the two halves are one fact seen
  * from both ends — a script naming a command, and the runtime that has it — and
  * neither is about the files the rest of the contract reads.
  */
 import type { Manifest, Problem } from "../_lib/gate.ts";
+import { runsBunTool } from "./bun-tools.ts";
 import { type Invoked, runsProgram } from "./package-scripts.ts";
 
 /** check.yml's typecheck lane; `tests/check-inputs.test.ts` holds the workflow to it. */
@@ -29,9 +30,11 @@ const BUN_CHECK_SINCE = "1.4.4";
 /**
  * `bun` is the exact version `packageManager` pins, or nothing where it pins
  * none — a fault the contract reports on its own, which leaves no version here
- * to hold to the floor.
+ * to hold to the floor. A script on `bun-tools check` brings its own Bun, and
+ * holds the repo's to nothing.
  */
 export function checkTypecheck(bun: string | undefined, all: readonly Manifest[]): Problem[] {
+  if (runsBunTool(TYPECHECK_LANE, "check", all)) return [];
   const problems: Problem[] = [];
   if (bun !== undefined && Bun.semver.order(bun, BUN_CHECK_SINCE) < 0) {
     problems.push({
@@ -42,7 +45,7 @@ export function checkTypecheck(bun: string | undefined, all: readonly Manifest[]
   if (!runsProgram(TYPECHECK_LANE, BUN_CHECK, all)) {
     problems.push({
       file: "package.json",
-      message: `the typecheck script must run \`bun check --no-script\` (directly or through a package script) — check.yml type-checks through \`${TYPECHECK_LANE}\`, bun check is the type checker, and without the flag it runs the repo's own check script instead`,
+      message: `the typecheck script must run \`bun-tools check\` or \`bun check --no-script\` (directly or through a package script) — check.yml type-checks through \`${TYPECHECK_LANE}\`, bun check is the type checker, and without the flag bun runs the repo's own check script instead`,
     });
   }
   return problems;

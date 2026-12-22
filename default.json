@@ -65,15 +65,15 @@
       "groupName": "Better Auth"
     },
     {
-      "description": "@oxlint/plugins publishes one version per oxlint release and describes that release's AST. The anti-slop rules are typed against it, so the two move together or this repo's typecheck grades the plugin against an AST oxlint is not handing it. oxlint-tsgolint moves with them because each oxlint declares the tsgolint range it runs, bun installs a pair outside it without a word, and the repo contract refuses that pair in bun.lock.",
-      "matchPackageNames": ["oxlint", "@oxlint/plugins", "oxlint-tsgolint"],
-      "groupName": "oxlint"
+      "description": "dev-config's bun-tools runs one Bun, which npm holds as one package per platform. The packages move together, or people on two systems lint, format and type-check with two versions. A new Bun can find or format something it did not before, so the PR waits for a reader.",
+      "matchPackageNames": ["/^@oven\\/bun-/"],
+      "groupName": "bun-tools",
+      "automerge": false
     },
     {
-      "description": "An oxfmt release can change how it writes a file, and the repo's format check then fails until someone runs the formatter and commits what it wrote, which Renovate never does. oxfmt gets a PR of its own that waits for that commit, so the week's group still merges itself.",
-      "matchPackageNames": ["oxfmt"],
-      "groupName": "oxfmt",
-      "automerge": false
+      "description": "@oxlint/plugins describes the syntax tree one oxlint release hands a plugin, and dev-config's anti-slop rules are typed against it. The release that counts is the one inside bun-tools' Bun, which only that Bun's documentation names, so the pin moves by hand in the bun-tools PR.",
+      "matchPackageNames": ["@oxlint/plugins"],
+      "enabled": false
     },
     {
       "description": "A library's peer range and its engines range are compatibility claims, not installs. The pin above would rewrite each into one exact version, and a host on any other version the range promised would stop resolving. They keep Renovate's own strategy, which leaves a range alone while the new release is inside it.",
