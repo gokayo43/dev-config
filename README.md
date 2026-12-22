@@ -1707,10 +1707,11 @@ and Docker's forwarding rule answers it on the box's public address whatever
 `ufw` is set to.
 
 The run container's suite starts its containers itself, so it needs no address,
-only a Docker this user may use, on this machine's own kernel, and so does the
-suite of its prepared data, which also runs a case under `node`, 24 or later.
-They pull the Redis, MySQL, MariaDB and Postgres images they name where they are
-missing.
+only `flock` of util-linux and a Docker this user may use, on this machine's own
+kernel, and so does the suite of its prepared data. Both also run cases under
+`node`, 24 or later, and pull the Redis, MySQL, MariaDB and Postgres images they
+name where they are missing. The first one's user must not be root, and must not
+be whom Docker's root is mapped to.
 
 The invariant sweep's suite and the count budget's browser suite drive a real
 browser against a real server, because what those fixtures claim is a browser

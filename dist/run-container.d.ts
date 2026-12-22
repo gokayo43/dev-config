@@ -13,7 +13,11 @@ interface ContainerInput {
    * mounted from this machine, so it holds nothing the image needs.
    */
   readonly socket: string;
-  /** An existing folder on this machine that is the caller's own; a run that is killed leaves empty folders in it. */
+  /**
+   * An existing folder on this machine that is the caller's own. The disk under
+   * it holds the container's output, in a file without a name, so a run that is
+   * killed leaves nothing in it.
+   */
   readonly scratch: string;
   /** The arguments after the image's own entrypoint; the image's own where absent. */
   readonly command?: readonly string[];
@@ -40,6 +44,8 @@ interface RunContainer extends AsyncDisposable {
   readonly name: string;
   /** The path of the server's socket on this machine. */
   readonly socket: string;
+  /** This run's own folder on this machine, which `socket` stands under and no other run's does. */
+  readonly folder: string;
 }
 /** A text, or the path of a file or a folder on this machine, whose content and mode count and whose place does not. */
 type Source = {
@@ -66,10 +72,10 @@ export interface RunContainerInput extends ContainerInput {
   readonly prepared?: PreparedData;
 }
 /**
- * Starts one container and answers its name and its socket once `ready` has
- * resolved. The container ends when it is disposed or when this process ends,
- * however it ends. Rejects, with the container's last output and nothing left
- * behind, where it ends or the deadline passes before it is ready.
+ * Starts one container and answers its name, its socket and the run's own folder
+ * once `ready` has resolved. The container ends when it is disposed or when this
+ * process ends, however it ends. Rejects, with the container's last output and
+ * nothing left behind, where it ends or the deadline passes before it is ready.
  */
 export declare function startRunContainer(input: RunContainerInput): Promise<RunContainer>;
 export type { PreparedData, RunContainer };

@@ -19,6 +19,7 @@ import { startRunContainer } from "../run-container.ts";
 import { standIn } from "./docker-stand-in.ts";
 import { heard } from "./proc-reading.ts";
 import { asked, containers, lines, PREPARED_REDIS, until } from "./run-container-fixture.ts";
+import { setting } from "./setting.ts";
 import { scratch } from "./tree.ts";
 
 const CHILD = [process.execPath, join(import.meta.dir, "prepared-data-child.ts")];
@@ -32,7 +33,7 @@ async function folders() {
   return { root, mine, folder: join(root, "kept") };
 }
 
-/** A process that starts a Redis on prepared data; its stdin's end is its own. */
+/** A process that starts a Redis on prepared data, `mine` its temporary folder too; its stdin's end is its own. */
 function child(
   mine: string,
   folder: string,
@@ -41,7 +42,7 @@ function child(
   command = CHILD,
 ) {
   const running = Bun.spawn([...command, mine, folder, stop], {
-    env: { ...process.env, ...env },
+    env: { ...process.env, TMPDIR: mine, ...env },
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -303,6 +304,7 @@ describe("a run on prepared data", () => {
     "fails with the server's output where `build` %s, and keeps nothing",
     async (_, build, why) => {
       const { mine, folder } = await folders();
+      using _temp = setting("TMPDIR", mine);
       let builds = 0;
       const started = startRunContainer({
         ...PREPARED_REDIS,

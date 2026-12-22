@@ -7,20 +7,24 @@
 import { describe, expect, jest, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readdir, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { chmod, mkdir, readdir, readlink, stat, symlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import type { Socket } from "bun";
 import type { RowDataPacket } from "mysql2/promise";
 import { createConnection } from "mysql2/promise";
 
+import { procStat } from "../file-lock.ts";
 import { must, rejectionOf } from "../narrowing.ts";
 import { startRunContainer } from "../run-container.ts";
+import { runFolder } from "../run-folder.ts";
 import { standIn } from "./docker-stand-in.ts";
-import { heard } from "./proc-reading.ts";
+import { heard, reaches } from "./proc-reading.ts";
 import { containers, lines, REDIS, redisAnswers, until } from "./run-container-fixture.ts";
+import { setting } from "./setting.ts";
 import { scratch } from "./tree.ts";
 
 const STARTER = join(import.meta.dir, "run-container-starter.ts");
+const FOLDER_CHILD = join(import.meta.dir, "run-folder-child.ts");
 
 async function inspected(name: string, format: string): Promise<string[]> {
   return await lines("docker", "container", "inspect", "--format", format, name);
@@ -45,34 +49,90 @@ async function filesUnder(folder: string): Promise<string[]> {
   return entries.filter((entry) => !entry.isDirectory()).map((entry) => entry.name);
 }
 
+/**
+ * The caller's scratch folder, its path longer than a socket's may be, and the
+ * temporary folder of this process and of what it starts until this is disposed.
+ */
+async function folders(given?: string) {
+  const root = await scratch();
+  const mine = join(root, "x".repeat(108));
+  const temp = given ?? join(root, "tmp");
+  await mkdir(mine);
+  await mkdir(temp, { recursive: true });
+  return { mine, temp, ...setting("TMPDIR", temp) };
+}
+
+/** What a run left: its containers, and what is in the case's folders. */
+async function leftIn({ mine, temp }: { readonly mine: string; readonly temp: string }) {
+  return [...(await containers(temp)), ...(await readdir(mine)), ...(await readdir(temp))];
+}
+
 /** The starter as a process of its own, which lives until it is killed or `end` closes its stdin. */
-function starter(folder: string, env: Readonly<Record<string, string>> = {}) {
-  const child = Bun.spawn([process.execPath, STARTER, folder], {
+function starter(
+  folder: string,
+  env: Readonly<Record<string, string>> = {},
+  inside = REDIS.socket,
+) {
+  const child = Bun.spawn([process.execPath, STARTER, folder, inside], {
     env: { ...process.env, ...env },
     stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
   });
+  let outliving: number | undefined;
   return {
     child,
-    /** Its container, once it is ready. */
+    /** Its container, once it is ready, and the command it started that outlives it. */
     started: async () => {
       const [said = ""] = await heard(child.stdout, 1);
-      const [name = "", socket = ""] = said.split(" ");
-      return { name, socket, volumes: await volumesOf(name) };
+      const [name = "", socket = "", own = "", command] = said.split(" ");
+      outliving = Number(must(command));
+      return { name, socket, folder: own, outliving, volumes: await volumesOf(name) };
     },
     end: async () => await child.stdin.end(),
     [Symbol.asyncDispose]: async () => {
+      // The whole group of the command, which it leads.
+      if (outliving !== undefined) process.kill(-outliving, "SIGKILL");
       await child.stdin.end();
       await child.exited;
     },
   };
 }
 
-/** A scratch folder deep enough that Redis's socket path is `bytes` long. */
+/** A process with a run's folder of its own, once it has said the path. */
+async function folderHolder(runtime: string) {
+  const child = Bun.spawn([runtime, FOLDER_CHILD], {
+    env: { ...process.env },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+  const [path = ""] = await heard(child.stdout, 1);
+  return {
+    child,
+    path,
+    [Symbol.asyncDispose]: async () => {
+      child.kill("SIGKILL");
+      await child.exited;
+    },
+  };
+}
+
+/** What this process has open under a folder, a removed one included. */
+async function openUnder(folder: string): Promise<string[]> {
+  const targets = await Promise.all(
+    (await readdir("/proc/self/fd")).map(
+      async (fd) => await readlink(`/proc/self/fd/${fd}`).catch(() => ""),
+    ),
+  );
+  return targets.filter((target) => target.startsWith(`${folder}/`));
+}
+
+/** A temporary folder deep enough that Redis's socket path in it is `bytes` long. */
 async function deepFor(bytes: number): Promise<string> {
   const root = await scratch();
-  const folder = join(root, "x".repeat(bytes - `${root}//r-XXXXXX/s/redis.sock`.length));
+  const rest = `${root}//run-container-XXXXXX/s/redis.sock`.length;
+  const folder = join(root, "x".repeat(bytes - rest));
   await mkdir(folder);
   return folder;
 }
@@ -83,6 +143,14 @@ async function atItsEnd(script: string): Promise<{ readonly "/usr/local/bin/rm":
   await writeFile(file, `#!/bin/sh\n${script}\nexec /bin/rm "$@"\n`);
   await chmod(file, 0o755);
   return { "/usr/local/bin/rm": file };
+}
+
+/** Docker as it is but for `run`, which leaves a file `ran` and fails. It needs nothing else on PATH. */
+async function refusesToRun() {
+  return await standIn(`
+    if [ "$1" = run ]; then : > ran; exit 1; fi
+    exec ${must(Bun.which("docker"))} "$@"
+  `);
 }
 
 /** The clock of this process, still until `advance` moves it; what other processes and Docker do goes on. */
@@ -98,10 +166,10 @@ describe("a container ends with the process that started it", () => {
   // Kills a cleaner that is shared or runs in the starter, a stdin that a
   // command the starter ran still holds open, and a socket left behind.
   test("when that process is killed or just ends, and no other's does", async () => {
-    const folder = await scratch();
-    await using first = starter(folder);
+    using my = await folders();
+    await using first = starter(my.mine);
     const killed = await first.started();
-    await using second = starter(folder);
+    await using second = starter(my.mine);
     const other = await second.started();
     expect(killed.volumes).toHaveLength(1);
     expect(await filesUnder(dirname(killed.socket))).toEqual(["redis.sock"]);
@@ -121,7 +189,35 @@ describe("a container ends with the process that started it", () => {
     await second.end();
     expect(await second.child.exited).toBe(0);
     await until(async () => (await containers(other.name)).length === 0);
-    expect(await filesUnder(folder)).toEqual([]);
+    expect(existsSync(other.socket)).toBe(false);
+    expect(await readdir(my.mine)).toEqual([]);
+  });
+
+  // A command of the first one still runs, and the second one is stopped while
+  // others start. Kills a start that clears nothing, one that does not ask or
+  // waits for an answer, a lock a command of the run shares, and one that is let
+  // go or taken away by the first start that asks.
+  test("and its folder goes with the next start, which leaves that of a run that still lives", async () => {
+    using my = await folders();
+    await using first = starter(my.mine);
+    const killed = await first.started();
+    await using second = starter(my.mine);
+    const live = await second.started();
+    first.child.kill("SIGKILL");
+    await first.child.exited;
+    await until(async () => (await containers(killed.name)).length === 0);
+    expect(existsSync(killed.folder)).toBe(true);
+    expect((await procStat(killed.outliving))?.alive).toBe(true);
+
+    second.child.kill("SIGSTOP");
+    using _ = { [Symbol.dispose]: () => second.child.kill("SIGCONT") };
+    await reaches(second.child.pid, "T");
+    await using third = await startRunContainer({ ...REDIS, scratch: my.mine });
+    await using fourth = await runFolder("s/redis.sock");
+    expect((await readdir(my.temp)).toSorted()).toEqual(
+      [basename(live.folder), basename(third.folder), basename(fourth.path)].toSorted(),
+    );
+    await redisAnswers(live.socket);
   });
 
   // The stand-in holds `docker run` before it reaches Docker until the starter
@@ -140,16 +236,17 @@ describe("a container ends with the process that started it", () => {
       ${real} "$@"
       echo $? > ended
     `);
-    const mine = await scratch();
-    await using killed = starter(mine, { PATH });
+    using my = await folders();
+    await using killed = starter(my.mine, { PATH });
     await until(async () => existsSync(join(folder, "held")));
     killed.child.kill("SIGKILL");
     await killed.child.exited;
     await writeFile(join(folder, "go"), "");
     await until(async () => existsSync(join(folder, "ended")));
     expect(await Bun.file(join(folder, "ended")).text()).toBe("137\n");
-    expect(await containers(mine)).toEqual([]);
-    expect(await filesUnder(mine)).toEqual([]);
+    expect(await containers(my.temp)).toEqual([]);
+    expect(await filesUnder(my.temp)).not.toContain("redis.sock");
+    expect(await readdir(my.mine)).toEqual([]);
   });
 });
 
@@ -161,17 +258,19 @@ describe("a started container", () => {
   // container cannot end before this process answers its PING, and ends by
   // itself where this process has ended: nothing listens then.
   test("has a socket at the longest path and no network, and leaves nothing once disposal returns", async () => {
-    const folder = await deepFor(107);
+    using my = await folders(await deepFor(107));
     const redis = await startRunContainer({
       ...REDIS,
-      scratch: folder,
+      scratch: my.mine,
       command: ["sh", "-c", `${REDIS.command.join(" ")} --appendonly no`],
       files: await atItsEnd("redis-cli -s /run/sockets/hold.sock ping"),
     });
     expect(Buffer.byteLength(redis.socket)).toBe(107);
     expect(await inspected(redis.name, "{{.HostConfig.NetworkMode}}")).toEqual(["none"]);
-    const { mode } = await stat(dirname(dirname(redis.socket)));
-    expect(mode & 0o777).toBe(0o700);
+    expect(dirname(redis.folder)).toBe(my.temp);
+    expect(dirname(dirname(redis.socket))).toBe(redis.folder);
+    expect((await stat(redis.folder)).mode & 0o777).toBe(0o700);
+    expect(await readdir(my.mine)).toEqual([]);
     const volumes = await volumesOf(redis.name);
     expect(volumes).toHaveLength(1);
 
@@ -189,7 +288,22 @@ describe("a started container", () => {
     held.end("+PONG\r\n");
     expect(await left).toEqual([]);
     expect(await volumesLeft(volumes)).toEqual([]);
-    expect(await readdir(folder)).toEqual([]);
+    expect(await leftIn(my)).toEqual([]);
+  });
+
+  // Kills a start that is refused, or whose socket no client can reach, because
+  // of where the temporary folder is.
+  test("stands in /tmp where its socket's path would not fit in the temporary folder", async () => {
+    using my = await folders(await deepFor(150));
+    expect(my.temp.length).toBeGreaterThan(100);
+    let folder: string;
+    {
+      await using redis = await startRunContainer({ ...REDIS, scratch: my.mine });
+      ({ folder } = redis);
+      expect(dirname(folder)).toBe("/tmp");
+    }
+    expect(existsSync(folder)).toBe(false);
+    expect(await readdir(my.temp)).toEqual([]);
   });
 
   // The recipe the export's page gives for these images, whose first start runs
@@ -282,10 +396,10 @@ describe("a start that fails", () => {
   ])(
     "says what a container that ended %s had written, and leaves nothing",
     async (_, command, ready, status, written) => {
-      const mine = await scratch();
+      using my = await folders();
       const started = startRunContainer({
         ...REDIS,
-        scratch: mine,
+        scratch: my.mine,
         command,
         env: { sockets: "mine", server: "mine", status: "mine" },
         ready,
@@ -293,8 +407,7 @@ describe("a start that fails", () => {
       const { message } = await rejectionOf(started, Error);
       expect(message).toContain(`ended with status ${status} before it was ready`);
       expect(message).toContain(written);
-      expect(await containers(mine)).toEqual([]);
-      expect(await readdir(mine)).toEqual([]);
+      expect(await leftIn(my)).toEqual([]);
     },
   );
 
@@ -303,7 +416,7 @@ describe("a start that fails", () => {
   // end. Kills a deadline read only between attempts, and output that is read
   // while the container still runs.
   test("says why it was not ready by the deadline and that the socket was there, and leaves nothing", async () => {
-    const mine = await scratch();
+    using my = await folders();
     const refused = Promise.withResolvers<void>();
     const reached = Promise.withResolvers<void>();
     let attempts = 0;
@@ -312,7 +425,7 @@ describe("a start that fails", () => {
       using clock = heldClock();
       started = startRunContainer({
         ...REDIS,
-        scratch: mine,
+        scratch: my.mine,
         files: await atItsEnd("echo the last of its output"),
         ready: async (socket) => {
           attempts += 1;
@@ -345,37 +458,46 @@ describe("a start that fails", () => {
     expect(message).toContain('the last attempt failed with "not the answer wanted"');
     expect(message).toContain("ready to accept connections at /run/sockets/redis.sock");
     expect(message).toEndWith("the last of its output");
-    expect(await containers(mine)).toEqual([]);
-    expect(await readdir(mine)).toEqual([]);
+    expect(await leftIn(my)).toEqual([]);
   });
 
   test("says that there was no socket by the deadline, and leaves nothing", async () => {
-    const mark = randomUUID();
-    const mine = await scratch();
+    using my = await folders();
     const started = startRunContainer({
       ...REDIS,
-      scratch: mine,
-      command: ["redis-server", "--requirepass", mark],
+      scratch: my.mine,
+      command: ["redis-server"],
       deadlineMs: 1_000,
     });
     const { message } = await rejectionOf(started, Error);
     expect(message).toContain("was not ready within 1000 ms; there was no socket at ");
-    expect(await containers(mark)).toEqual([]);
-    expect(await readdir(mine)).toEqual([]);
+    expect(await leftIn(my)).toEqual([]);
   });
 
-  test("refuses a socket path one byte over the limit before Docker is asked to run", async () => {
-    const mine = await deepFor(108);
-    const { folder, PATH } = await standIn(`
-      if [ "$1" = run ]; then touch ran; fi
-      exec ${must(Bun.which("docker"))} "$@"
-    `);
-    await using refused = starter(mine, { PATH });
+  // The stand-in's `run` fails, so a start that is not refused removes its own
+  // folder from the machine's /tmp.
+  test("refuses a socket whose path is one byte over the limit in /tmp too, before Docker is asked to run", async () => {
+    using my = await folders();
+    const socket = "x".repeat(108 - "/tmp/run-container-XXXXXX/s/".length);
+    const { folder, PATH } = await refusesToRun();
+    await using refused = starter(my.mine, { PATH }, `/run/sockets/${socket}`);
     const said = await new Response(refused.child.stderr).text();
     expect(await refused.child.exited).toBe(1);
-    expect(said).toContain("redis.sock is 108 bytes and Linux allows 107");
+    expect(said).toContain("is 108 bytes even in /tmp, and Linux allows 107: give a shorter name");
     expect(existsSync(join(folder, "ran"))).toBe(false);
-    expect(await readdir(mine)).toEqual([]);
+    expect(await leftIn(my)).toEqual([]);
+  });
+
+  // Kills a run whose folder no lock keeps from the next start.
+  test("is refused where there is no `flock`, before Docker is asked to run", async () => {
+    using my = await folders();
+    const { folder } = await refusesToRun();
+    await using refused = starter(my.mine, { PATH: folder });
+    const said = await new Response(refused.child.stderr).text();
+    expect(await refused.child.exited).toBe(1);
+    expect(said).toContain("`flock` is not on PATH");
+    expect(existsSync(join(folder, "ran"))).toBe(false);
+    expect(await leftIn(my)).toEqual([]);
   });
 
   test.each([
@@ -406,5 +528,123 @@ describe("a start that fails", () => {
       /Docker runs on kernel 6\.10\.14-linuxkit .* install Docker Engine on Linux/,
     );
     expect(existsSync(join(folder, "asked"))).toBe(false);
+  });
+});
+
+describe("the folder of a run", () => {
+  // A whole start runs where the first one has made its folder and does not hold
+  // its lock yet. Kills a folder that a start can find before it is locked.
+  test("is left alone by a start that runs before it is locked", async () => {
+    using my = await folders();
+    await using first = await runFolder("s/db.sock", async () => {
+      await using _ = await runFolder("s/db.sock");
+    });
+    await using second = await runFolder("s/db.sock");
+    expect((await readdir(my.temp)).toSorted()).toEqual(
+      [basename(first.path), basename(second.path)].toSorted(),
+    );
+  });
+
+  // The holder is stopped while others ask, and is then killed. Kills a lock
+  // that only one of the runtimes takes or sees.
+  test.each([
+    ["Bun", "Node", process.execPath, "node"],
+    ["Node", "Bun", "node", process.execPath],
+  ])(
+    "under %s is left alone by starts under %s until its process is gone",
+    async (_holds, _asks, holding, asking) => {
+      using _ = await folders();
+      await using holder = await folderHolder(holding);
+      holder.child.kill("SIGSTOP");
+      await reaches(holder.child.pid, "T");
+      for (let asked = 0; asked < 2; asked++) {
+        await using _asker = await folderHolder(asking);
+        expect(existsSync(holder.path)).toBe(true);
+      }
+      holder.child.kill("SIGKILL");
+      await holder.child.exited;
+      await using _next = await folderHolder(asking);
+      expect(existsSync(holder.path)).toBe(false);
+    },
+  );
+
+  // The folder is one a start removes, as its last one here does. 1 is `flock`'s
+  // answer for a lock that is held. Kills a start that takes any other answer
+  // for a free lock, and one that keeps the folders it asked about open.
+  test.each(["exit 66", "kill -9 $$"])(
+    "stays where the question whether its run lives ends with `%s`",
+    async (answer) => {
+      using my = await folders();
+      const gone = join(my.temp, "run-container-aGone1");
+      await mkdir(gone);
+      const { PATH } = await standIn(
+        `if [ "$1" = -n ]; then ${answer}; fi\nexec ${must(Bun.which("flock"))} "$@"`,
+        "flock",
+      );
+      {
+        using _ = setting("PATH", PATH);
+        await using run = await runFolder("s/db.sock");
+        expect(existsSync(gone)).toBe(true);
+        expect(await openUnder(my.temp)).toEqual([run.path]);
+      }
+      await using _ = await runFolder("s/db.sock");
+      expect(existsSync(gone)).toBe(false);
+    },
+  );
+
+  // Needs a user that is not root, whom no mode stops. Kills a start that fails
+  // where it cannot look for what others left.
+  test("is made in a temporary folder that can be written and not listed", async () => {
+    using my = await folders();
+    await chmod(my.temp, 0o300);
+    await using _ = { [Symbol.asyncDispose]: async () => await chmod(my.temp, 0o700) };
+    await using run = await runFolder("s/db.sock");
+    expect(dirname(run.path)).toBe(my.temp);
+    expect(existsSync(run.path)).toBe(true);
+  });
+
+  // Needs a user that is not root, whom mode 0500 stops from removing a file, and
+  // a Docker whose root is not mapped to this user. Kills a removal that follows
+  // a link, one that takes what is no folder of a run of this user, a start that
+  // fails on a folder it cannot remove, and one that leaves open what it asked.
+  test("is made where others are in the way, of which only those of runs that are gone go", async () => {
+    using my = await folders();
+    await writeFile(join(my.mine, "kept"), "");
+    const gone = join(my.temp, "run-container-aGone1");
+    await mkdir(gone);
+    await symlink(my.mine, join(gone, "link"));
+    const shut = join(my.temp, "run-container-bStay1", "shut");
+    await mkdir(shut, { recursive: true });
+    await writeFile(join(shut, "file"), "");
+    await chmod(shut, 0o500);
+    await using _ = { [Symbol.asyncDispose]: async () => await chmod(shut, 0o700) };
+    await symlink(my.mine, join(my.temp, "run-container-cLink1"));
+    await writeFile(join(my.temp, "run-container-dFile1"), "");
+    // Made by a container, whose user is root: another user's folder without a password here.
+    await lines(
+      "docker",
+      "run",
+      "--rm",
+      "--network=none",
+      `--volume=${my.temp}:/temp`,
+      "--entrypoint=mkdir",
+      REDIS.image,
+      "/temp/run-container-eRoot1",
+    );
+    await mkdir(join(my.temp, "run-container-other-form"));
+
+    await using run = await runFolder("s/db.sock");
+    expect((await readdir(my.temp)).toSorted()).toEqual(
+      [
+        basename(run.path),
+        "run-container-bStay1",
+        "run-container-cLink1",
+        "run-container-dFile1",
+        "run-container-eRoot1",
+        "run-container-other-form",
+      ].toSorted(),
+    );
+    expect(await openUnder(my.temp)).toEqual([run.path]);
+    expect(await readdir(my.mine)).toEqual(["kept"]);
   });
 });

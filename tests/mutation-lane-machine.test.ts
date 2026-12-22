@@ -7,6 +7,7 @@ import { machineProblems } from "../.github/actions/mutation-lane/machine.ts";
 import { containing } from "./matchers.ts";
 import { UNFINISHED } from "../.github/actions/mutation-lane/mutation-lane.ts";
 import { BEFORE, lane, messages, PRICING, repo, WITH_FEE } from "./mutation-lane-fixture.ts";
+import { setting } from "./setting.ts";
 import { scratch } from "./tree.ts";
 
 /** The branch every case below asks the lane to grade: one domain file, changed. */
@@ -42,18 +43,6 @@ async function nodeAt(version: string, { runs }: { readonly runs: boolean }): Pr
 /** The version this machine's own `node` reports, which every package the run loads accepts here. */
 async function realVersion(): Promise<string> {
   return (await Bun.$`node --version`.text()).trim();
-}
-
-/** Sets one variable of this process's environment, which every child the lane starts inherits, until disposed. */
-function setting(name: string, value: string): Disposable {
-  const previous = process.env[name];
-  process.env[name] = value;
-  return {
-    [Symbol.dispose]: () => {
-      if (previous === undefined) Reflect.deleteProperty(process.env, name);
-      else process.env[name] = previous;
-    },
-  };
 }
 
 /**

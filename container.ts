@@ -16,24 +16,23 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdir } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { release } from "node:os";
-import { join, posix, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { docker, dockerAnswer, DockerUnreachable, ended, inspectedImage } from "./docker.ts";
 import { messageOf } from "./errors.ts";
 import { must } from "./narrowing.ts";
+import { runFolder } from "./run-folder.ts";
 
 const POLL_MS = 200;
 const DEADLINE_MS = 120_000;
 const REMOVAL_MS = 30_000;
 const FAILURE_LINES = 30;
 const FAILURE_BYTES = 65_536;
-/** What Linux holds of a socket's path: `sun_path` is 108 bytes, its closing zero included. */
-const SOCKET_PATH_BYTES = 107;
 
 /**
  * Where a container has the packed data: a file it fills when it packs, and
@@ -82,7 +81,11 @@ export interface ContainerInput {
    * mounted from this machine, so it holds nothing the image needs.
    */
   readonly socket: string;
-  /** An existing folder on this machine that is the caller's own; a run that is killed leaves empty folders in it. */
+  /**
+   * An existing folder on this machine that is the caller's own. The disk under
+   * it holds the container's output, in a file without a name, so a run that is
+   * killed leaves nothing in it.
+   */
   readonly scratch: string;
   /** The arguments after the image's own entrypoint; the image's own where absent. */
   readonly command?: readonly string[];
@@ -110,6 +113,8 @@ export interface RunContainer extends AsyncDisposable {
   readonly name: string;
   /** The path of the server's socket on this machine. */
   readonly socket: string;
+  /** This run's own folder on this machine, which `socket` stands under and no other run's does. */
+  readonly folder: string;
 }
 
 /** What is read of an image's config; each is null or absent where the image sets none. */
@@ -185,23 +190,13 @@ function bindMount(host: string, container: string, ...options: readonly string[
   return `--mount=${fields.map((field) => `"${field.replaceAll('"', '""')}"`).join(",")}`;
 }
 
-/** Refuses a path no client on this machine could connect to; the short one inside the container would still work. */
-function requireShortPath(socket: string): void {
-  const bytes = Buffer.byteLength(socket);
-  if (bytes > SOCKET_PATH_BYTES) {
-    throw new Error(
-      `the socket path ${socket} is ${bytes} bytes and Linux allows ${SOCKET_PATH_BYTES}: give a shorter \`scratch\``,
-    );
-  }
-}
-
 /**
  * A file with no name, for the container's output: it takes the output of a
  * container whose starter blocks its event loop, where a full pipe would stop
  * the server, and it is gone with the last process that holds it.
  */
 function unnamedFile(folder: string): number {
-  const path = join(folder, "output");
+  const path = join(folder, `run-container-${randomUUID()}`);
   const fd = openSync(path, "wx+", 0o600);
   unlinkSync(path);
   return fd;
@@ -291,8 +286,10 @@ async function untilRemoved(name: string): Promise<void> {
 
 /** What a container is given on this machine, gone once it is disposed. */
 interface Place extends AsyncDisposable {
-  /** The folder mounted where the server makes its socket. */
+  /** This run's own folder. */
   readonly folder: string;
+  /** The folder in it that is mounted where the server makes its socket. */
+  readonly mounted: string;
   readonly socket: string;
   /** The open file that takes the container's output. */
   readonly output: number;
@@ -300,22 +297,22 @@ interface Place extends AsyncDisposable {
 
 async function madePlace(input: Container): Promise<Place> {
   await using made = new AsyncDisposableStack();
-  // `mkdtemp` makes a folder only its owner can enter, which keeps other users
-  // of the machine from the socket in the folder inside it. That one is open
-  // to all, because the server runs as the image's own user, and MySQL's
-  // entrypoint gives the folder to that user, which this one must still empty.
-  const own = await mkdtemp(join(resolve(input.scratch), "r-"));
-  made.defer(async () => await rm(own, { recursive: true, force: true }));
-  const folder = join(own, "s");
-  const socket = join(folder, posix.basename(input.socket));
-  requireShortPath(socket);
-  const output = unnamedFile(own);
+  const beneath = join("s", posix.basename(input.socket));
+  const own = made.use(await runFolder(beneath));
+  const socket = join(own.path, beneath);
+  // Other users of the machine cannot enter the run's own folder, which keeps
+  // them from the socket in the one inside it. That one is open to all, because
+  // the server runs as the image's own user, and MySQL's entrypoint gives the
+  // folder to that user, which this one must still empty.
+  const mounted = dirname(socket);
+  await mkdir(mounted);
+  await chmod(mounted, 0o777);
+  const output = unnamedFile(resolve(input.scratch));
   made.defer(() => closeSync(output));
-  await mkdir(folder);
-  await chmod(folder, 0o777);
   const kept = made.move();
   return {
-    folder,
+    folder: own.path,
+    mounted,
     socket,
     output,
     [Symbol.asyncDispose]: async () => await kept.disposeAsync(),
@@ -333,7 +330,7 @@ function run(
   { id, command, socket, env, tmpfs, files }: Container,
   packs: Packs | undefined,
   name: string,
-  { folder, output }: Place,
+  { mounted, output }: Place,
 ) {
   const inside = posix.dirname(socket);
   const client = spawn(
@@ -348,7 +345,7 @@ function run(
       ...Object.keys(env).map((variable) => `--env=${variable}`),
       ...Object.entries(tmpfs).map(([path, size]) => `--tmpfs=${path}:size=${size}`),
       ...Object.entries(files).map(([path, host]) => bindMount(host, path, "readonly")),
-      bindMount(folder, inside),
+      bindMount(mounted, inside),
       ...(packs === undefined ? [] : [bindMount(packs.into, PACKED)]),
       "--entrypoint=sh",
       id,
@@ -404,7 +401,7 @@ export async function started(
     await untilRemoved(name);
   });
 
-  const { socket, output } = place;
+  const { folder, socket, output } = place;
   const failure =
     (await untilReady(container, socket, exited)) ??
     (await finish({ socket, stdin, exited, output }));
@@ -417,5 +414,5 @@ export async function started(
   // An undisposed container holds no script open: the script ends, and the container with it.
   client.unref();
   const running = made.move();
-  return { name, socket, [Symbol.asyncDispose]: async () => await running.disposeAsync() };
+  return { name, socket, folder, [Symbol.asyncDispose]: async () => await running.disposeAsync() };
 }
