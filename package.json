@@ -1,7 +1,7 @@
 {
   "name": "@gokayo43/dev-config",
-  "version": "0.86.1",
-  "description": "Shared TypeScript, oxlint, oxfmt, knip, Renovate and Lighthouse configuration for Bun projects.",
+  "version": "0.87.1",
+  "description": "Shared TypeScript, lint, format, knip, Renovate and Lighthouse configuration for Bun projects.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -9,6 +9,7 @@
   },
   "bin": {
     "architecture": "./dist/architecture-command.js",
+    "bun-tools": "./dist/bun-tools.js",
     "capacity-ramp": "./capacity-ramp.ts",
     "dev-server": "./dev-server.ts",
     "duplicate-code": "./duplicate-code.ts",
@@ -142,10 +143,10 @@
   },
   "scripts": {
     "build": "tsdown",
-    "format": "oxfmt",
-    "format:check": "oxfmt --check",
-    "lint": "oxlint --report-unused-disable-directives-severity=error",
-    "typecheck": "bun check --no-script",
+    "format": "./dist/bun-tools.js fmt",
+    "format:check": "./dist/bun-tools.js fmt --check",
+    "lint": "./dist/bun-tools.js lint --report-unused-disable-directives-severity=error",
+    "typecheck": "./dist/bun-tools.js check",
     "knip": "knip",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run knip",
     "test": "bun test --timeout 120000",
@@ -153,7 +154,7 @@
   },
   "devDependencies": {
     "@hughescr/stryker-bun-runner": "1.6.0",
-    "@oxlint/plugins": "1.94.0",
+    "@oxlint/plugins": "1.87.0",
     "@playwright/test": "1.65.1",
     "@shadcn/lint": "0.2.5",
     "@sinclair/typebox": "0.34.52",
@@ -172,9 +173,6 @@
     "mysql2": "3.25.0",
     "next": "16.4.6",
     "oxc-parser": "0.148.0",
-    "oxfmt": "0.79.0",
-    "oxlint": "1.94.0",
-    "oxlint-tsgolint": "7.0.2007",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "tailwindcss": "4.3.5",
@@ -190,10 +188,7 @@
     "eslint-plugin-boundaries": ">=7",
     "fast-check": ">=4",
     "knip": ">=6.38",
-    "oxc-parser": ">=0.148",
-    "oxfmt": ">=0.63",
-    "oxlint": ">=1.80",
-    "oxlint-tsgolint": ">=7"
+    "oxc-parser": ">=0.148"
   },
   "peerDependenciesMeta": {
     "@playwright/test": {
@@ -219,16 +214,14 @@
     },
     "oxc-parser": {
       "optional": true
-    },
-    "oxfmt": {
-      "optional": true
-    },
-    "oxlint": {
-      "optional": true
-    },
-    "oxlint-tsgolint": {
-      "optional": true
     }
+  },
+  "optionalDependencies": {
+    "@oven/bun-darwin-aarch64": "1.5.0",
+    "@oven/bun-darwin-x64": "1.5.0",
+    "@oven/bun-linux-aarch64": "1.5.0",
+    "@oven/bun-linux-x64": "1.5.0",
+    "@oven/bun-windows-x64": "1.5.0"
   },
   "packageManager": "bun@1.4.4",
   "lifecycle": "dev"

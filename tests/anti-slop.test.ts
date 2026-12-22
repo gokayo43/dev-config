@@ -3,14 +3,14 @@ import { dirname, join } from "node:path";
 
 import { isList, record } from "../.github/actions/_lib/gate.ts";
 import antiSlop from "../anti-slop/index.js";
-import { type Case, cases, lines, oxlint, shippedBase, underBase } from "./lint-fixture.ts";
+import { type Case, cases, lines, lint, shippedBase, underBase } from "./lint-fixture.ts";
 import type { Tree } from "./tree.ts";
 
 const REPO = dirname(import.meta.dir);
 
 /**
  * What every case here is read through, so it is worth one case of its own: a
- * rule that throws and a config oxlint refuses are both ways a run can end
+ * rule that throws and a config the linter refuses are both ways a run can end
  * having graded nothing, and a case expecting no diagnostics is what a run that
  * graded nothing looks like.
  */
@@ -21,7 +21,7 @@ export default { meta: { name: "anti-slop" }, rules: { "no-reflect-get": rule } 
 
   /** What a run was refused with, or the fact that it was not refused at all. */
   async function refusal(tree: Tree): Promise<string> {
-    return await oxlint(tree).then(
+    return await lint(tree).then(
       () => "the run was accepted",
       (thrown: unknown) => (thrown instanceof Error ? thrown.message : String(thrown)),
     );
@@ -35,10 +35,10 @@ export default { meta: { name: "anti-slop" }, rules: { "no-reflect-get": rule } 
       rules: { "anti-slop/no-reflect-get": "error" },
     });
 
-    // oxlint reports the throw against the file it was linting, so the harness
+    // The linter reports the throw against the file it was linting, so the harness
     // hands it back rather than refusing the run. Either shape is the invariant
     // this case exists for; the empty list a clean tree produces is not.
-    const reported = await oxlint({
+    const reported = await lint({
       ".oxlintrc.json": wired,
       "throws.js": THROWING,
       "case.ts": "export const one = 1;\n",
@@ -51,15 +51,15 @@ export default { meta: { name: "anti-slop" }, rules: { "no-reflect-get": rule } 
     expect(reported.join("\n")).toContain("Error running JS plugin");
   });
 
-  test("a config oxlint will not read is a failure, not a clean tree", async () => {
+  test("a config the linter will not read is a failure, not a clean tree", async () => {
     expect(
       await refusal({ ".oxlintrc.json": "{ not json", "case.ts": "export const one = 1;\n" }),
-    ).toContain("oxlint exited");
+    ).toContain("bun lint exited");
   });
 
   /**
    * The variables that would otherwise make this suite grade its own format.
-   * oxlint answers `agent` for any of these, `github` when a runner sets
+   * The linter answers `agent` for any of these, `github` when a runner sets
    * `GITHUB_ACTIONS`, and a graphical format when none of them is set; an empty
    * value is how it reads one as absent.
    */
@@ -75,7 +75,7 @@ export default { meta: { name: "anti-slop" }, rules: { "no-reflect-get": rule } 
     ["a runner", { GITHUB_ACTIONS: "true" }],
     ["an ordinary terminal", {}],
   ])("a diagnostic is read the same on %s as under this shell", async (_where, chosen) => {
-    const reported = await oxlint(
+    const reported = await lint(
       {
         ".oxlintrc.json": JSON.stringify({
           plugins: [],

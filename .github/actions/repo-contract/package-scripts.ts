@@ -114,13 +114,16 @@ function atTheHead(words: readonly string[]): readonly string[] {
 
 /**
  * The command past the one wrapper a program is legitimately run behind here:
- * `bunx <program>` and its `bun x` spelling, which resolve a binary and hand it
- * the rest of the line.
+ * `bunx <program>` and its `bun x` spelling, which take flags of their own,
+ * such as `--no-install`, resolve a binary and hand it the rest of the line.
  */
 function unwrapped(words: readonly string[]): readonly string[] {
-  if (words[0] !== undefined && invokes(words[0], "bunx")) return words.slice(1);
-  if (words[0] !== undefined && invokes(words[0], BUN) && words[1] === "x") return words.slice(2);
-  return words;
+  const [head, next] = words;
+  if (head === undefined) return words;
+  const wrapper = invokes(head, "bunx") ? 1 : invokes(head, BUN) && next === "x" ? 2 : 0;
+  if (wrapper === 0) return words;
+  const program = words.findIndex((word, at) => at >= wrapper && !word.startsWith("-"));
+  return program === -1 ? [] : words.slice(program);
 }
 
 /**
@@ -214,6 +217,17 @@ function scriptReaches(
     if (typeof command !== "string" || seen.has(key)) return false;
     seen.add(key);
     return reaches(command, invoked, all, seen, where);
+  });
+}
+
+/**
+ * Whether the command itself runs that program, whatever follows it. No package
+ * script is followed, since what a script runs is the manifest's to say.
+ */
+export function names(command: string, program: string): boolean {
+  return commandsOf(command).some((words) => {
+    const [head] = unwrapped(atTheHead(words));
+    return head !== undefined && invokes(head, program);
   });
 }
 

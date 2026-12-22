@@ -39,10 +39,10 @@ const MANIFEST: PackageJson = {
     "db:migrate": "bun run src/server/migrate.ts",
     test: "bun test",
     typecheck: "bun check --no-script",
+    lint: "bun-tools lint --report-unused-disable-directives-severity=error",
   },
   devDependencies: {
     "@gokayo43/dev-config": "github:gokayo43/dev-config#04d2938c7e1368d79169426d944107c9a0674fbc",
-    "oxlint-tsgolint": "7.1.0",
   },
 };
 

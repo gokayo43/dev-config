@@ -4,9 +4,10 @@ import { directivesIn, KEEP_CLONE, type Problem, REASON, repoFiles, SOURCE } fro
 
 /**
  * Every directive that silences a check, whoever reads it. Both lint spellings,
- * because oxlint honours both — an `eslint-disable-next-line` silences a rule
- * exactly as an `oxlint-disable-next-line` does, so a gate that knew only the
- * oxlint spelling left the other one unreasoned and unreported — Stryker's
+ * because Bun's linter honours both and has no spelling of its own — an
+ * `eslint-disable-next-line` silences a rule exactly as an
+ * `oxlint-disable-next-line` does, so a gate that knew only the oxlint
+ * spelling left the other one unreasoned and unreported — Stryker's
  * `Stryker disable` comment, which takes a mutant out of the mutation lane's
  * run and out of its score, and `duplicate-code-allow`, which keeps a clone the
  * duplicate-code gate would refuse. Four spellings, one rule: a suppression

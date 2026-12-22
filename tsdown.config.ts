@@ -1,5 +1,5 @@
 /**
- * Why these sixteen entries, and why no others.
+ * Why these seventeen entries, and why no others.
  *
  * `architecture.ts` and its command run in a consumer's checkout under Node as
  * well as Bun: a repo may call the check from a Vitest suite, and may have no
@@ -19,6 +19,8 @@
  * built alone: built, the check takes them from the chunk the app's own
  * `request-timing` import loads, so one copy of the core, and of its
  * `AsyncLocalStorage`, serves both.
+ * `bun-tools.ts` is a command, also in a repo that has npm and node and no
+ * Bun.
  * Everything else here is imported by `bun test` or
  * run by Bun, which strips types, and its source is what ships.
  *
@@ -45,6 +47,7 @@ export default defineConfig({
   entry: [
     "architecture.ts",
     "architecture-command.ts",
+    "bun-tools.ts",
     "count-budget.ts",
     "invariant-sweep.ts",
     "narrowing.ts",
