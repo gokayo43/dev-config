@@ -11,7 +11,7 @@ pre-commit:
     # config ignores, and each tool calls a list it ignores whole an error.
     format:
       glob: "*.{js,ts,json,md}"
-      run: ./dist/bun-tools.js fmt --check --no-error-on-unmatched-pattern {staged_files}
+      run: bun ./dist/bun-tools.js fmt --check --no-error-on-unmatched-pattern {staged_files}
     lint:
       glob: "*.{js,ts}"
       # The same flag the `lint` script and CI carry: a directive that no longer
@@ -23,7 +23,7 @@ pre-commit:
       # `unicorn/prefer-set-has` swaps the data structure, `preserve-caught-error`
       # injects `{ cause }` at sites the author did not touch — because leaving
       # them enabled would mean applying them silently on commit.
-      run: ./dist/bun-tools.js lint --report-unused-disable-directives-severity=error --no-error-on-unmatched-pattern {staged_files}
+      run: bun ./dist/bun-tools.js lint --report-unused-disable-directives-severity=error --no-error-on-unmatched-pattern {staged_files}
     secrets:
       # --staged scans the index, not the working tree: a key that reaches a
       # commit is already burned, and a working-tree scan would fail over files

@@ -8,22 +8,40 @@
  * the repo's own.
  */
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 
-const COMMANDS = ["lint", "fmt", "check"];
+/**
+ * What each command runs with ahead of the caller's own arguments, which win.
+ *
+ * `--no-script`, or a repo whose own script is named `lint` would run that
+ * script again instead of the linter. `--flavor=oxfmt`, because Bun otherwise
+ * takes Prettier's 80 columns in a repo with no formatter config, and oxfmt's
+ * 100 only while `package.json` lists `oxfmt` (probed, bun 1.5.0). A config
+ * file's own values win over it.
+ */
+const COMMANDS = new Map([
+  ["lint", ["--no-script"]],
+  ["fmt", ["--no-script", "--flavor=oxfmt"]],
+  ["check", ["--no-script"]],
+]);
+
+/** The signals that end a process and that a process can take: all but SIGKILL, and those a crash raises. */
+const PASSED_ON = [
+  "SIGTERM",
+  "SIGINT",
+  "SIGHUP",
+  "SIGQUIT",
+  "SIGALRM",
+  "SIGUSR1",
+  "SIGUSR2",
+] as const;
 
 const WRONG_ARGUMENTS = 2;
 const CANNOT_RUN = 126;
 const NOT_INSTALLED = 127;
-
-/** The program glibc starts every other one with, by processor. A Linux without it is a musl one, such as Alpine. */
-const GLIBC_LOADERS: Partial<Record<string, string>> = {
-  arm64: "/lib/ld-linux-aarch64.so.1",
-  x64: "/lib64/ld-linux-x86-64.so.2",
-};
 
 /** Says `message` as this command's own and ends with `status`. */
 function stop(message: string, status: number): never {
@@ -31,11 +49,31 @@ function stop(message: string, status: number): never {
   process.exit(status);
 }
 
+function isObject(held: unknown): held is object {
+  return typeof held === "object" && held !== null;
+}
+
+/**
+ * Whether the runtime this file runs in was built for glibc, which its report
+ * names the version of. A file such as glibc's loader answers wrongly: Alpine's
+ * `gcompat` puts one there.
+ */
+function onGlibc(): boolean {
+  const report: unknown = process.report.getReport();
+  return (
+    isObject(report) &&
+    "header" in report &&
+    isObject(report.header) &&
+    "glibcVersionRuntime" in report.header &&
+    typeof report.header.glibcVersionRuntime === "string"
+  );
+}
+
 /** The npm package that holds Bun's program for this machine. */
 function packageHere(): string {
   const system = process.platform === "win32" ? "windows" : process.platform;
   const processor = process.arch === "arm64" ? "aarch64" : process.arch;
-  const musl = system === "linux" && !existsSync(GLIBC_LOADERS[process.arch] ?? "");
+  const musl = system === "linux" && !onGlibc();
   return `@oven/bun-${system}-${processor}${musl ? "-musl" : ""}`;
 }
 
@@ -45,29 +83,42 @@ function manifestOf(name: string): string {
     return createRequire(import.meta.url).resolve(`${name}/package.json`);
   } catch {
     return stop(
-      `${name}, which holds Bun for this machine, is not installed: install the dependencies again with the optional ones included, or add it at the version @gokayo43/dev-config's package.json pins the others to`,
+      `${name}, which holds Bun for this machine, is not installed. ${cureFor(name)}`,
       NOT_INSTALLED,
     );
   }
 }
 
+/** What brings `name`, by whether this package's own manifest lists it. */
+function cureFor(name: string): string {
+  const own: unknown = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  const pins =
+    isObject(own) && "optionalDependencies" in own && isObject(own.optionalDependencies)
+      ? own.optionalDependencies
+      : {};
+  if (name in pins) {
+    return "If the install left the optional dependencies out, install again with them. If it ran while that package was younger than bunfig.toml's minimumReleaseAge, run `bun update @gokayo43/dev-config` once it is older, since a plain `bun install` keeps it out.";
+  }
+  const version: unknown = Object.values(pins)[0];
+  return `Add it to the repository's own devDependencies at ${String(version)}, the version @gokayo43/dev-config is on.`;
+}
+
 function versionIn(manifest: string): string {
   const held: unknown = JSON.parse(readFileSync(manifest, "utf8"));
-  if (
-    typeof held !== "object" ||
-    held === null ||
-    !("version" in held) ||
-    typeof held.version !== "string"
-  ) {
+  if (!isObject(held) || !("version" in held) || typeof held.version !== "string") {
     throw new Error(`${manifest} names no version`);
   }
   return held.version;
 }
 
 const [command = "", ...args] = process.argv.slice(2);
-if (!COMMANDS.includes(command)) {
+const flags = COMMANDS.get(command);
+if (flags === undefined) {
+  const names = [...COMMANDS.keys()];
   stop(
-    `runs ${COMMANDS.join(", ")} and nothing else\n\nusage: bun-tools <${COMMANDS.join("|")}> [arguments]`,
+    `runs ${names.join(", ")} and nothing else\n\nusage: bun-tools <${names.join("|")}> [arguments]`,
     WRONG_ARGUMENTS,
   );
 }
@@ -78,14 +129,12 @@ process.stderr.write(`bun ${command} ${versionIn(manifest)}\n`);
 
 // Before the program is started, or a signal between the two would end this
 // process alone and leave the program running.
-for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as const) {
+for (const signal of PASSED_ON) {
   process.on(signal, () => {
     tool.kill(signal);
   });
 }
-// `--no-script`, or a repo whose own script is named `lint` would run that
-// script again instead of the linter.
-const tool = spawn(program, [command, "--no-script", ...args], { stdio: "inherit" });
+const tool = spawn(program, [command, ...flags, ...args], { stdio: "inherit" });
 tool.on("error", (error) => stop(`${program}: ${error.message}`, CANNOT_RUN));
 tool.on("exit", (code, signal) => {
   process.exitCode = code ?? 128 + (signal === null ? 0 : constants.signals[signal]);

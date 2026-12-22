@@ -4,8 +4,16 @@
  * named one by one, since a repo that keeps one keeps a second linter or
  * formatter at a version of its own.
  */
-import { DEPENDENCY_FIELDS, type Manifest, type Problem, record } from "../_lib/gate.ts";
-import { runsProgram } from "./package-scripts.ts";
+import {
+  type ConfigFile,
+  DEPENDENCY_FIELDS,
+  type Manifest,
+  type Problem,
+  readConfig,
+  record,
+  repoFiles,
+} from "../_lib/gate.ts";
+import { names, runsProgram } from "./package-scripts.ts";
 
 /** check.yml's lint lane; `tests/check-inputs.test.ts` holds the workflow to it. */
 export const LINT_LANE = "bun run lint";
@@ -50,5 +58,55 @@ export function checkReplaced(all: readonly Manifest[]): Problem[] {
           message: `${field}.${name} is replaced by ${by}, which @gokayo43/dev-config brings — remove it`,
         })),
     ),
+  );
+}
+
+/** What a hook that calls a replaced program writes in its place. */
+const HOOK_CALLS = {
+  oxlint: "bunx --no-install bun-tools lint",
+  oxfmt: "bunx --no-install bun-tools fmt",
+} as const;
+
+/**
+ * A hook of `lefthook.yml` that still calls a program `checkReplaced` orders
+ * out. `bunx` fetches a program no manifest lists, at whatever version is the
+ * newest, so the commit is graded by another formatter than the lane without a
+ * word.
+ */
+export function checkHookCalls(runs: readonly string[]): Problem[] {
+  return runs.flatMap((run) =>
+    Object.entries(HOOK_CALLS)
+      .filter(([program]) => names(run, program))
+      .map(([program, by]) => ({
+        file: "lefthook.yml",
+        message: `a pre-commit command calls ${program}, which bun-tools replaced and no manifest may list — write \`${by}\` in its place and keep its arguments`,
+      })),
+  );
+}
+
+/**
+ * Lint settings in a `bunfig.toml`. Bun reads the one of the directory it lints
+ * from beside `.oxlintrc.json`: a rule set there wins, and an ignore pattern
+ * adds to the config's own (probed, bun 1.5.0), so either switches rules off
+ * unread. A repo that lints per workspace lints from each package's directory,
+ * so every `bunfig.toml` is asked.
+ */
+export async function checkLintSettings(root: string, rootBunfig: ConfigFile): Promise<Problem[]> {
+  const nested = await repoFiles(root, ["*/bunfig.toml"]);
+  const read = await Promise.all(
+    nested.map(async (file) => ({ file, ...(await readConfig(root, file, "TOML")) })),
+  );
+  // The contract reports a root bunfig nobody can read itself.
+  return [{ file: "bunfig.toml", contents: rootBunfig.contents, problems: [] }, ...read].flatMap(
+    ({ file, contents, problems }) =>
+      contents?.["lint"] === undefined
+        ? problems
+        : [
+            {
+              file,
+              message:
+                "[lint] is read beside .oxlintrc.json and wins over it — the gate reads .oxlintrc.json alone, so state it there",
+            },
+          ],
   );
 }

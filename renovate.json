@@ -1,4 +1,18 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>gokayo43/dev-config"]
+  "extends": ["github>gokayo43/dev-config"],
+  "packageRules": [
+    {
+      "description": "bun-tools runs one Bun, which npm holds as one package per platform. This repo is where that version is chosen, so the preset's hold on these packages is lifted here. They move together, or people on two systems lint, format and type-check with two versions. A new Bun can find or format something it did not before, so the PR waits for a reader.",
+      "matchPackageNames": ["@oven/bun-*"],
+      "enabled": true,
+      "groupName": "bun-tools",
+      "automerge": false
+    },
+    {
+      "description": "@oxlint/plugins describes the syntax tree one oxlint release hands a plugin, and the anti-slop rules are typed against it. The release that counts is the one inside bun-tools' Bun, which only that Bun's documentation names, so the pin moves by hand in the bun-tools PR.",
+      "matchPackageNames": ["@oxlint/plugins"],
+      "enabled": false
+    }
+  ]
 }

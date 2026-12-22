@@ -16,7 +16,7 @@ import {
 } from "../_lib/gate.ts";
 import { checkPins, isExactVersion } from "../_lib/dependency-specs.ts";
 import { declaredIn } from "../_lib/lifecycle.ts";
-import { checkLint, checkReplaced } from "./bun-tools.ts";
+import { checkHookCalls, checkLint, checkLintSettings, checkReplaced } from "./bun-tools.ts";
 import {
   type Call,
   checkCall,
@@ -295,16 +295,6 @@ function checkBunfig(bunfig: ConfigFile): Problem[] {
   const test = record(config["test"]);
   const problems: Problem[] = [];
 
-  // A rule set here wins over `.oxlintrc.json`, and an ignore pattern adds to
-  // its own (probed, bun 1.5.0), so either would switch rules off unread.
-  if (config["lint"] !== undefined) {
-    problems.push({
-      file: "bunfig.toml",
-      message:
-        "[lint] is read beside .oxlintrc.json and wins over it — the gate reads .oxlintrc.json alone, so state it there",
-    });
-  }
-
   const minimumReleaseAge = install["minimumReleaseAge"];
   if (typeof minimumReleaseAge !== "number" || minimumReleaseAge < MINIMUM_RELEASE_AGE) {
     problems.push({
@@ -413,6 +403,8 @@ async function checkLefthook(root: string): Promise<Problem[]> {
         "pre-commit must scan the index with `gitleaks git --staged` — a key that reaches a commit is already burned",
     });
   }
+
+  problems.push(...checkHookCalls(hookRuns(hooks, "pre-commit")));
 
   if (hookRunsAnything(hooks, "pre-push")) {
     problems.push({
@@ -597,12 +589,12 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
   const reading = readConfig(root, ".oxlintrc.json");
   const linting = reading.then((file) => readLintConfig(file, exempt("config-lineage")));
 
-  // One read of the root's bunfig, two subjects asking about it: the policy it
-  // declares, and the preload its own `bun test` run takes. The same read every
-  // other config here gets, in the dialect this one is written in.
-  // `Bun.TOML.parse` throws on a malformed file, and a bare throw leaves the
-  // step with a parse error naming no file and takes every finding the other
-  // checks had already produced with it.
+  // One read of the root's bunfig, three subjects asking about it: the policy
+  // it declares, the lint settings no bunfig may carry, and the preload its own
+  // `bun test` run takes. The same read every other config here gets, in the
+  // dialect this one is written in. `Bun.TOML.parse` throws on a malformed
+  // file, and a bare throw leaves the step with a parse error naming no file
+  // and takes every finding the other checks had already produced with it.
   const readingBunfig = readConfig(root, "bunfig.toml", "TOML");
 
   const none = Promise.resolve<Problem[]>([]);
@@ -617,6 +609,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     offReasons,
     weakened,
     bunfig,
+    lintSettings,
     testPreload,
     lefthook,
     secrets,
@@ -635,6 +628,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     reading.then(checkOffReasons),
     checkWeakenedFlags(root),
     readingBunfig.then(checkBunfig),
+    readingBunfig.then(async (file) => await checkLintSettings(root, file)),
     readingBunfig.then(async (file) => await checkTestPreload(root, all.read, file)),
     checkLefthook(root),
     exempt("secrets") ? none : checkSecrets(root),
@@ -685,6 +679,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     ...offReasons,
     ...weakened,
     ...bunfig,
+    ...lintSettings,
     ...testPreload,
     ...lefthook,
     ...secrets,

@@ -8,6 +8,10 @@ import type { KnipConfig } from "knip";
 // spreads it.
 export const base = {
   treatConfigHintsAsErrors: true,
+  // knip reads `.oxlintrc.json` only where `oxlint` is a dependency, and
+  // `bun-tools` is the linter here. Unread, a repo's own lint plugin and what
+  // it imports are reported as unused.
+  oxlint: true,
 } satisfies KnipConfig;
 
 /**

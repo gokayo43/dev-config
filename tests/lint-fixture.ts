@@ -144,7 +144,7 @@ export async function lintAt(
   root: string,
   environment: Environment = {},
 ): Promise<readonly Diagnostic[]> {
-  const proc = Bun.spawn([BUN_TOOLS, "lint", "--format=json", "."], {
+  const proc = Bun.spawn([process.execPath, BUN_TOOLS, "lint", "--format=json", "."], {
     cwd: root,
     env: { ...process.env, ...environment },
     stdout: "pipe",

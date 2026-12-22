@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { containing } from "./matchers.ts";
-import { CLEAN, contract, manifestWith, withBunfig, withSpec } from "./repo-contract-fixture.ts";
+import { CLEAN, contract, manifestWith, withSpec } from "./repo-contract-fixture.ts";
 import type { Tree } from "./tree.ts";
 
 /**
@@ -60,11 +60,45 @@ describe("a package bun-tools replaced", () => {
   });
 });
 
-// Bun reads these beside `.oxlintrc.json`, and a rule set there wins, so a repo
-// could switch a rule off where no reason is asked for.
-test("lint settings in bunfig.toml are refused", async () => {
-  const tree = withBunfig({
-    test: 'coverageThreshold = 0.75\n\n[lint.rules]\n"no-console" = "off"\n',
+// `bunx` fetches the newest release of a program no manifest lists, so a hook
+// left on one grades a commit with another formatter than the lane.
+describe("a hook that calls a replaced program", () => {
+  const hooked = (run: string): Tree => ({
+    ...CLEAN,
+    "lefthook.yml": `${CLEAN["lefthook.yml"]}\n    extra:\n      run: ${run}\n`,
   });
-  expect(await contract(tree)).toEqual([containing("[lint] is read beside .oxlintrc.json")]);
+
+  test.each([
+    ["bunx oxfmt --check {staged_files}", "write `bunx --no-install bun-tools fmt` in its place"],
+    [
+      "bunx --no-install oxlint --quiet {staged_files}",
+      "write `bunx --no-install bun-tools lint` in its place",
+    ],
+    ["./node_modules/.bin/oxfmt --check", "write `bunx --no-install bun-tools fmt` in its place"],
+  ])("%s is refused, and the message names the line to write", async (run, cure) => {
+    expect(await contract(hooked(run))).toEqual([containing(cure)]);
+  });
+
+  // The likeliest wrong implementation looks for the name anywhere in the line.
+  test.each([
+    ["bunx --no-install bun-tools fmt --check {staged_files}"],
+    ["bunx --no-install bun-tools lint -c .oxlintrc.json oxfmt oxlint/a.ts"],
+  ])("%s passes", async (run) => {
+    expect(await contract(hooked(run))).toEqual([]);
+  });
 });
+
+// Bun reads these beside `.oxlintrc.json`, and a rule set there wins, so a repo
+// could switch a rule off where no reason is asked for. A repo that lints per
+// workspace reads each package's own, which the likeliest wrong implementation
+// never opens.
+test.each([["bunfig.toml"], ["apps/web/bunfig.toml"]])(
+  "lint settings in %s are refused",
+  async (file) => {
+    const tree = {
+      ...CLEAN,
+      [file]: `${CLEAN[file] ?? ""}\n[lint.rules]\n"no-console" = "off"\n`,
+    };
+    expect(await contract(tree)).toEqual([containing("[lint] is read beside .oxlintrc.json")]);
+  },
+);
