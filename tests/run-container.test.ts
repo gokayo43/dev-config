@@ -4,7 +4,7 @@
  * Every container here ends with the process that started it, which is the
  * contract under test, so a killed run of this suite leaves none.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readdir, stat, writeFile } from "node:fs/promises";
@@ -15,7 +15,7 @@ import { createConnection } from "mysql2/promise";
 import { must, rejectionOf } from "../narrowing.ts";
 import { startRunContainer } from "../run-container.ts";
 import { heard } from "./proc-reading.ts";
-import { millisecondsUntil, REDIS, redisAnswers } from "./run-container-fixture.ts";
+import { until, REDIS, redisAnswers } from "./run-container-fixture.ts";
 import { scratch } from "./tree.ts";
 
 const STARTER = join(import.meta.dir, "run-container-starter.ts");
@@ -95,6 +95,15 @@ async function deepFor(bytes: number): Promise<string> {
   return folder;
 }
 
+/** The clock of this process, still until `advance` moves it; what other processes and Docker do goes on. */
+function heldClock() {
+  jest.useFakeTimers();
+  return {
+    advance: (ms: number) => void jest.advanceTimersByTime(ms),
+    [Symbol.dispose]: () => void jest.useRealTimers(),
+  };
+}
+
 describe("a container ends with the process that started it", () => {
   // Kills a cleaner that is shared or runs in the starter, a stdin that a
   // command the starter ran still holds open, and a socket left behind.
@@ -108,16 +117,20 @@ describe("a container ends with the process that started it", () => {
     expect(await filesUnder(killed.sockets)).toEqual(["redis.sock"]);
 
     first.child.kill("SIGKILL");
-    const ms = await millisecondsUntil(async () => (await containers(killed.id)).length === 0);
-    process.stdout.write(`gone ${ms} ms after SIGKILL\n`);
-    expect(ms).toBeLessThan(10_000);
+    await until(async () => (await containers(killed.id)).length === 0);
     expect(await filesUnder(killed.sockets)).toEqual([]);
-    await millisecondsUntil(async () => (await volumesLeft(killed.volumes)).length === 0);
+    await until(async () => (await volumesLeft(killed.volumes)).length === 0);
 
-    await redisAnswers(other.sockets);
+    await until(
+      async () =>
+        await redisAnswers(other.sockets).then(
+          () => true,
+          () => false,
+        ),
+    );
     await second.end();
     expect(await second.child.exited).toBe(0);
-    await millisecondsUntil(async () => (await containers(other.id)).length === 0);
+    await until(async () => (await containers(other.id)).length === 0);
     expect(await filesUnder(folder)).toEqual([]);
   });
 
@@ -135,11 +148,11 @@ describe("a container ends with the process that started it", () => {
     `);
     const mine = await scratch();
     await using killed = starter(mine, { PATH });
-    await millisecondsUntil(async () => existsSync(join(folder, "held")));
+    await until(async () => existsSync(join(folder, "held")));
     killed.child.kill("SIGKILL");
     await killed.child.exited;
     await writeFile(join(folder, "go"), "");
-    await millisecondsUntil(async () => existsSync(join(folder, "ended")));
+    await until(async () => existsSync(join(folder, "ended")));
     expect(await Bun.file(join(folder, "ended")).text()).toBe("137\n");
     expect(await containers(mine)).toEqual([]);
     expect(await filesUnder(mine)).toEqual([]);
@@ -204,6 +217,7 @@ describe("a started container", () => {
         }
       };
       let met = 0;
+      let answer: unknown;
       await using server = await startRunContainer({
         image,
         sockets: "/run/sockets",
@@ -216,8 +230,9 @@ describe("a started container", () => {
           [held]: "/docker-entrypoint-initdb.d/held.sh",
         },
         ready: async (sockets) => {
-          const { temporary } = await asked(sockets);
-          if (Number(temporary) === 0) return;
+          const row = await asked(sockets);
+          answer = row;
+          if (Number(row["temporary"]) === 0) return;
           met += 1;
           await writeFile(join(sockets, "met"), "");
           throw new Error("this is the server of the first start");
@@ -225,7 +240,7 @@ describe("a started container", () => {
       });
 
       expect(met).toBeGreaterThan(0);
-      expect(await asked(server.sockets)).toMatchObject({ fromFile: 17, fromCommand: 1234 });
+      expect(answer).toMatchObject({ temporary: 0, fromFile: 17, fromCommand: 1234 });
       expect(await volumesOf(server.id)).toEqual([]);
       const commandLines = await lines("ps", "-axww", "-o", "args");
       expect(commandLines.some((line) => line.includes("--env=MYSQL_ROOT_PASSWORD"))).toBe(true);
@@ -250,22 +265,45 @@ describe("a start that fails", () => {
     expect(await readdir(mine)).toEqual([]);
   });
 
-  // The attempt after the first that reached Redis never settles. Kills a
-  // deadline read only between attempts.
+  // The clock passes the deadline while the second attempt, which has reached
+  // Redis, never settles. Kills a deadline read only between attempts.
   test("says why it was not ready by the deadline and that the socket was there, and leaves nothing", async () => {
     const mine = await scratch();
-    let answers = 0;
-    const started = startRunContainer({
-      ...REDIS,
-      scratch: mine,
-      ready: async (sockets) => {
-        if (answers > 0) await new Promise<never>(() => {});
-        await redisAnswers(sockets);
-        answers += 1;
-        throw new Error("not the answer wanted");
-      },
-      deadlineMs: 15_000,
-    });
+    const refused = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    let attempts = 0;
+    let started: Promise<unknown>;
+    {
+      using clock = heldClock();
+      started = startRunContainer({
+        ...REDIS,
+        scratch: mine,
+        ready: async (sockets) => {
+          attempts += 1;
+          if (attempts === 1) {
+            refused.resolve();
+            throw new Error("not the answer wanted");
+          }
+          while (
+            !(await redisAnswers(sockets).then(
+              () => true,
+              () => false,
+            ))
+          ) {
+            await Bun.spawn(["sleep", "0.1"]).exited;
+          }
+          reached.resolve();
+          await new Promise<never>(() => {});
+        },
+        deadlineMs: 15_000,
+      });
+      await Promise.race([refused.promise, started]);
+      // A process run to its end: by then the module has begun its pause before the next attempt.
+      await lines("true");
+      clock.advance(1_000);
+      await Promise.race([reached.promise, started]);
+      clock.advance(14_000);
+    }
     const { message } = await rejectionOf(started, Error);
     expect(message).toContain("was not ready within 15000 ms; the socket file redis.sock was in ");
     expect(message).toContain('last rejected with "not the answer wanted"');

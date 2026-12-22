@@ -68,10 +68,18 @@ the caller to clear by its own rule. The inner one may belong to the image's own
 user, and the caller can still remove it.
 
 One case leaves more. `docker run` makes a container and then starts it, some
-tenths of a second later. Where the starting process **and** its `docker` client
-are both killed between the two, Docker keeps a container that never started,
-listed as `Created`, with no process in it. Where only the starting process is
-killed there, the client goes on and the container ends as above.
+tenths of a second later, or longer on a busy machine. Where the starting process
+**and** its `docker` client are both killed between the two, Docker keeps a
+container that never ran, and the volume it made for it. This lists them, and
+`docker rm --volumes <id>` removes one with its volume:
+
+```sh
+docker ps --all --filter status=created --filter name=^run-container-
+```
+
+One that another run is starting right then is listed too, for as long as that
+takes. Where only the starting process is killed there, the client goes on and
+the container ends as above.
 
 ## The socket
 

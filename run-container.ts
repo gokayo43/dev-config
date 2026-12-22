@@ -256,10 +256,10 @@ async function untilRemoved(name: string): Promise<void> {
 }
 
 /**
- * Starts one container and answers the folder of its sockets once `ready` has resolved. The
- * container ends when it is disposed or when this process ends, however it
- * ends. Rejects, with the container's last output and nothing left behind,
- * where it ends or the deadline passes before it is ready.
+ * Starts one container and answers the folder of its sockets once `ready` has
+ * resolved. The container ends when it is disposed or when this process ends,
+ * however it ends. Rejects, with the container's last output and nothing left
+ * behind, where it ends or the deadline passes before it is ready.
  */
 export async function startRunContainer(input: RunContainerInput): Promise<RunContainer> {
   await requireDocker();

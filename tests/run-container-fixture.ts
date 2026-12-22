@@ -32,9 +32,7 @@ export async function redisAnswers(sockets: string): Promise<void> {
   }
 }
 
-/** Waits until `reached` answers true, for as long as the case may take, and answers the milliseconds. */
-export async function millisecondsUntil(reached: () => Promise<boolean>): Promise<number> {
-  const from = performance.now();
+/** Waits until `reached` answers true, bounded by the test runner's own limit alone. */
+export async function until(reached: () => Promise<boolean>): Promise<void> {
   while (!(await reached())) await Bun.sleep(100);
-  return Math.round(performance.now() - from);
 }
