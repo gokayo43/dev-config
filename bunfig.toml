@@ -22,8 +22,10 @@ exact = true
 
 [test]
 # What a run inherits from whoever started it, which under a git hook includes
-# the repository that hook is acting on: tests/git-free-environment.ts.
-preload = ["./tests/git-free-environment.ts"]
+# the repository that hook is acting on: tests/git-free-environment.ts. Then
+# the repair of `toMatchObject` that docs/exports/to-match-object.md asks every
+# repo to load, by name here because this package is not in its own node_modules.
+preload = ["./tests/git-free-environment.ts", "@gokayo43/dev-config/to-match-object"]
 # A floor, not a target: it catches "shipped without tests", it is not something
 # to chase. Bun exits non-zero on a breach WITHOUT printing why — a `bun test`
 # that reports every test passing and still fails is this — and it applies the

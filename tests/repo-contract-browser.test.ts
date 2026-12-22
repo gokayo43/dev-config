@@ -44,6 +44,9 @@ const UNSWEPT = SWEPT.replace('"@gokayo43/dev-config/invariant-sweep"', '"@playw
 /** That spec with the specifier present as prose, which is a spec nobody has moved yet. */
 const PROMISED = `// TODO: move this to @gokayo43/dev-config/invariant-sweep\n${UNSWEPT}`;
 
+/** And with the whole import, commented out. */
+const COMMENTED = `// import { test } from "@gokayo43/dev-config/invariant-sweep";\n${UNSWEPT}`;
+
 /** And present as a value, which is the other way the bytes carry it and the imports do not. */
 const QUOTED = `${UNSWEPT}export const swept = "@gokayo43/dev-config/invariant-sweep";\n`;
 
@@ -185,12 +188,14 @@ describe("a live repo that ships a browser surface", () => {
 
 // The fact is the import, and the wrong implementations are all the ways a file
 // carries those bytes without making one: the spec on Playwright's own `test`,
-// the note above it promising the move, and the specifier as a value. A gate
-// reading the bytes passes all three, and each is a page nothing sweeps.
+// the note above it promising the move, the import commented out, and the
+// specifier as a value. A gate
+// reading the bytes passes all four, and each is a page nothing sweeps.
 describe("a spec is swept by importing the sweep", () => {
   test.each([
     ["Playwright's own test", UNSWEPT],
     ["a TODO naming the sweep above the import it has not made", PROMISED],
+    ["the import commented out", COMMENTED],
     ["the specifier as a string, imported from nowhere", QUOTED],
     ["the source spelling, which this package does not export", SOURCE],
   ])("is not satisfied by a spec with %s", async (_what, source) => {

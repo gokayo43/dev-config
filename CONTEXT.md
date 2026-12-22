@@ -23,6 +23,8 @@ packaging: a gate reads a tree from outside and can be pinned to a commit, and
 an export is for the facts only visible from inside a running repo — its own
 route table, its own limiter, its own browser. Gate code is deliberately not
 importable, so anything a repo imports from this package is an export.
+`to-match-object` is the one a repo loads rather than imports: its bunfig's
+`[test] preload` names it, and loading it repairs `toMatchObject` for the run.
 
 **Command** — a module in this package that a consuming repo runs rather than
 imports: installing the package puts it in `node_modules/.bin`, and
@@ -53,9 +55,9 @@ build, so the deny tier is the whole of what a lint config enforces.
 
 **Repo contract** — the facts a repo declares about itself that the rest of the
 tooling reads: the package manager, the config lineage, the install and coverage
-policy, the hooks, the shape of its secrets, the docs spine, the pinned CI call.
-Each one is a string that can be deleted, and deleting one turns a gate into a
-no-op rather than a failure.
+policy, the preload that repairs `toMatchObject`, the hooks, the shape of its
+secrets, the docs spine, the pinned CI call. Each one is a string that can be
+deleted, and deleting one turns a gate into a no-op rather than a failure.
 
 **Exemption** — a named contract fact a repo is structurally unable to satisfy,
 declared at the call site. Distinct from an unfinished one: an exemption is a

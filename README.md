@@ -81,11 +81,15 @@ through `files` and `exports`, and each has a page of its own:
 | [`run-container`](docs/exports/run-container.md)                  | a test run's wrapper script             | a throwaway database or other server in Docker, reached through a socket file, ends with the process that started it and can start on data built once    |
 | [`characterization-net`](docs/exports/characterization-net.md)    | a golden suite and its updater          | the harness rules that keep a large golden net honest                                                                                                    |
 | [`narrowing`](docs/exports/narrowing.md)                          | any suite or spec                       | `only`, `nth`, `must` and `rejectionOf`: a value the compiler could not prove present, or a throw naming what was found                                  |
+| [`to-match-object`](docs/exports/to-match-object.md)              | `[test] preload` in `bunfig.toml`       | `toMatchObject` tells apart two different dates, errors, maps or sets, which Bun's own calls a match                                                     |
 | [`bun-test`](docs/exports/bun-test.md)                            | `compilerOptions.types`                 | `.resolves` and `.rejects` chains typed as promises, so an await of one passes `await-thenable` and a missing one is reported                            |
 | [`css-custom-properties`](docs/exports/css-custom-properties.md)  | `compilerOptions.types`                 | any `--name` as a key of React's `CSSProperties`, so a runtime value reaches `style` without a cast                                                      |
 
-No specifier carries an extension, and what one resolves to is this package's
-business: `route-log`, `request-timing`, `request-timing/conformance/effect`,
+No specifier carries an extension, with one exception, and what one resolves to
+is this package's business. The exception is `to-match-object`, which a repo
+names by its file, `node_modules/@gokayo43/dev-config/to-match-object.ts`, so
+that file's name and place are part of what this package promises. Of the rest,
+`route-log`, `request-timing`, `request-timing/conformance/effect`,
 `request-timing/elysia`, `request-timing/mysql2`, `request-timing/bun-redis`,
 `request-timing/fetch`, `request-timing/tanstack-start`, `request-timing/bun-sql`,
 `request-timing/next`, `request-timing/trpc`,
@@ -1422,9 +1426,14 @@ each repo:
 
 ```toml
 [test]
+preload = ["./node_modules/@gokayo43/dev-config/to-match-object.ts"]
 coverageThreshold = { lines = 0.75, functions = 0.75 }
 coverageSkipTestFiles = true
 ```
+
+The preload makes [`toMatchObject` compare dates](docs/exports/to-match-object.md),
+which Bun's own does not, and the [repo contract](docs/gates/repo-contract.md)
+refuses a suite that does not load it.
 
 The threshold is declared here and applied by the `--coverage` the
 [test-suite](docs/gates/test-suite.md) action passes — which is also why

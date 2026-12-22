@@ -13,6 +13,7 @@
  */
 import { DEPENDENCY_FIELDS, type Manifest, type Problem, record, repoFiles } from "../_lib/gate.ts";
 import { CI_WORKFLOW } from "./ci-workflow.ts";
+import { importsOf } from "./imports.ts";
 import { runsProgram } from "./package-scripts.ts";
 
 /**
@@ -56,20 +57,6 @@ const PLAYWRIGHT_BIN = "playwright";
  * this one is built.
  */
 const SWEEP = "@gokayo43/dev-config/invariant-sweep";
-
-/**
- * The specifier in the position that imports it, rather than anywhere in the
- * file's bytes: `from "…"`, `from '…'` and `import("…")`. A spec that names the
- * sweep in a note above the import it has not made yet, or in a string, is
- * precisely the spec this rule exists to fail — and reading the bytes passed
- * both.
- *
- * A pattern rather than a parse, because the alternative is a TypeScript parser
- * in a gate that runs before any install. What it still cannot tell apart is a
- * comment quoting an import statement verbatim, which is the one spelling left
- * that would fool it.
- */
-const IMPORTED_FROM = new RegExp(String.raw`\b(?:from|import)\s*\(?\s*["']${SWEEP}["']`);
 
 /**
  * Where a test runner is declared. Both fields, because a runner builds and
@@ -116,10 +103,8 @@ export async function checkBrowserSuite(
   }
 
   const specs = await repoFiles(root, SPECS);
-  const swept = await Promise.all(
-    specs.map(async (file) => IMPORTED_FROM.test(await Bun.file(`${root}/${file}`).text())),
-  );
-  if (!swept.includes(true)) {
+  const imports = await Promise.all(specs.map((file) => importsOf(`${root}/${file}`)));
+  if (!imports.some((each) => each?.includes(SWEEP))) {
     // The first spec, where there is one, and no file at all where there is
     // none: a repo with specs has somewhere to make the change, and a repo with
     // none is being told to write one.
