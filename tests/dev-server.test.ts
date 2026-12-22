@@ -907,6 +907,7 @@ describe("the package", () => {
       "dev-server-holdings.ts",
       "dev-server-recipe.ts",
       "dev-server-registry.ts",
+      "docker.ts",
       "file-lock.ts",
     ]) {
       expect(parsed.files).toContain(file);
@@ -921,6 +922,7 @@ describe("the package", () => {
       "dev-server-derive.ts",
       "dev-server-holdings.ts",
       "dev-server-registry.ts",
+      "docker.ts",
       "file-lock.ts",
     ]) {
       expect(JSON.stringify(parsed.exports)).not.toContain(file);

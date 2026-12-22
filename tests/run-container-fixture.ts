@@ -1,5 +1,4 @@
 /** The Redis of the run container's cases, shared by the suite and the starter it kills. */
-import { join } from "node:path";
 import { RedisClient } from "bun";
 
 import type { RunContainerInput } from "../run-container.ts";
@@ -7,7 +6,7 @@ import type { RunContainerInput } from "../run-container.ts";
 /** Redis listens on its socket alone, which `--unixsocketperm` opens to other users than its own. */
 export const REDIS = {
   image: "redis:7.0.15-alpine",
-  sockets: "/run/sockets",
+  socket: "/run/sockets/redis.sock",
   command: [
     "redis-server",
     "--port",
@@ -20,8 +19,8 @@ export const REDIS = {
   ready: redisAnswers,
 } satisfies Omit<RunContainerInput, "scratch">;
 
-export async function redisAnswers(sockets: string): Promise<void> {
-  const client = new RedisClient(`redis+unix://${join(sockets, "redis.sock")}`, {
+export async function redisAnswers(socket: string): Promise<void> {
+  const client = new RedisClient(`redis+unix://${socket}`, {
     autoReconnect: false,
     connectionTimeout: 2_000,
   });

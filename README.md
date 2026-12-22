@@ -1760,7 +1760,7 @@ installing this package puts a `dev-server` binary in `node_modules/.bin`, so
 every worktree of the repo has the same seven commands without a script of its
 own. It boots the checkout's app from the repo's recipe, with an empty Postgres
 of its own where the recipe names one, so an agent can drive a change in a
-browser and stop it again with one command each. Four modules sit beside it.
+browser and stop it again with one command each. Five modules sit beside it.
 `dev-server-recipe.ts` holds the `Recipe` and `RecipeContext` types and nothing
 else, and is the one a consuming repo imports. `dev-server-derive.ts` is the
 half that can be answered without a machine: what a worktree's boot is called,
@@ -1768,7 +1768,8 @@ which port it gets, what a recipe, a record and the machine file have to be,
 and what the boot's environment is. `dev-server-registry.ts` is the registry's
 file store: where each file of a boot lives, how a record is read and written,
 and how a run's log is read. `dev-server-holdings.ts` reaches what a boot holds:
-Docker, the Postgres handshake and the signals to a process group.
+Docker, the Postgres handshake and the signals to a process group. `docker.ts`
+runs the `docker` command line, for the run container and the workflow gate too.
 
 | Command                     | What it does                                                                                                     |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------- |

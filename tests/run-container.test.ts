@@ -9,11 +9,13 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { Socket } from "bun";
 import type { RowDataPacket } from "mysql2/promise";
 import { createConnection } from "mysql2/promise";
 
 import { must, rejectionOf } from "../narrowing.ts";
 import { startRunContainer } from "../run-container.ts";
+import { standIn } from "./docker-stand-in.ts";
 import { heard } from "./proc-reading.ts";
 import { until, REDIS, redisAnswers } from "./run-container-fixture.ts";
 import { scratch } from "./tree.ts";
@@ -25,21 +27,21 @@ async function lines(...command: readonly string[]): Promise<string[]> {
   return text.split("\n").filter((line) => line !== "");
 }
 
-/** The containers, stopped ones too, whose id, command line or mounted folders hold `mark`. */
+/** The containers, stopped ones too, whose name, command line or mounted folders hold `mark`. */
 async function containers(mark: string): Promise<string[]> {
-  const format = "{{.ID}} {{.Command}} {{.Mounts}}";
+  const format = "{{.Names}} {{.Command}} {{.Mounts}}";
   const all = await lines("docker", "container", "ls", "--all", "--no-trunc", "--format", format);
   return all.filter((line) => line.includes(mark));
 }
 
-async function inspected(id: string, format: string): Promise<string[]> {
-  return await lines("docker", "container", "inspect", "--format", format, id);
+async function inspected(name: string, format: string): Promise<string[]> {
+  return await lines("docker", "container", "inspect", "--format", format, name);
 }
 
 /** The names of the volumes Docker made for a container. */
-async function volumesOf(id: string): Promise<string[]> {
+async function volumesOf(name: string): Promise<string[]> {
   return await inspected(
-    id,
+    name,
     '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Name}}{{end}}{{end}}',
   );
 }
@@ -68,8 +70,8 @@ function starter(folder: string, env: Readonly<Record<string, string>> = {}) {
     /** Its container, once it is ready. */
     started: async () => {
       const [said = ""] = await heard(child.stdout, 1);
-      const [id = "", sockets = ""] = said.split(" ");
-      return { id, sockets, volumes: await volumesOf(id) };
+      const [name = "", socket = ""] = said.split(" ");
+      return { name, socket, volumes: await volumesOf(name) };
     },
     end: async () => await child.stdin.end(),
     [Symbol.asyncDispose]: async () => {
@@ -79,20 +81,20 @@ function starter(folder: string, env: Readonly<Record<string, string>> = {}) {
   };
 }
 
-/** A folder to put first on PATH, whose `docker` is the shell script given. */
-async function standIn(script: string): Promise<{ folder: string; PATH: string }> {
-  const folder = await scratch();
-  await writeFile(join(folder, "docker"), `#!/bin/sh\ncd ${folder}\n${script}`);
-  await chmod(join(folder, "docker"), 0o755);
-  return { folder, PATH: `${folder}:${process.env["PATH"]}` };
-}
-
 /** A scratch folder deep enough that Redis's socket path is `bytes` long. */
 async function deepFor(bytes: number): Promise<string> {
   const root = await scratch();
   const folder = join(root, "x".repeat(bytes - `${root}//r-XXXXXX/s/redis.sock`.length));
   await mkdir(folder);
   return folder;
+}
+
+/** A mount of `script` in place of the container's `rm`, which its first process runs last of all, once it is told to end. */
+async function atItsEnd(script: string): Promise<{ readonly "/usr/local/bin/rm": string }> {
+  const file = join(await scratch(), "rm");
+  await writeFile(file, `#!/bin/sh\n${script}\nexec /bin/rm "$@"\n`);
+  await chmod(file, 0o755);
+  return { "/usr/local/bin/rm": file };
 }
 
 /** The clock of this process, still until `advance` moves it; what other processes and Docker do goes on. */
@@ -114,35 +116,39 @@ describe("a container ends with the process that started it", () => {
     await using second = starter(folder);
     const other = await second.started();
     expect(killed.volumes).toHaveLength(1);
-    expect(await filesUnder(killed.sockets)).toEqual(["redis.sock"]);
+    expect(await filesUnder(dirname(killed.socket))).toEqual(["redis.sock"]);
 
     first.child.kill("SIGKILL");
-    await until(async () => (await containers(killed.id)).length === 0);
-    expect(await filesUnder(killed.sockets)).toEqual([]);
+    await until(async () => (await containers(killed.name)).length === 0);
+    expect(existsSync(killed.socket)).toBe(false);
     await until(async () => (await volumesLeft(killed.volumes)).length === 0);
 
     await until(
       async () =>
-        await redisAnswers(other.sockets).then(
+        await redisAnswers(other.socket).then(
           () => true,
           () => false,
         ),
     );
     await second.end();
     expect(await second.child.exited).toBe(0);
-    await until(async () => (await containers(other.id)).length === 0);
+    await until(async () => (await containers(other.name)).length === 0);
     expect(await filesUnder(folder)).toEqual([]);
   });
 
   // The stand-in holds `docker run` before it reaches Docker until the starter
   // is dead. 137 is the server killed because stdin had closed: the container
   // was made, ran and ended. Kills a watch that starts only once it is ready.
+  // The stand-in ends by itself where this process has ended before it says go.
   test("when that process is killed before Docker has made the container", async () => {
     const real = must(Bun.which("docker"));
     const { folder, PATH } = await standIn(`
       if [ "$1" != run ]; then exec ${real} "$@"; fi
       touch held
-      until [ -e go ]; do sleep 0.05; done
+      until [ -e go ]; do
+        kill -0 ${process.pid} || exit 1
+        sleep 0.05
+      done
       ${real} "$@"
       echo $? > ended
     `);
@@ -160,24 +166,36 @@ describe("a container ends with the process that started it", () => {
 });
 
 describe("a started container", () => {
-  // Redis declares a volume no tmpfs covers here. Kills a network, a folder
-  // others can enter, a disposal that returns before Docker is done, which the
-  // paused container cannot be before the case lets it go on, one that
-  // leaves the volume or the folder, and a limit of one byte less.
+  // Redis declares a volume no tmpfs covers here, and its shell line has text
+  // after the socket's path. Kills a network, a folder others can enter, a
+  // disposal that returns before Docker is done or leaves the volume or the
+  // folder, a limit of one byte less, and a path read out of the command. The
+  // container cannot end before this process answers its PING, and ends by
+  // itself where this process has ended: nothing listens then.
   test("has a socket at the longest path and no network, and leaves nothing once disposal returns", async () => {
     const folder = await deepFor(107);
-    const redis = await startRunContainer({ ...REDIS, scratch: folder });
-    expect(Buffer.byteLength(join(redis.sockets, "redis.sock"))).toBe(107);
-    expect(await inspected(redis.id, "{{.HostConfig.NetworkMode}}")).toEqual(["none"]);
-    const { mode } = await stat(dirname(redis.sockets));
+    const redis = await startRunContainer({
+      ...REDIS,
+      scratch: folder,
+      command: ["sh", "-c", `${REDIS.command.join(" ")} --appendonly no`],
+      files: await atItsEnd("redis-cli -s /run/sockets/hold.sock ping"),
+    });
+    expect(Buffer.byteLength(redis.socket)).toBe(107);
+    expect(await inspected(redis.name, "{{.HostConfig.NetworkMode}}")).toEqual(["none"]);
+    const { mode } = await stat(dirname(dirname(redis.socket)));
     expect(mode & 0o777).toBe(0o700);
-    const volumes = await volumesOf(redis.id);
+    const volumes = await volumesOf(redis.name);
     expect(volumes).toHaveLength(1);
 
-    await lines("docker", "pause", redis.id);
-    const left = redis[Symbol.asyncDispose]().then(async () => await containers(redis.id));
-    expect(await containers(redis.id)).toHaveLength(1);
-    await lines("docker", "unpause", redis.id);
+    const ending = Promise.withResolvers<Socket>();
+    using _ = Bun.listen({
+      unix: join(dirname(redis.socket), "hold.sock"),
+      socket: { data: ending.resolve },
+    });
+    const left = redis[Symbol.asyncDispose]().then(async () => await containers(redis.name));
+    const held = await ending.promise;
+    expect(await containers(redis.name)).toHaveLength(1);
+    held.end("+PONG\r\n");
     expect(await left).toEqual([]);
     expect(await volumesLeft(volumes)).toEqual([]);
     expect(await readdir(folder)).toEqual([]);
@@ -200,9 +218,9 @@ describe("a started container", () => {
       const held = join(mine, "held.sh");
       await writeFile(config, "[mysqld]\nmax_connections=17\n");
       await writeFile(held, "until [ -e /run/sockets/met ]; do sleep 0.1; done\n");
-      const asked = async (sockets: string) => {
+      const asked = async (socketPath: string) => {
         const connection = await createConnection({
-          socketPath: join(sockets, "db.sock"),
+          socketPath,
           user: "root",
           password,
           connectTimeout: 2_000,
@@ -220,53 +238,79 @@ describe("a started container", () => {
       let answer: unknown;
       await using server = await startRunContainer({
         image,
-        sockets: "/run/sockets",
+        socket: "/run/sockets/db.sock",
         scratch: mine,
         command: ["--socket=/run/sockets/db.sock", "--wait-timeout=1234"],
         env: { MYSQL_ROOT_PASSWORD: password },
         tmpfs: { "/var/lib/mysql": "1g" },
         files: {
-          [config]: "/etc/mysql/conf.d/case.cnf",
-          [held]: "/docker-entrypoint-initdb.d/held.sh",
+          "/etc/mysql/conf.d/case.cnf": config,
+          "/docker-entrypoint-initdb.d/held.sh": held,
         },
-        ready: async (sockets) => {
-          const row = await asked(sockets);
+        ready: async (socket) => {
+          const row = await asked(socket);
           answer = row;
           if (Number(row["temporary"]) === 0) return;
           met += 1;
-          await writeFile(join(sockets, "met"), "");
+          await writeFile(join(dirname(socket), "met"), "");
           throw new Error("this is the server of the first start");
         },
       });
 
       expect(met).toBeGreaterThan(0);
       expect(answer).toMatchObject({ temporary: 0, fromFile: 17, fromCommand: 1234 });
-      expect(await volumesOf(server.id)).toEqual([]);
+      expect(await volumesOf(server.name)).toEqual([]);
       const commandLines = await lines("ps", "-axww", "-o", "args");
-      expect(commandLines.some((line) => line.includes("--env=MYSQL_ROOT_PASSWORD"))).toBe(true);
+      const own = commandLines.filter((line) => line.includes(`--name=${server.name}`));
+      expect(own).toHaveLength(1);
+      expect(own[0]).toContain("--env=MYSQL_ROOT_PASSWORD");
       expect(commandLines.some((line) => line.includes(password))).toBe(false);
     },
   );
 });
 
 describe("a start that fails", () => {
-  test("says what a container that ended had written, and leaves nothing", async () => {
-    const option = `--no-such-option-${randomUUID()}`;
-    const mine = await scratch();
-    const started = startRunContainer({
-      ...REDIS,
-      scratch: mine,
-      command: ["redis-server", option, "1"],
-    });
-    const { message } = await rejectionOf(started, Error);
-    expect(message).toContain("ended with status 1 before it was ready");
-    expect(message).toContain("Bad directive or wrong number of arguments");
-    expect(await containers(option)).toEqual([]);
-    expect(await readdir(mine)).toEqual([]);
-  });
+  // The second row's `ready` never looks at the server. Kills a start that
+  // hands over the socket of a container that has ended, or answers without its
+  // output, and a variable of the first process that overwrites the caller's.
+  test.each([
+    [
+      "before it answered",
+      ["redis-server", "--no-such-option", "1"],
+      redisAnswers,
+      1,
+      "Bad directive or wrong number of arguments",
+    ],
+    [
+      "though `ready` resolved",
+      ["sh", "-c", 'echo "$sockets $server $status"'],
+      async () => {},
+      0,
+      "mine mine mine",
+    ],
+  ])(
+    "says what a container that ended %s had written, and leaves nothing",
+    async (_, command, ready, status, written) => {
+      const mine = await scratch();
+      const started = startRunContainer({
+        ...REDIS,
+        scratch: mine,
+        command,
+        env: { sockets: "mine", server: "mine", status: "mine" },
+        ready,
+      });
+      const { message } = await rejectionOf(started, Error);
+      expect(message).toContain(`ended with status ${status} before it was ready`);
+      expect(message).toContain(written);
+      expect(await containers(mine)).toEqual([]);
+      expect(await readdir(mine)).toEqual([]);
+    },
+  );
 
   // The clock passes the deadline while the second attempt, which has reached
-  // Redis, never settles. Kills a deadline read only between attempts.
+  // Redis, never settles. The container writes a line only once it is told to
+  // end. Kills a deadline read only between attempts, and output that is read
+  // while the container still runs.
   test("says why it was not ready by the deadline and that the socket was there, and leaves nothing", async () => {
     const mine = await scratch();
     const refused = Promise.withResolvers<void>();
@@ -278,14 +322,15 @@ describe("a start that fails", () => {
       started = startRunContainer({
         ...REDIS,
         scratch: mine,
-        ready: async (sockets) => {
+        files: await atItsEnd("echo the last of its output"),
+        ready: async (socket) => {
           attempts += 1;
           if (attempts === 1) {
             refused.resolve();
             throw new Error("not the answer wanted");
           }
           while (
-            !(await redisAnswers(sockets).then(
+            !(await redisAnswers(socket).then(
               () => true,
               () => false,
             ))
@@ -305,9 +350,10 @@ describe("a start that fails", () => {
       clock.advance(14_000);
     }
     const { message } = await rejectionOf(started, Error);
-    expect(message).toContain("was not ready within 15000 ms; the socket file redis.sock was in ");
-    expect(message).toContain('last rejected with "not the answer wanted"');
+    expect(message).toContain("was not ready within 15000 ms; the socket was there at ");
+    expect(message).toContain('the last attempt failed with "not the answer wanted"');
     expect(message).toContain("ready to accept connections at /run/sockets/redis.sock");
+    expect(message).toEndWith("the last of its output");
     expect(await containers(mine)).toEqual([]);
     expect(await readdir(mine)).toEqual([]);
   });
@@ -322,7 +368,7 @@ describe("a start that fails", () => {
       deadlineMs: 1_000,
     });
     const { message } = await rejectionOf(started, Error);
-    expect(message).toContain("was not ready within 1000 ms; there was no socket file in ");
+    expect(message).toContain("was not ready within 1000 ms; there was no socket at ");
     expect(await containers(mark)).toEqual([]);
     expect(await readdir(mine)).toEqual([]);
   });
