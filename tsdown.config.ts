@@ -1,5 +1,5 @@
 /**
- * Why these seventeen entries, and why no others.
+ * Why these eighteen entries, and why no others.
  *
  * `architecture.ts` and its command run in a consumer's checkout under Node as
  * well as Bun: a repo may call the check from a Vitest suite, and may have no
@@ -19,6 +19,8 @@
  * built alone: built, the check takes them from the chunk the app's own
  * `request-timing` import loads, so one copy of the core, and of its
  * `AsyncLocalStorage`, serves both.
+ * `run-container.ts` is imported by a wrapper script or a suite that may run
+ * under node.
  * `bun-tools.ts` is a command, also in a repo that has npm and node and no
  * Bun.
  * Everything else here is imported by `bun test` or
@@ -62,6 +64,7 @@ export default defineConfig({
     "request-timing-trpc.ts",
     "request-timing-tanstack-start.ts",
     "route-log.ts",
+    "run-container.ts",
   ],
   platform: "neutral",
   dts: true,

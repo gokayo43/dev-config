@@ -17,6 +17,8 @@ import { link, readdir, readFile, rename, rm, writeFile } from "node:fs/promises
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { hasCode } from "./errors.ts";
+
 /**
  * Which process a file names, beyond its number. A pid alone names a different
  * process after a reboot and, given time, on the same one — and `dev-server`
@@ -174,11 +176,6 @@ interface Me {
   readonly boot: string;
 }
 
-/** Whether an error is the system error `code`, such as `ENOENT`. */
-export function hasCode(error: unknown, code: string): boolean {
-  return error instanceof Error && "code" in error && error.code === code;
-}
-
 /** A file's text, or nothing when it is not there. */
 async function textAt(path: string): Promise<string | undefined> {
   try {
@@ -206,7 +203,7 @@ function own(path: string): string {
 }
 
 /** Whether `from` was linked at `to`; `false` when `to` already exists. */
-async function linked(from: string, to: string): Promise<boolean> {
+export async function linked(from: string, to: string): Promise<boolean> {
   try {
     await link(from, to);
     return true;

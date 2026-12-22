@@ -33,6 +33,8 @@ const config: KnipConfig = {
   // knip's Tailwind plugin, which compiles stylesheets this repo does not have.
   ignoreDependencies: [...mutationLaneDependencies, "tailwindcss"],
   tailwind: false,
+  // A program of util-linux, which a run container locks its folder with.
+  ignoreBinaries: ["flock"],
 };
 
 export default config;

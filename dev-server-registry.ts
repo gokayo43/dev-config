@@ -21,7 +21,7 @@ import {
   recordFrom,
   recordStem,
 } from "./dev-server-derive.ts";
-import { hasCode } from "./file-lock.ts";
+import { hasCode, messageOf } from "./errors.ts";
 
 /** Nobody but the owner reads these: the log and the values file carry the boot's secrets. */
 const DIRECTORY_MODE = 0o700;
@@ -223,8 +223,4 @@ export async function logFrom(log: string, from: number): Promise<Buffer> {
 /** The last `lines` lines a run wrote, from the offset `startLog` answered. */
 export async function logTail(log: string, from: number, lines: number): Promise<string> {
   return (await logFrom(log, from)).toString("utf8").split("\n").slice(-lines).join("\n");
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
