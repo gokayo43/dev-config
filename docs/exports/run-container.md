@@ -74,17 +74,19 @@ same user removes that, from whatever checkout, as long as it uses the same
 temporary folder. The folder of a run that still lives stays. Each run holds an
 exclusive lock on its folder (`flock(2)`) until its process is gone, a process
 that is blocked or stopped included, and a start removes only a folder whose lock
-it gets. A folder it cannot ask about stays too.
+it gets. A folder it cannot ask about stays too. It asks one folder after the
+other, which takes a start some 35 to 55 ms for each run of this user that lives
+at that moment.
 
 `systemd-tmpfiles`, which clears old files from `/tmp` on many systems, skips a
 folder that is locked and all that is in it, so a run that lives for weeks keeps
 its socket. Another cleaner may not look at locks.
 
-A run that is killed as it makes its folder, before it holds the lock, leaves an
-empty one named `run-container.XXXXXX`, with a dot. No start removes it, since it
-looks the same as the folder of a run that is starting at that moment. It stays
-until the system clears its temporary folder, and can be removed by hand whenever
-no run is starting.
+A run that is killed as it makes its folder, before the folder has its last name,
+leaves an empty one named `run-container.XXXXXX`, with a dot. No start removes
+it, since it looks the same as the folder of a run that is starting at that
+moment. It stays until the system clears its temporary folder, and can be removed
+by hand whenever no run is starting.
 
 One case leaves a container. `docker run` makes one and then starts it, some
 tenths of a second later, or longer on a busy machine. Where the starting process
