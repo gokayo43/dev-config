@@ -2,7 +2,7 @@
 /**
  * Loading this file repairs `toMatchObject` for the `bun test` run that
  * preloads it. Bun's own calls any two dates, maps or sets a match, and any
- * two errors whose own fields match, whatever their message, cause or class
+ * two errors whose own fields match, whatever their message or cause
  * (oven-sh/bun#44405, #15673). `docs/exports/to-match-object.md` is its page.
  *
  * Two ways that look simpler do not hold. Putting a matcher in each date's
@@ -17,10 +17,9 @@ const MISREAD = [Date, Error, Map, Set] as const;
 // oxlint-disable-next-line typescript/unbound-method -- taken off its object to outlive the replacement below, and only ever called with `.call`
 const bunsOwn = expect({}).toMatchObject;
 
-interface Pair {
-  readonly received: object;
-  readonly expected: object;
-}
+/** A class or a function holds fields too, and Bun's own matches them by those. */
+const holdsFields = (value: unknown): value is object =>
+  typeof value === "function" || (typeof value === "object" && value !== null);
 
 /** What an assertion that fails says. */
 function failureOf(assert: () => void): string | undefined {
@@ -36,27 +35,26 @@ function failureOf(assert: () => void): string | undefined {
  * The first date, error, map or set of `expected` that `received` holds a
  * different one of, as the failure to report. A shape that differs is left to
  * Bun's own, and so is a matcher such as `expect.any(Date)`, which has no key to
- * walk. `above` holds the pairs being compared around this one, where a cycle
- * ends.
+ * walk. `compared` holds, per expected value, what it was held against: a pair
+ * met again adds nothing, which ends a cycle and keeps a shared value to one
+ * comparison however many routes lead to it.
  */
 function difference(
   received: unknown,
   expected: unknown,
   path = "",
-  above: readonly Pair[] = [],
+  compared = new Map<object, Set<object>>(),
 ): string | undefined {
-  if (typeof expected !== "object" || expected === null) return undefined;
-  if (typeof received !== "object" || received === null) return undefined;
-  if (above.some((pair) => pair.received === received && pair.expected === expected)) {
-    return undefined;
-  }
+  if (!holdsFields(expected) || !holdsFields(received)) return undefined;
+  const against = compared.get(expected) ?? new Set();
+  if (against.has(received)) return undefined;
+  compared.set(expected, against.add(received));
   if (MISREAD.some((kind) => expected instanceof kind)) {
     const failure = failureOf(() => {
       expect(received).toEqual(expected);
     });
     return failure === undefined || path === "" ? failure : `At ${path}: ${failure}`;
   }
-  const within = [...above, { received, expected }];
   for (const key of Reflect.ownKeys(expected)) {
     if (!Object.prototype.propertyIsEnumerable.call(expected, key)) continue;
     const step = Array.isArray(expected) || typeof key === "symbol" ? `[${String(key)}]` : key;
@@ -64,7 +62,7 @@ function difference(
       Reflect.get(received, key),
       Reflect.get(expected, key),
       path === "" || step.startsWith("[") ? `${path}${step}` : `${path}.${step}`,
-      within,
+      compared,
     );
     if (found !== undefined) return found;
   }

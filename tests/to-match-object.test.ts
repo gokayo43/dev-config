@@ -22,10 +22,45 @@ class Parcel {
   }
 }
 
+class Daily extends Parcel {
+  static readonly at = DAY;
+}
+
 /** A value that holds itself, so a walk without an end is a stack overflow here. */
 function cyclic(at: Date) {
   const value: { at: Date; self?: unknown } = { at };
   value.self = { back: value };
+  return value;
+}
+
+/** A function that carries a field, as a handler or a class with a static one does. */
+const carrying = (at: Date) => Object.assign(() => at, { at });
+
+interface Shared {
+  readonly at?: Date;
+  readonly left?: Shared;
+  readonly right?: Shared;
+}
+
+/**
+ * Forty objects, each holding the next one twice, so a trillion routes lead to
+ * the last. Reading a field past `most` times throws, since a walk that takes
+ * every route would not end.
+ */
+function shared(at: Date, most: number): Shared {
+  let reads = 0;
+  let value: Shared = { at };
+  for (let depth = 0; depth < 40; depth += 1) {
+    const next = value;
+    value = {
+      get left() {
+        reads += 1;
+        if (reads > most) throw new Error(`read ${reads} times`);
+        return next;
+      },
+      right: next,
+    };
+  }
   return value;
 }
 
@@ -38,7 +73,13 @@ const DIFFERENT = [
   ["dates in a nested object", { a: { b: { at: DAY } } }, { a: { b: { at: NEXT } } }, "At a.b.at:"],
   ["dates in a class's object", new Parcel(DAY), new Parcel(NEXT), "At at:"],
   ["dates under a symbol", { [Symbol.for("at")]: DAY }, { [Symbol.for("at")]: NEXT }, "(at)]"],
+  ["dates a function carries", { f: carrying(DAY) }, { f: { at: NEXT } }, "At f.at:"],
+  ["dates two functions carry", { f: carrying(DAY) }, { f: carrying(NEXT) }, "At f.at:"],
+  ["dates a class holds", { of: Daily }, { of: { at: NEXT } }, "At of.at:"],
+  ["kinds, an uncalled getter and a date", { at: () => DAY }, { at: DAY }, "At at:"],
   ["dates beside a cycle", { a: 1, b: cyclic(DAY) }, { a: 1, b: cyclic(NEXT) }, "At b.at:"],
+  ["dates, the second beside an equal", { a: NEXT, b: DAY }, { a: NEXT, b: NEXT }, "At b:"],
+  ["dates, one received twice", { a: DAY, b: DAY }, { a: DAY, b: NEXT }, "At b:"],
   ["errors", { cause: new Error("a") }, { cause: new Error("b") }, "Expected: [Error: b]"],
   ["maps", { units: new Map([["A", 1]]) }, { units: new Map([["A", 2]]) }, "units"],
   ["maps of dates", { seen: new Map([["A", DAY]]) }, { seen: new Map([["A", NEXT]]) }, "seen"],
@@ -65,8 +106,36 @@ describe("toMatchObject under the preload", () => {
       days: new Set([new Date(at)]),
       parcel: new Parcel(new Date(at)),
       loop: cyclic(new Date(at)),
+      handler: carrying(new Date(at)),
     });
     expect({ ...held(DAY), units: 3 }).toMatchObject(held(DAY));
+    expect({ of: Daily, f: carrying(DAY) }).toMatchObject({ of: { at: DAY }, f: { at: DAY } });
+  });
+
+  // Kills a walk that remembers only the values around the one it is at.
+  test("compares a shared object once, however many routes lead to it", () => {
+    expect(shared(DAY, 200)).toMatchObject(shared(new Date(DAY), 200));
+    expect(() => {
+      expect(shared(DAY, 200)).toMatchObject(shared(NEXT, 200));
+    }).toThrow("left.at:");
+  });
+
+  // The counts the page gives for `expect.assertions(n)`, which a case holds a
+  // call to by failing on any other number.
+  test("a call counts as two", () => {
+    expect.assertions(2);
+    expect({ units: 3 }).toMatchObject({ units: 3 });
+  });
+
+  test("and one more for each date, error, map and set it compares", () => {
+    expect.assertions(2 + 4);
+    const held = () => ({ at: [new Date(DAY)], e: new Error("a"), m: new Map(), s: new Set() });
+    expect(held()).toMatchObject(held());
+  });
+
+  test("a `.not` that a difference settles counts one less", () => {
+    expect.assertions(1 + 1);
+    expect({ at: DAY }).not.toMatchObject({ at: NEXT });
   });
 
   // Kills a walk that compares a matcher as it does a value, and, by the last
@@ -92,6 +161,9 @@ describe("toMatchObject under the preload", () => {
   test("`.not` fails on a match, in Bun's own words", () => {
     expect(() => {
       expect({ at: DAY }).not.toMatchObject({ at: new Date(DAY) });
+    }).toThrow("Expected: not {");
+    expect(() => {
+      expect({ f: carrying(DAY) }).not.toMatchObject({ f: { at: new Date(DAY) } });
     }).toThrow("Expected: not {");
   });
 
@@ -179,9 +251,14 @@ const REPAIRED = '[test]\npreload = ["./node_modules/@gokayo43/dev-config/to-mat
 describe("a consuming repo's suite", () => {
   // Bun's defect, held here so that its repair is noticed. RED MEANS BUN HAS
   // REPAIRED IT (oven-sh/bun#44405). Then these go together, in one change:
-  // to-match-object.ts and its `exports` and `files` entries, its line in
-  // bunfig.toml, the repo contract's test-preload.ts and its suite, both
-  // pages' text and README's and CONTEXT.md's, and this file.
+  // - to-match-object.ts, its `exports` and `files` entries in package.json, its
+  //   line in bunfig.toml, its page, and this file;
+  // - the repo contract's test-preload.ts, its wiring in repo-contract.ts, its
+  //   words in action.yml, its suite, and PRELOAD in repo-contract-fixture.ts;
+  // - what docs/gates/repo-contract.md, CONTEXT.md and README.md say of either,
+  //   README's exception for a specifier with an extension included.
+  // Each consumer takes the line out of every bunfig.toml in the change that
+  // moves its pin: `bun test` does not start on a preload that is gone.
   test(
     "Bun's own toMatchObject calls two different dates equal; red means Bun repaired it and the export and its check go",
     async () => {
