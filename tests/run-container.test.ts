@@ -193,7 +193,10 @@ describe("a started container", () => {
       socket: { data: ending.resolve },
     });
     const left = redis[Symbol.asyncDispose]().then(async () => await containers(redis.name));
-    const held = await ending.promise;
+    const early = left.then((there) => {
+      throw new Error(`disposal returned with ${there.length} container still ending`);
+    });
+    const held = await Promise.race([ending.promise, early]);
     expect(await containers(redis.name)).toHaveLength(1);
     held.end("+PONG\r\n");
     expect(await left).toEqual([]);
