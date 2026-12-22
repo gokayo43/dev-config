@@ -84,6 +84,10 @@ async function loads(
   reach(directory, specifiers);
   // A set hands its loop what is added while it runs, each file once.
   for (const path of reached) {
+    // Bun's resolver ignores case, so beside `Setup.tsx` it answers `./setup`
+    // with a `setup.tsx` that is not there, and bun itself stops on it (probed,
+    // bun 1.4.4).
+    if (!(await Bun.file(path).exists())) continue;
     const imports = await importsOf(path);
     if (imports === "unparsed") continue;
     if (imports.some(wanted)) return true;

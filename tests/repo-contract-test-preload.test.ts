@@ -110,6 +110,16 @@ test.each([
   ["no test at all", {}],
   ["Playwright specs", { "e2e/a.spec.ts": 'import { test } from "@playwright/test";\ntest;\n' }],
   ["Vitest page tests", { "src/a.test.tsx": 'import { test } from "vitest";\ntest;\n' }],
+  // Bun's resolver ignores case, so from "./setup" it answers setup.tsx, which
+  // is no file here and cannot be read.
+  [
+    "a page test beside two files whose names differ in case",
+    {
+      "src/a.test.tsx": 'import { test } from "vitest";\nimport "./setup";\ntest;\n',
+      "src/Setup.tsx": "export {};\n",
+      "src/setup.ts": "export {};\n",
+    },
+  ],
   ["a source that names the runner", { "src/a.ts": 'import "bun:test";\n' }],
 ])("a repo with %s owes no preload", async (_what, files: Tree) => {
   expect(await contract({ ...withBunfig({ test: FLOOR }), ...files })).toEqual([]);
