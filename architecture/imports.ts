@@ -143,8 +143,8 @@ function globalName(node: Node, scope: Scope): string | undefined {
 
 function readsClock(node: Node, scope: Scope): boolean {
   if (node.type === "MemberExpression") {
-    const owner = globalName(node.object, scope);
-    return owner !== undefined && CLOCKS.get(owner) === keyOf(node.property, node.computed);
+    const clock = CLOCKS.get(globalName(node.object, scope) ?? "");
+    return clock !== undefined && clock === keyOf(node.property, node.computed);
   }
   return (
     (node.type === "NewExpression" || node.type === "CallExpression") &&

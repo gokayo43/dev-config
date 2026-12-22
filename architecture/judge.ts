@@ -290,11 +290,22 @@ function judgePure(facts: Facts): Finding[] {
   ];
 }
 
-/** Each name a file takes of another as a value, with where it is declared. */
-function valuesTaken(graph: Graph, edge: Edge): { readonly name: string; readonly file: string }[] {
+/** A name a file takes of another as a value: `taken` as that one hands it out, `name` as `file` declares it. */
+interface Taken {
+  readonly taken: string;
+  readonly name: string;
+  readonly file: string;
+}
+
+function valuesTaken(graph: Graph, edge: Edge): Taken[] {
   return edge.names
     .filter(({ runtime }) => runtime)
-    .flatMap(({ name }) => declaredAs(graph, edge.to, name));
+    .flatMap(({ name: taken }) =>
+      declaredAs(graph, edge.to, taken).map((declared) => ({
+        ...declared,
+        taken: taken === "*" ? declared.name : taken,
+      })),
+    );
 }
 
 /** The names a rule takes from another subject's front that are declared where that subject reaches out. */
@@ -302,7 +313,7 @@ function namesReachingOut({ places, graph }: Facts, edge: Edge): Finding[] {
   const from = places.get(edge.from);
   const to = places.get(edge.to);
   if (from?.in !== "subject" || to?.in !== "subject" || to.subject === from.subject) return [];
-  return valuesTaken(graph, edge).flatMap(({ name, file }): Finding[] => {
+  return valuesTaken(graph, edge).flatMap(({ taken, file }): Finding[] => {
     const place = places.get(file);
     if (place?.in !== "subject" || place.part === undefined) return [];
     if (!REACHES_OUT.has(place.part)) return [];
@@ -312,7 +323,7 @@ function namesReachingOut({ places, graph }: Facts, edge: Edge): Finding[] {
         from: edge.from,
         to: edge.to,
         line: edge.line,
-        why: `a rule reads nothing, and \`${name}\` is declared in ${file}, in ${place.part} of ${place.subject}`,
+        why: `a rule reads nothing, and \`${taken}\` is declared in ${file}, in ${place.part} of ${place.subject}`,
         fix: "have a step call it and hand the rule the answer",
       },
     ];

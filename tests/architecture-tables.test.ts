@@ -247,6 +247,9 @@ const prisma: Tree = {
     export const loose = { id: true };
   `,
   "src/loans/store.ts": "export const f = (db) => db.loan.create({ data: {} });",
+  // The one that takes what the front hands out, or the hand-out would be a finding in every case.
+  "src/desk/shelf.ts":
+    'import { card } from "~/loans"; export const f = (db) => db.loan.findMany({ select: card });',
   "src/desk/a.ts": OK,
 };
 
