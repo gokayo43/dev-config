@@ -1,3 +1,4 @@
+import { inspectedImage } from "../../../docker.ts";
 import { isObject, type Problem, record } from "../_lib/gate.ts";
 
 export interface Service {
@@ -109,29 +110,10 @@ export function volumesFromInspect(output: string): string[] {
   return Object.keys(parsed);
 }
 
-async function docker(args: readonly string[]): Promise<{ status: number; out: string }> {
-  const proc = Bun.spawn(["docker", ...args], { stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, status] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { status, out: status === 0 ? stdout : stderr.trim() };
-}
-
 /**
  * The runner's own Docker, which is the one that will create the service. An
  * image it does not hold yet is pulled, which is the pull the job running the
  * service would otherwise make on the same runner.
  */
-export const dockerVolumes: VolumesOf = async (image) => {
-  const inspect = ["image", "inspect", "--format", "{{json .Config.Volumes}}", image];
-  let read = await docker(inspect);
-  if (read.status !== 0) {
-    const pulled = await docker(["pull", "--quiet", image]);
-    if (pulled.status !== 0) throw new Error(`docker pull: ${pulled.out}`);
-    read = await docker(inspect);
-    if (read.status !== 0) throw new Error(`docker image inspect: ${read.out}`);
-  }
-  return volumesFromInspect(read.out);
-};
+export const dockerVolumes: VolumesOf = async (image) =>
+  volumesFromInspect(await inspectedImage(image, "{{json .Config.Volumes}}"));

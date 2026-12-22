@@ -77,6 +77,7 @@ through `files` and `exports`, and each has a page of its own:
 | [`property`](docs/exports/property.md)                            | every property test                     | `fc.assert` with the run's budget applied, so a nightly searches further, and a proof that the property reaches the states its law depends on            |
 | [`interleaving`](docs/exports/interleaving.md)                    | a property over Effect 4 fibers         | the order overlapping fibers run in, generated and replayable from a seed                                                                                |
 | [`response-schema`](docs/exports/response-schema.md)              | the API's own suite                     | every Elysia route declares a `response` schema, or is a named skip                                                                                      |
+| [`run-container`](docs/exports/run-container.md)                  | a test run's wrapper script             | a throwaway database or other server in Docker, reached through a socket file, that ends with the process that started it, however that ends             |
 | [`characterization-net`](docs/exports/characterization-net.md)    | a golden suite and its updater          | the harness rules that keep a large golden net honest                                                                                                    |
 | [`narrowing`](docs/exports/narrowing.md)                          | any suite or spec                       | `only`, `nth`, `must` and `rejectionOf`: a value the compiler could not prove present, or a throw naming what was found                                  |
 | [`to-match-object`](docs/exports/to-match-object.md)              | `[test] preload` in `bunfig.toml`       | `toMatchObject` tells apart two different dates, errors, maps or sets, which Bun's own calls a match                                                     |
@@ -1693,6 +1694,10 @@ All three publish on `127.0.0.1` explicitly: a bare `-p 5432:5432` binds `0.0.0.
 and Docker's forwarding rule answers it on the box's public address whatever
 `ufw` is set to.
 
+The run container's suite starts its containers itself, so it needs no address,
+only a Docker this user may use, on this machine's own kernel. It pulls the
+Redis, MySQL and MariaDB images it names where they are missing.
+
 The invariant sweep's suite and the count budget's browser suite drive a real
 browser against a real server, because what those fixtures claim is a browser
 fact. The count budget's ceiling rule is not, and its properties run without a
@@ -1770,7 +1775,7 @@ installing this package puts a `dev-server` binary in `node_modules/.bin`, so
 every worktree of the repo has the same seven commands without a script of its
 own. It boots the checkout's app from the repo's recipe, with an empty Postgres
 of its own where the recipe names one, so an agent can drive a change in a
-browser and stop it again with one command each. Four modules sit beside it.
+browser and stop it again with one command each. Five modules sit beside it.
 `dev-server-recipe.ts` holds the `Recipe` and `RecipeContext` types and nothing
 else, and is the one a consuming repo imports. `dev-server-derive.ts` is the
 half that can be answered without a machine: what a worktree's boot is called,
@@ -1778,7 +1783,8 @@ which port it gets, what a recipe, a record and the machine file have to be,
 and what the boot's environment is. `dev-server-registry.ts` is the registry's
 file store: where each file of a boot lives, how a record is read and written,
 and how a run's log is read. `dev-server-holdings.ts` reaches what a boot holds:
-Docker, the Postgres handshake and the signals to a process group.
+Docker, the Postgres handshake and the signals to a process group. `docker.ts`
+runs the `docker` command line, for the run container and the workflow gate too.
 
 | Command                     | What it does                                                                                                     |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------- |
