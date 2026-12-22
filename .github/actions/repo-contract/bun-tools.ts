@@ -89,24 +89,19 @@ export function checkHookCalls(runs: readonly string[]): Problem[] {
  * from beside `.oxlintrc.json`: a rule set there wins, and an ignore pattern
  * adds to the config's own (probed, bun 1.5.0), so either switches rules off
  * unread. A repo that lints per workspace lints from each package's directory,
- * so every `bunfig.toml` is asked.
+ * so every `bunfig.toml` is asked. One that does not parse is no finding here,
+ * since the linter stops on it itself.
  */
 export async function checkLintSettings(root: string, rootBunfig: ConfigFile): Promise<Problem[]> {
   const nested = await repoFiles(root, ["*/bunfig.toml"]);
   const read = await Promise.all(
     nested.map(async (file) => ({ file, ...(await readConfig(root, file, "TOML")) })),
   );
-  // The contract reports a root bunfig nobody can read itself.
-  return [{ file: "bunfig.toml", contents: rootBunfig.contents, problems: [] }, ...read].flatMap(
-    ({ file, contents, problems }) =>
-      contents?.["lint"] === undefined
-        ? problems
-        : [
-            {
-              file,
-              message:
-                "[lint] is read beside .oxlintrc.json and wins over it — the gate reads .oxlintrc.json alone, so state it there",
-            },
-          ],
-  );
+  return [{ file: "bunfig.toml", ...rootBunfig }, ...read]
+    .filter(({ contents }) => contents?.["lint"] !== undefined)
+    .map(({ file }) => ({
+      file,
+      message:
+        "[lint] is read beside .oxlintrc.json and wins over it — the gate reads .oxlintrc.json alone, so state it there",
+    }));
 }
