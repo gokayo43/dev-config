@@ -153,7 +153,7 @@ jobs:
       # `--coverage` by hand: it is the one guarantee of the substituted action
       # this step does keep, and without it the floor above it declares is
       # applied to nothing. docs/gates/test-suite.md.
-      - run: bun run test --coverage
+      - run: RUNNER_TEMP=${{ runner.temp }} bash owed/run.sh
         env:
           # None has a default, deliberately: the conformance suite flushes
           # its Redis and the database suites drop databases on their server,
