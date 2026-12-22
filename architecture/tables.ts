@@ -5,10 +5,10 @@
  */
 import type { Node } from "oxc-parser";
 
-import type { Helper } from "./architecture-map.ts";
-import { type Piece, readSql, type SqlReading, type SqlUse } from "./architecture-sql.ts";
-import { bare, isFunction, keyOf, lineAt, said } from "./architecture-syntax.ts";
-import type { At, Found, Module, Values } from "./architecture-values.ts";
+import type { Helper } from "./map.ts";
+import { type Piece, readSql, type SqlReading, type SqlUse } from "./sql.ts";
+import { bare, isFunction, keyOf, lineAt, said } from "./syntax.ts";
+import type { At, Found, Module, Values } from "./values.ts";
 
 /** One thing a file does with a table. A `key` is a foreign key's reference. */
 export interface TableUse {

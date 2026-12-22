@@ -20,7 +20,7 @@ import {
   topScope,
   Unable,
   walk,
-} from "./architecture-syntax.ts";
+} from "./syntax.ts";
 
 /** One name an import takes: `*` for the whole module. */
 export interface TakenName {

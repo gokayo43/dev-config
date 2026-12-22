@@ -3,8 +3,8 @@
  * it is held against the findings of today and against the list the branch
  * started from.
  */
-import { type Finding, type Rule, RULES } from "./architecture-judge.ts";
-import { grouped } from "./architecture-walks.ts";
+import { type Finding, type Rule, RULES } from "./judge.ts";
+import { grouped } from "./walks.ts";
 
 /** The exceptions file. */
 export interface Exceptions {

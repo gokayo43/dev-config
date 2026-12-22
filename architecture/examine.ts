@@ -10,13 +10,13 @@ import {
   NONE,
   recorded,
   shrunk,
-} from "./architecture-exceptions.ts";
-import { baseOf, fileAt, renamesSince, trackedFiles } from "./architecture-git.ts";
-import { inspect } from "./architecture-inspect.ts";
-import type { Finding, HandOut } from "./architecture-judge.ts";
-import type { Architecture, MapError } from "./architecture-map.ts";
-import { loadParser, Unable } from "./architecture-syntax.ts";
-import { isObject } from "./.github/actions/_lib/gate.ts";
+} from "./exceptions.ts";
+import { baseOf, fileAt, renamesSince, trackedFiles } from "./git.ts";
+import { inspect } from "./inspect.ts";
+import type { Finding, HandOut } from "./judge.ts";
+import type { Architecture, MapError } from "./map.ts";
+import { loadParser, Unable } from "./syntax.ts";
+import { isObject } from "../.github/actions/_lib/gate.ts";
 
 /** The exceptions file, beside the map at the repository's root. */
 export const EXCEPTIONS = "architecture.exceptions.json";

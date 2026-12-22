@@ -1,7 +1,7 @@
 /** What the check asks git: which files it tracks, and what the branch started from. */
 import { spawnSync } from "node:child_process";
 
-import { Unable } from "./architecture-syntax.ts";
+import { Unable } from "./syntax.ts";
 
 const DEFAULT_BRANCH = "refs/remotes/origin/HEAD";
 

@@ -5,18 +5,9 @@
  */
 import type { Node } from "oxc-parser";
 
-import type { Graph } from "./architecture-imports.ts";
-import type { Helper } from "./architecture-map.ts";
-import {
-  bare,
-  type Binding,
-  isFunction,
-  isRead,
-  keyOf,
-  lineAt,
-  said,
-  walk,
-} from "./architecture-syntax.ts";
+import type { Graph } from "./imports.ts";
+import type { Helper } from "./map.ts";
+import { bare, type Binding, isFunction, isRead, keyOf, lineAt, said, walk } from "./syntax.ts";
 import {
   calledName,
   givenTo,
@@ -28,9 +19,9 @@ import {
   strongest,
   type TableReading,
   type TableUse,
-} from "./architecture-tables.ts";
-import { grouped } from "./architecture-walks.ts";
-import type { At, Found, Values } from "./architecture-values.ts";
+} from "./tables.ts";
+import { grouped } from "./walks.ts";
+import type { At, Found, Values } from "./values.ts";
 
 /** What either reader is handed: the files it may read, opened as it asks for them. */
 export interface Program {

@@ -5,9 +5,9 @@
  */
 import type { Node } from "oxc-parser";
 
-import type { Graph } from "./architecture-imports.ts";
-import { bare, keyOf } from "./architecture-syntax.ts";
-import type { At, Module, Values } from "./architecture-values.ts";
+import type { Graph } from "./imports.ts";
+import { bare, keyOf } from "./syntax.ts";
+import type { At, Module, Values } from "./values.ts";
 
 /** A type, in the file that writes it. */
 export interface Typing {

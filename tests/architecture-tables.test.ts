@@ -11,7 +11,7 @@ import {
   record,
 } from "fast-check";
 
-import type { Architecture, Subject } from "../architecture-map.ts";
+import type { Architecture, Subject } from "../architecture/map.ts";
 import { check } from "../property.ts";
 import { judged, linesOf, SCHEMA } from "./architecture-library.ts";
 import type { Tree } from "./tree.ts";

@@ -3,8 +3,8 @@
  * what a run-time chain may reach, and who may write and read each table.
  * Nothing here opens a file.
  */
-import { declaredAs, type Declaration, writersAmong } from "./architecture-declarations.ts";
-import type { Edge, Graph, ModuleFacts, PackageEdge } from "./architecture-imports.ts";
+import { declaredAs, type Declaration, writersAmong } from "./declarations.ts";
+import type { Edge, Graph, ModuleFacts, PackageEdge } from "./imports.ts";
 import {
   type Architecture,
   type MapError,
@@ -13,9 +13,9 @@ import {
   type Place,
   slashed,
   type Target,
-} from "./architecture-map.ts";
-import type { Stopped, TableReading, TableUse } from "./architecture-tables.ts";
-import { chains, circles, grouped, reaching } from "./architecture-walks.ts";
+} from "./map.ts";
+import type { Stopped, TableReading, TableUse } from "./tables.ts";
+import { chains, circles, grouped, reaching } from "./walks.ts";
 
 export const RULES = [
   "order",

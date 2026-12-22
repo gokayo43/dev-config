@@ -18,8 +18,8 @@ import {
   NONE,
   recorded,
   shrunk,
-} from "../architecture-exceptions.ts";
-import type { Finding, Rule } from "../architecture-judge.ts";
+} from "../architecture/exceptions.ts";
+import type { Finding, Rule } from "../architecture/judge.ts";
 import { check } from "../property.ts";
 
 interface Line {

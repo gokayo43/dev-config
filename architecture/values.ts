@@ -5,7 +5,7 @@
  */
 import type { Node, Program } from "oxc-parser";
 
-import { type Exports, exportsOf, type Resolve } from "./architecture-imports.ts";
+import { type Exports, exportsOf, type Resolve } from "./imports.ts";
 import {
   bare,
   type Binding,
@@ -15,7 +15,7 @@ import {
   type Scope,
   scopeWithin,
   topScope,
-} from "./architecture-syntax.ts";
+} from "./syntax.ts";
 
 /** One file held open while tables are read. */
 export interface Module {

@@ -4,12 +4,12 @@
  *
  * `docs/gates/architecture.md` is the reference.
  */
-import { type CheckOptions, examined, type Verdict } from "./architecture-examine.ts";
-import type { Architecture } from "./architecture-map.ts";
+import { type CheckOptions, examined, type Verdict } from "./architecture/examine.ts";
+import type { Architecture } from "./architecture/map.ts";
 
-export type { CheckOptions, Verdict } from "./architecture-examine.ts";
-export type { Exceptions } from "./architecture-exceptions.ts";
-export type { Finding, HandOut, Rule } from "./architecture-judge.ts";
+export type { CheckOptions, Verdict } from "./architecture/examine.ts";
+export type { Exceptions } from "./architecture/exceptions.ts";
+export type { Finding, HandOut, Rule } from "./architecture/judge.ts";
 export type {
   Architecture,
   Handler,
@@ -19,7 +19,7 @@ export type {
   Subject,
   Tables,
   Target,
-} from "./architecture-map.ts";
+} from "./architecture/map.ts";
 
 /** Names a map as one, so that the editor and the type check read it. */
 export function defineArchitecture(map: Architecture): Architecture {

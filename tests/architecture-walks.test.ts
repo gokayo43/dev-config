@@ -2,8 +2,8 @@
 import { describe, expect, test } from "bun:test";
 import { constantFrom, property, tuple, uniqueArray } from "fast-check";
 
-import { chains, circles, type Links, reaching } from "../architecture-walks.ts";
-import type { Architecture } from "../architecture-map.ts";
+import { chains, circles, type Links, reaching } from "../architecture/walks.ts";
+import type { Architecture } from "../architecture/map.ts";
 import { check } from "../property.ts";
 import { judged, linesOf } from "./architecture-library.ts";
 

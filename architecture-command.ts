@@ -19,12 +19,12 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import { isObject, notice, plural, report } from "./.github/actions/_lib/gate.ts";
-import { EXCEPTIONS, examined, type Verdict } from "./architecture-examine.ts";
-import type { Finding } from "./architecture-judge.ts";
-import type { Architecture } from "./architecture-map.ts";
-import { asText } from "./architecture-exceptions.ts";
-import { Unable } from "./architecture-syntax.ts";
-import { grouped } from "./architecture-walks.ts";
+import { EXCEPTIONS, examined, type Verdict } from "./architecture/examine.ts";
+import type { Finding } from "./architecture/judge.ts";
+import type { Architecture } from "./architecture/map.ts";
+import { asText } from "./architecture/exceptions.ts";
+import { Unable } from "./architecture/syntax.ts";
+import { grouped } from "./architecture/walks.ts";
 
 const MAP = "architecture.ts";
 

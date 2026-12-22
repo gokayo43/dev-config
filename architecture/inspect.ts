@@ -1,13 +1,13 @@
 /** One pass over a repository's files: each placed, read and judged. Whoever calls it says what the files are and what they hold. */
-import { declarationsOf } from "./architecture-declarations.ts";
-import { readDrizzle } from "./architecture-drizzle.ts";
-import { factsOf, graphOf, isSource, type ModuleFacts, resolver } from "./architecture-imports.ts";
-import { judge, type Judgement } from "./architecture-judge.ts";
-import { type Architecture, mapErrors, placed, slashed } from "./architecture-map.ts";
-import { readPrisma } from "./architecture-prisma.ts";
-import { type Parser, Unable } from "./architecture-syntax.ts";
-import type { TableReading } from "./architecture-tables.ts";
-import { Values } from "./architecture-values.ts";
+import { declarationsOf } from "./declarations.ts";
+import { readDrizzle } from "./drizzle.ts";
+import { factsOf, graphOf, isSource, type ModuleFacts, resolver } from "./imports.ts";
+import { judge, type Judgement } from "./judge.ts";
+import { type Architecture, mapErrors, placed, slashed } from "./map.ts";
+import { readPrisma } from "./prisma.ts";
+import { type Parser, Unable } from "./syntax.ts";
+import type { TableReading } from "./tables.ts";
+import { Values } from "./values.ts";
 
 export interface Repository {
   /** Every file git tracks, as a path from the repository's root. */

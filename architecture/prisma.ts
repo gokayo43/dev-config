@@ -5,18 +5,10 @@
  */
 import type { Node, TSType } from "oxc-parser";
 
-import { isNothing, names, type Program } from "./architecture-drizzle.ts";
-import type { Helper } from "./architecture-map.ts";
-import { type Model, readSchema } from "./architecture-schema.ts";
-import {
-  bare,
-  type Binding,
-  isFunction,
-  keyOf,
-  lineAt,
-  said,
-  walk,
-} from "./architecture-syntax.ts";
+import { isNothing, names, type Program } from "./drizzle.ts";
+import type { Helper } from "./map.ts";
+import { type Model, readSchema } from "./schema.ts";
+import { bare, type Binding, isFunction, keyOf, lineAt, said, walk } from "./syntax.ts";
 import {
   calledName,
   givenTo,
@@ -28,9 +20,9 @@ import {
   strongest,
   type TableReading,
   type TableUse,
-} from "./architecture-tables.ts";
-import { Types } from "./architecture-types.ts";
-import type { At, Found, Module, Values } from "./architecture-values.ts";
+} from "./tables.ts";
+import { Types } from "./types.ts";
+import type { At, Found, Module, Values } from "./values.ts";
 
 const READS = new Set(
   "findUnique findUniqueOrThrow findFirst findFirstOrThrow findMany count aggregate groupBy".split(

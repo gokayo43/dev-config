@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { array, constantFrom, oneof, property, tuple, uniqueArray } from "fast-check";
 
-import { type Architecture, placed } from "../architecture-map.ts";
+import { type Architecture, placed } from "../architecture/map.ts";
 import { check } from "../property.ts";
 import { judged } from "./architecture-library.ts";
 import type { Tree } from "./tree.ts";

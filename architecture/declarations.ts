@@ -2,11 +2,11 @@
  * What each declaration of a store uses of the store's other names, and which
  * of them write a table: themselves, or through a name they use.
  */
-import { declaredNames, type Graph } from "./architecture-imports.ts";
-import { isRead, keyOf, type Parser, walk } from "./architecture-syntax.ts";
-import type { TableUse } from "./architecture-tables.ts";
-import type { Module } from "./architecture-values.ts";
-import { chains, grouped, reaching } from "./architecture-walks.ts";
+import { declaredNames, type Graph } from "./imports.ts";
+import { isRead, keyOf, type Parser, walk } from "./syntax.ts";
+import type { TableUse } from "./tables.ts";
+import type { Module } from "./values.ts";
+import { chains, grouped, reaching } from "./walks.ts";
 
 /** A name of the same file, or one another file exports: `*` for the whole of it. */
 type Named = { readonly local: string } | { readonly file: string; readonly name: string };

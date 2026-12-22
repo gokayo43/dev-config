@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "bun:test";
 
-import type { Architecture } from "../architecture-map.ts";
+import type { Architecture } from "../architecture/map.ts";
 import { judged, linesOf } from "./architecture-library.ts";
 import type { Tree } from "./tree.ts";
 

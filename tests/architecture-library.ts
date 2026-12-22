@@ -3,11 +3,11 @@
  * program may name its tables. Each case writes one file against it and reads
  * back what the check found in that file.
  */
-import { lineOf } from "../architecture-exceptions.ts";
-import { inspect } from "../architecture-inspect.ts";
-import type { Judgement } from "../architecture-judge.ts";
-import { type Architecture, slashed } from "../architecture-map.ts";
-import { loadParser } from "../architecture-syntax.ts";
+import { lineOf } from "../architecture/exceptions.ts";
+import { inspect } from "../architecture/inspect.ts";
+import type { Judgement } from "../architecture/judge.ts";
+import { type Architecture, slashed } from "../architecture/map.ts";
+import { loadParser } from "../architecture/syntax.ts";
 import type { Tree } from "./tree.ts";
 
 const parser = await loadParser();
