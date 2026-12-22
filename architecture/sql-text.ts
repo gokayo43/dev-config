@@ -2,7 +2,7 @@
 import type { Node } from "oxc-parser";
 
 import type { Clients } from "./clients.ts";
-import type { At, ModuleFacts } from "./facts.ts";
+import type { At, Module, ModuleFacts } from "./facts.ts";
 import { beginsStatement, OTHERWISE, type Piece, readsAsSql, readSql, type SqlUse } from "./sql.ts";
 import { bare, calledName, type Call, isFunction, keyOf, said } from "./syntax.ts";
 import { isNothing, type Tally } from "./tables.ts";
@@ -71,6 +71,8 @@ export class SqlText {
   readonly #sites = new Map<Node, Site>();
   /** Every node already read as part of some SQL. */
   readonly #taken = new Set<Node>();
+  /** Every text a database is given whole. */
+  readonly #whole = new Set<Node>();
   readonly #strays: At[] = [];
 
   constructor(values: Values, tally: Tally, rules: SqlRules) {
@@ -139,7 +141,8 @@ export class SqlText {
     const isAsked =
       callee.type === "MemberExpression" &&
       this.#rules.clients.is({ ...at, node: callee.object }, "runner");
-    this.#given({ ...at, node: text }, isOnlySql || isAsked);
+    const isSql = isOnlySql || isAsked;
+    this.#given({ ...at, node: text }, isSql, isSql && !this.#isRaw(callee, at));
   }
 
   /** SQL given to a builder where a table would stand; whether it is SQL at all. */
@@ -153,9 +156,10 @@ export class SqlText {
     return true;
   }
 
-  /** An argument that is SQL: a text, an object that holds it, or a fragment. */
-  #given(at: At, isSql: boolean): void {
+  /** An argument that is SQL: a text, an object that holds it, or a fragment; `isWhole` where a database runs it as it is. */
+  #given(at: At, isSql: boolean, isWhole = isSql): void {
     const pieces = this.#textAt(at);
+    if (isWhole) this.#whole.add(at.node);
     if (pieces !== undefined) {
       this.#sites.set(at.node, { pieces, holds: new Set() });
       return;
@@ -163,6 +167,10 @@ export class SqlText {
     for (const found of this.#values.each(at)) {
       if ("at" in found) {
         if (this.#isFragment(found.at)) {
+          const { node } = found.at;
+          const isRaw = node.type === "CallExpression" && this.#isRaw(node.callee, found.at);
+          // The text of `sql.raw(…)` is read as what that call is given.
+          if (isWhole) this.#whole.add((isRaw ? node.arguments[0] : undefined) ?? node);
           this.#fragment(found.at);
           continue;
         }
@@ -181,7 +189,7 @@ export class SqlText {
       if (written !== undefined) {
         const node = "at" in found ? found.at.node : at.node;
         this.#sites.set(node, { pieces: written, holds: new Set() });
-      } else if (isSql ? !isNoText(found) && !isFragmentTyped(found) : isString(found)) {
+      } else if (isSql ? this.#isUnsaid(found) : isString(found)) {
         this.#tally.stop(at);
       }
     }
@@ -193,6 +201,20 @@ export class SqlText {
       (node.type === "CallExpression" &&
         this.#isLibrary({ ...at, node: node.callee }, "raw", "join", "identifier"))
     );
+  }
+
+  /** Whether a value may be SQL that nothing here says. A fragment is read where it is written. */
+  #isUnsaid(found: Found): boolean {
+    if (isNoText(found)) return false;
+    if ("binding" in found) return !isFragmentType(found.binding.type, found.module);
+    if (!("at" in found)) return true;
+    if (this.#isFragment(found.at)) return false;
+    if (found.at.node.type !== "CallExpression") return true;
+    const fn = this.#values.follow({ ...found.at, node: found.at.node.callee });
+    if (!("at" in fn) || !isFunction(fn.at.node)) return true;
+    if (isFragmentType(fn.at.node.returnType?.typeAnnotation, fn.at.module)) return false;
+    const answers = this.#values.returned(fn.at).flatMap((answer) => this.#values.each(answer));
+    return !answers.every((answer) => "at" in answer && this.#isFragment(answer.at));
   }
 
   #fragment(at: At): void {
@@ -396,13 +418,13 @@ export class SqlText {
       for (const each of site.holds) {
         read.add(each);
       }
-      this.#read(site.pieces, named);
+      this.#read(site.pieces, named, this.#whole.has(node));
     };
     for (const [node, site] of this.#sites) if (!held.has(node)) cover(node, site);
     for (const [node, site] of this.#sites) cover(node, site);
   }
 
-  #read(pieces: Pieces, named: ReadonlyMap<string, string>): void {
+  #read(pieces: Pieces, named: ReadonlyMap<string, string>, isWhole: boolean): void {
     const { uses, unread, loose } = readSql(pieces);
     for (const use of uses) {
       const tables = this.#tables(use, named);
@@ -411,8 +433,12 @@ export class SqlText {
       this.#tally.stop(use.by, "name" in use.table ? use.table.name : said(use.table.hole.node));
     }
     for (const { text, by } of unread) this.#tally.stop(by, text);
-    for (const { hole, by } of loose) {
-      if (this.#rules.tablesOf(hole).length > 0) this.#tally.stop(by, said(hole.node));
+    for (const { hole, by, begins } of loose) {
+      const isStatement = begins === "part" || (begins === "text" && isWhole);
+      const isLost = (): boolean => this.#values.each(hole).some((found) => this.#isUnsaid(found));
+      if (this.#rules.tablesOf(hole).length > 0 || (isStatement && isLost())) {
+        this.#tally.stop(by, said(hole.node));
+      }
     }
   }
 
@@ -488,12 +514,9 @@ function isNoText(found: Found): boolean {
   return at.type === "Identifier" && (at.name === "String" || at.name === "Number") && at !== node;
 }
 
-/** Whether a name is typed as a fragment of the library's, each of which is read where it is written. */
-function isFragmentTyped(found: Found): boolean {
-  if (!("binding" in found)) return false;
-  const { type } = found.binding;
+/** Whether a type is a fragment of the library's. */
+function isFragmentType(type: Node | undefined, { text, top }: Module): boolean {
   if (type?.type !== "TSTypeReference") return false;
-  const { text, top } = found.module;
   if (type.typeName.type !== "Identifier") return text.slice(type.start, type.end) === "Prisma.Sql";
   const from = top.names.get(type.typeName.name)?.from;
   return (

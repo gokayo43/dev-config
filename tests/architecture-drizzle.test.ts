@@ -488,6 +488,41 @@ describe("SQL as text", () => {
       ["unread job.statement"],
     ],
     [
+      "a text that begins out of sight",
+      'const f = (job) => pool.query(job.statement + " LIMIT 1");',
+      ["unread job.statement"],
+    ],
+    [
+      "a second statement out of sight",
+      'const f = (job) => pool.query("DELETE FROM books; " + job.statement);',
+      ["unread job.statement", "write books"],
+    ],
+    [
+      "a statement out of sight within another",
+      "const f = (job) => db.select().where(sql`EXISTS (${job.statement})`);",
+      ["unread job.statement"],
+    ],
+    [
+      "raw text that begins out of sight",
+      'const f = (job) => db.execute(sql.raw(job.statement + " LIMIT 1"));',
+      ["unread job.statement"],
+    ],
+    [
+      "a fragment of raw text that begins out of sight",
+      "const f = (name) => db.select().where(sql.raw(`${name} = 1`));",
+      [],
+    ],
+    [
+      "a statement a function writes",
+      "const all = (names): SQL => sql.join(names.map((name) => sql`SELECT ${name}`), sql` UNION `); db.execute(sql`SELECT 1 FROM (${all(names)}) q`);",
+      [],
+    ],
+    [
+      "a fragment that begins with a value",
+      "const f = (job) => db.select().where(sql`${job.id} = 1`);",
+      [],
+    ],
+    [
       "another library's tag",
       'import SQL from "sql-template-strings"; pool.query(SQL`DELETE FROM loans WHERE id = ${id}`);',
       ["write loans"],

@@ -26,16 +26,6 @@ export interface Changed {
   readonly at: At;
 }
 
-/** The kinds of expression that come to what others do; any other is what it comes to itself. */
-const LEADS: ReadonlySet<Node["type"]> = new Set([
-  "ConditionalExpression",
-  "LogicalExpression",
-  "AssignmentExpression",
-  "Identifier",
-  "ThisExpression",
-  "MemberExpression",
-]);
-
 const isClass = (node: Node): node is Class =>
   node.type === "ClassDeclaration" || node.type === "ClassExpression";
 
@@ -69,12 +59,8 @@ export class Values {
 
   #each(at: At): readonly Found[] {
     const node = bare(at.node);
-    const work = (): readonly Found[] => this.#comesTo({ ...at, node }, node);
-    return LEADS.has(node.type) ? this.#answers.ask(node, undefined, work) : work();
-  }
-
-  #comesTo(at: At, node: Node): readonly Found[] {
     const inner = (each: Node): readonly Found[] => this.#each({ ...at, node: each });
+    const here = (): readonly Found[] => [hereOf(at)];
     switch (node.type) {
       case "ConditionalExpression":
         return [...inner(node.consequent), ...inner(node.alternate)];
@@ -82,7 +68,7 @@ export class Values {
         // The left of `&&` is the answer only where it is nothing.
         return [...(node.operator === "&&" ? [] : inner(node.left)), ...inner(node.right)];
       case "AssignmentExpression":
-        return node.operator === "=" ? inner(node.right) : [hereOf(at)];
+        return node.operator === "=" ? inner(node.right) : here();
       case "Identifier":
       case "ThisExpression": {
         const name = node.type === "Identifier" ? node.name : "this";
@@ -93,19 +79,21 @@ export class Values {
       }
       case "MemberExpression": {
         const key = keyOf(node.property, node.computed);
-        if (key === undefined) return [hereOf(at)];
-        return inner(node.object).flatMap((owner) => {
-          const members = this.members(owner, key);
-          return members.length === 0 ? [hereOf(at)] : members;
-        });
+        if (key === undefined) return here();
+        return this.#answers.ask(node, undefined, () =>
+          inner(node.object).flatMap((owner) => {
+            const members = this.members(owner, key);
+            return members.length === 0 ? here() : members;
+          }),
+        );
       }
       case "ImportExpression":
       case "CallExpression": {
         const specifier = moduleOf(node, at.scope);
-        return specifier === undefined ? [hereOf(at)] : this.#taken(at.module.file, specifier, "*");
+        return specifier === undefined ? here() : this.#taken(at.module.file, specifier, "*");
       }
       default:
-        return [hereOf(at)];
+        return here();
     }
   }
 

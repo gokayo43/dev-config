@@ -28,8 +28,12 @@ export interface SqlReading<T> {
   readonly uses: readonly SqlUse<T>[];
   /** What of the text fits no form this reader knows. */
   readonly unread: readonly { readonly text: string; readonly by: T }[];
-  /** The values that stand where no table does, and are no owner of a column either. */
-  readonly loose: readonly { readonly hole: T; readonly by: T }[];
+  /** The values that stand where no table does, and are no owner of a column either; `begins` where a statement would begin there, the one the whole text begins with or one within it. */
+  readonly loose: readonly {
+    readonly hole: T;
+    readonly by: T;
+    readonly begins: "text" | "part" | undefined;
+  }[];
 }
 
 const STATEMENTS =
@@ -177,6 +181,9 @@ const KEYWORDS = new Set([
 ]);
 /** Functions whose arguments hold the word FROM. */
 const TAKES_FROM = new Set(["EXTRACT", "TRIM", "SUBSTRING", "SUBSTR", "MID", "POSITION"]);
+/** The words a whole statement follows, and those it follows in parentheses. */
+const BEFORE_STATEMENT = new Set(["UNION", "EXCEPT", "INTERSECT", "ALL", "EXPLAIN"]);
+const HOLDS_STATEMENT = new Set(["AS", "FROM", "JOIN", "EXISTS", ...BEFORE_STATEMENT]);
 /** What stands before UPDATE or DELETE where it begins no statement: FOR UPDATE, ON DUPLICATE KEY UPDATE, ON DELETE CASCADE. */
 const NO_STATEMENT = new Set(["FOR", "KEY", "ON", "AFTER", "BEFORE", "OF", "NO"]);
 /** What may stand between CREATE, ALTER or DROP and what it makes. */
@@ -238,10 +245,18 @@ class Reader<T> {
     while (this.#frames.length > 0) this.#close();
     const loose = this.#tokens.flatMap((token, at) =>
       token.is === "hole" && !this.#placed.has(token.hole) && !this.#isMark(at + 1, ".")
-        ? [{ hole: token.hole, by: token.by }]
+        ? [{ hole: token.hole, by: token.by, begins: this.#begins(at) }]
         : [],
     );
     return { uses: this.uses, unread: this.unread, loose };
+  }
+
+  /** Whether a statement begins at a place: the text's first, or one after another or in parentheses. */
+  #begins(at: number): "text" | "part" | undefined {
+    if (at === 0) return "text";
+    if (this.#isEnd(at - 1) || BEFORE_STATEMENT.has(this.#upper(at - 1) ?? "")) return "part";
+    if (!this.#isMark(at - 1, "(")) return undefined;
+    return HOLDS_STATEMENT.has(this.#upper(at - 2) ?? "") ? "part" : this.#begins(at - 1);
   }
 
   /** Reads on until no more than `depth` pairs of parentheses are open. */
