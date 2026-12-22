@@ -1,4 +1,4 @@
-import { a as lock } from "./file-lock-BSIfmnNg.js";
+import { n as lock } from "./file-lock-DuySa0h0.js";
 import { test as test$1 } from "./invariant-sweep.js";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { readFile, readdir, rename, rm, writeFile } from "node:fs/promises";

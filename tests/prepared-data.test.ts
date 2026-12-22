@@ -196,7 +196,7 @@ describe("a run on prepared data", () => {
 
     await using next = child(mine, folder);
     expect(await heard(next.running.stdout, 2)).toEqual(["building", "by the child"]);
-    expect(await readdir(folder)).toHaveLength(1);
+    expect((await readdir(folder)).filter((file) => file.endsWith(".copy"))).toHaveLength(1);
   });
 
   // The stand-in holds `docker run` until the copy is gone from the folder, as

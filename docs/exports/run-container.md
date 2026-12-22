@@ -184,14 +184,12 @@ another input per run, so no run would find a copy. No other user reaches the
 socket. A copy holds the hashes of its passwords and is readable by its owner
 alone (mode 600).
 
-**Several runs at once.** One builds and the others write
-`Waiting for another run, which is building …` and start from its copy. A run
-that is killed while it builds leaves nothing a later run would use: a copy gets
-its name only once it is whole and on the disk. A run waits for one other at
-most: where that one was killed or its data cannot be kept, every run that waited
-builds for itself alone, at the same time. The runs that share a folder have to
-see each other's processes, so a suite in a process namespace of its own gets a
-folder of its own.
+**Several runs at once** do not wait for each other. Runs that miss the same copy
+at the same moment each build it, and the first one done keeps its own. A run that
+is killed while it builds leaves nothing a later run would use: a copy gets its
+name only once it is whole and on the disk. What it does leave, a part of a copy,
+goes with the first build that comes more than an hour later, so a `build` ends
+within the hour.
 
 **Where a copy cannot be kept**, as in a folder that cannot be written, on a full
 disk, or with a server that does not stop cleanly, the run writes
