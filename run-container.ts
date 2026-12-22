@@ -11,6 +11,10 @@
  * The container has no network, so a run inside a network namespace of its own
  * reaches it like any other. The server puts its socket in a folder of the run
  * that is mounted from this machine.
+ *
+ * With `prepared`, the server's data is built once. A container builds it, stops
+ * its server and packs the data folder, and every run then starts a container
+ * whose data folder is unpacked from that before its server starts.
  */
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
@@ -19,6 +23,7 @@ import { release } from "node:os";
 import { join, posix, resolve } from "node:path";
 
 import { docker, dockerAnswer, DockerUnreachable, inspectedImage } from "./docker.ts";
+import { CannotKeep, heldCopy, nameFor, type Source } from "./kept-copies.ts";
 
 const POLL_MS = 200;
 const DEADLINE_MS = 120_000;
@@ -29,29 +34,62 @@ const FAILURE_BYTES = 65_536;
 const SOCKET_PATH_BYTES = 107;
 
 /**
- * The container's first process, in POSIX `sh` because an Alpine image has no
- * bash. Its first argument is the folder of the socket, and the rest is the
- * image's own entrypoint with its arguments, which it runs. When that ends, or
- * stdin closes, it kills every process left in the container, empties the
- * folder, so a starter that was killed leaves no socket behind, and ends. The
- * server is killed rather than asked to stop: its data goes with it. A job `sh`
- * starts in the background reads /dev/null, so fd 3 keeps the container's stdin
- * for the `read`, which only its closing ends, since nothing is ever written to
- * it. It keeps what it knows in `$1` and `$2`, because a variable of its own
- * would overwrite the caller's of the same name in the server's environment.
+ * Where a container finds the packed data: a file it fills when it packs, and
+ * reads when it unpacks. It is not compressed: with 20 runnable processes a
+ * core, a MySQL with 219 MB of data was ready in 6 to 15 seconds, and in 8 to
+ * 113 through the pipe that a `zstd` beside `tar` needs.
  */
-const UNTIL_STDIN_CLOSES = `
+const PACKED = "/prepared-data";
+
+/**
+ * The container's first process, in POSIX `sh` because an Alpine image has no
+ * bash. Its arguments are the folder of the socket, the data folder to pack or
+ * nothing, and the image's own entrypoint with its arguments, which it runs. A
+ * line on stdin names a signal it sends that server, and a server that ends with
+ * status 0 where there is a folder to pack has it packed. When all that ends, or
+ * stdin closes, it kills every process left in the container, empties the
+ * socket's folder, so a starter that was killed leaves no socket behind, and
+ * ends. The server is killed rather than asked to stop: its data goes with it.
+ * A job `sh` starts in the background reads /dev/null, so fd 3 keeps the
+ * container's stdin for the `read`. It keeps what it knows in `$1` to `$3`,
+ * because a variable of its own would overwrite the caller's of the same name in
+ * the server's environment; the loop's own is set where no server starts.
+ */
+const FIRST_PROCESS = `
 exec 3<&0
-(shift; exec "$@") 3<&- &
-set -- "$1" "$!"
-{ read -r _; kill -9 "$2"; } <&3 &
-wait "$2"
-set -- "$1" "$?"
+(shift 2; exec "$@") 3<&- &
+set -- "$1" "$2" "$!"
+{ while read -r signal; do kill -"$signal" "$3"; done; kill -9 -1; } <&3 &
+wait "$3"
+set -- "$1" "$2" "$?"
+if [ -n "$2" ] && [ "$3" = 0 ]; then
+  tar -cf ${PACKED} -C "$2" .
+  set -- "$1" "$2" "$?"
+fi
 kill -9 -1 2>/dev/null
 wait
 rm -rf "$1"/* "$1"/.[!.]*
-exit "$2"
+exit "$3"
 `;
+
+/** Runs in the server's place: fills the data folder `$1` and becomes the entrypoint, which finds a server's data there. */
+const UNPACK = `tar -xpf ${PACKED} -C "$1" && shift && exec "$@"`;
+
+/** Data that is built once on a machine and kept for every later run with the same inputs. */
+export interface PreparedData {
+  /** The container path of the server's data folder, one of the paths of `tmpfs`. */
+  readonly data: string;
+  /**
+   * What `build` reads that the container's own inputs do not say: a text, or
+   * the path on this machine of a file or a folder, whose content counts. One
+   * that is forgotten here gives a later run a copy of something else.
+   */
+  readonly from: readonly Source[];
+  /** Where the copies are kept on this machine, made where it is missing; the checkouts of one user share it. */
+  readonly folder: string;
+  /** Handed the socket of a fresh server that is ready; resolves once it holds the state to keep. */
+  readonly build: (socket: string) => Promise<void>;
+}
 
 export interface RunContainerInput {
   readonly image: string;
@@ -76,7 +114,13 @@ export interface RunContainerInput {
    * and rejects while it does not yet. Give each attempt a timeout of its own.
    */
   readonly ready: (socket: string) => Promise<void>;
-  /** How long the container may take to be ready, a pull of its image not counted. */
+  /** The data to start from, built where no earlier run on this machine has. */
+  readonly prepared?: PreparedData;
+  /**
+   * How long the container may take to be ready, a pull of its image not
+   * counted. A run that builds `prepared` has as long again for the build, and
+   * again for the server to stop and its data to be packed.
+   */
   readonly deadlineMs?: number;
 }
 
@@ -87,10 +131,20 @@ export interface RunContainer extends AsyncDisposable {
   readonly socket: string;
 }
 
-/** The two fields of an image's config that say what it runs; either is null or absent where the image sets none. */
-interface ImageCommand {
+/** What is read of an image's config; each is null or absent where the image sets none. */
+interface ImageConfig {
   readonly Entrypoint?: readonly string[] | null;
   readonly Cmd?: readonly string[] | null;
+  readonly StopSignal?: string | null;
+}
+
+interface Image {
+  /** The digest Docker knows it by, which a tag that moves does not change. */
+  readonly id: string;
+  /** What its container runs. */
+  readonly command: readonly string[];
+  /** The signal it says its server stops cleanly on, as `kill` reads it. */
+  readonly stopSignal: string;
 }
 
 /**
@@ -122,13 +176,19 @@ function elsewhere(where: string): Error {
 }
 
 /**
- * What the container runs. Read from the image because `--entrypoint sh` drops
- * the image's entrypoint and its default arguments, and both must still run.
+ * The entrypoint and its arguments are read from the image because
+ * `--entrypoint sh` drops both, and both must still run.
  */
-async function commandOf({ image, command }: RunContainerInput): Promise<readonly string[]> {
-  // oxlint-disable-next-line typescript/no-unsafe-assignment -- the two fields are Docker's documented image config, and docker answered 0
-  const config: ImageCommand = JSON.parse(await inspectedImage(image, "{{json .Config}}"));
-  return [...(config.Entrypoint ?? []), ...(command ?? config.Cmd ?? [])];
+async function imageOf({ image, command }: RunContainerInput): Promise<Image> {
+  // oxlint-disable-next-line typescript/no-unsafe-assignment -- the fields are Docker's documented answer about an image, and docker answered 0
+  const { Id, Config }: { readonly Id: string; readonly Config: ImageConfig } = JSON.parse(
+    await inspectedImage(image, "{{json .}}"),
+  );
+  return {
+    id: Id,
+    command: [...(Config.Entrypoint ?? []), ...(command ?? Config.Cmd ?? [])],
+    stopSignal: (Config.StopSignal ?? "TERM").replace(/^SIG/, ""),
+  };
 }
 
 /** `--mount` reads its value as one CSV record, so a comma or a quote in a path needs the quoting. */
@@ -182,6 +242,17 @@ async function requireListener(socket: string): Promise<void> {
   }
 }
 
+/** Resolves once `ms` have passed, and holds no script open once it is disposed. */
+function timeLimit(ms: number): Disposable & { readonly passed: Promise<void> } {
+  const { promise, resolve: pass } = Promise.withResolvers<void>();
+  const timer = setTimeout(pass, ms);
+  return { passed: promise, [Symbol.dispose]: () => clearTimeout(timer) };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /**
  * Asks `ready` until it resolves, with a pause after each refusal, and gives up
  * the moment the container ends or the deadline passes, in an attempt or in a
@@ -193,13 +264,13 @@ async function untilReady(
   socket: string,
   exited: Promise<number>,
 ): Promise<string | undefined> {
-  const late = Promise.withResolvers<string>();
-  const timer = setTimeout(() => {
+  using limit = timeLimit(deadlineMs);
+  const late = limit.passed.then(() => {
     const found = existsSync(socket) ? "the socket was there" : "there was no socket";
-    late.resolve(`was not ready within ${deadlineMs} ms; ${found} at ${socket}`);
-  }, deadlineMs);
+    return `was not ready within ${deadlineMs} ms; ${found} at ${socket}`;
+  });
   const ended = exited.then((code) => `ended with status ${code} before it was ready`);
-  const stopped = Promise.race([late.promise, ended]).then((why) => ({ why }));
+  const stopped = Promise.race([late, ended]).then((why) => ({ why }));
 
   let refusal = "";
   const answered = async (): Promise<boolean> => {
@@ -208,14 +279,13 @@ async function untilReady(
       await requireListener(socket);
       return true;
     } catch (error) {
-      refusal = `; the last attempt failed with "${error instanceof Error ? error.message : String(error)}"`;
+      refusal = `; the last attempt failed with "${messageOf(error)}"`;
       await Bun.sleep(POLL_MS);
       return false;
     }
   };
   let outcome: boolean | { readonly why: string } = false;
   while (outcome === false) outcome = await Promise.race([stopped, answered()]);
-  clearTimeout(timer);
   return outcome === true ? undefined : `${outcome.why}${refusal}`;
 }
 
@@ -266,10 +336,19 @@ async function madePlace(input: RunContainerInput): Promise<Place> {
   };
 }
 
+/** How one container is run: what the first process is told beside `input`, and what is mounted for it. */
+interface Launch {
+  readonly image: string;
+  readonly command: readonly string[];
+  /** The data folder to pack once its server has stopped cleanly. */
+  readonly packs?: string;
+  readonly mounts?: readonly string[];
+}
+
 /** The one `docker run`, whose container lives until the stdin of the client answered here closes. */
 function run(
   input: RunContainerInput,
-  command: readonly string[],
+  { image, command, packs = "", mounts = [] }: Launch,
   name: string,
   { folder, output }: Place,
 ) {
@@ -288,12 +367,14 @@ function run(
       ...Object.entries(tmpfs).map(([path, size]) => `--tmpfs=${path}:size=${size}`),
       ...Object.entries(files).map(([path, host]) => bindMount(host, path, "readonly")),
       bindMount(folder, inside),
+      ...mounts,
       "--entrypoint=sh",
-      input.image,
+      image,
       "-c",
-      UNTIL_STDIN_CLOSES,
+      FIRST_PROCESS,
       "sh",
       inside,
+      packs,
       ...command,
     ],
     {
@@ -308,6 +389,126 @@ function run(
   );
 }
 
+/** A container that is ready, as the code that finishes its start sees it. */
+interface Ready {
+  readonly socket: string;
+  readonly client: ReturnType<typeof run>;
+  readonly output: number;
+}
+
+/**
+ * Runs one container, and hands it over once it is ready and `finish` has
+ * resolved. `finish` answers why the container is given up, or nothing.
+ */
+async function started(
+  input: RunContainerInput,
+  launch: Launch,
+  finish: (ready: Ready) => Promise<string | undefined> = async () => undefined,
+): Promise<RunContainer> {
+  await using made = new AsyncDisposableStack();
+  const place = made.use(await madePlace(input));
+  const name = `run-container-${randomUUID()}`;
+  const client = run(input, launch, name, place);
+  const end = async () => {
+    client.ref();
+    await client.stdin.end();
+    return await client.exited;
+  };
+  made.defer(async () => {
+    await end();
+    await untilRemoved(name);
+  });
+
+  const { socket, output } = place;
+  const failure =
+    (await untilReady(input, socket, client.exited)) ?? (await finish({ socket, client, output }));
+  if (failure !== undefined) {
+    // Its output is whole only once the client has copied the last of it.
+    await end();
+    throw new Error(`${input.image} ${failure}; its last output:\n${lastLines(output)}`);
+  }
+
+  // An undisposed container holds no script open: the script ends, and the container with it.
+  client.unref();
+  const running = made.move();
+  return { name, socket, [Symbol.asyncDispose]: async () => await running.disposeAsync() };
+}
+
+/** Runs `build` on a server that is ready. Answers why it gave up, or nothing once the state is there. */
+async function built(
+  { build }: PreparedData,
+  { deadlineMs = DEADLINE_MS }: RunContainerInput,
+  { socket, client }: Ready,
+): Promise<string | undefined> {
+  using limit = timeLimit(deadlineMs);
+  return await Promise.race([
+    client.exited.then((code) => `ended with status ${code} during \`build\``),
+    limit.passed.then(() => `was not built within ${deadlineMs} ms`),
+    build(socket).then(
+      () => undefined,
+      (error: unknown) => `failed in \`build\` with "${messageOf(error)}"`,
+    ),
+  ]);
+}
+
+/**
+ * Has a built server stop and its data packed, after which its container ends.
+ * A server that was killed instead would leave data that every start has to
+ * recover, so the data of one that does not stop cleanly is not kept.
+ */
+async function packed(
+  { stopSignal }: Image,
+  { deadlineMs = DEADLINE_MS }: RunContainerInput,
+  { client, output }: Ready,
+): Promise<undefined> {
+  using limit = timeLimit(deadlineMs);
+  await client.stdin.write(`${stopSignal}\n`);
+  await client.stdin.flush();
+  const status = await Promise.race([client.exited, limit.passed]);
+  if (status === 0) return;
+  const how = status === undefined ? `took over ${deadlineMs} ms` : `ended with status ${status}`;
+  const said = lastLines(output).split("\n").slice(-2).join("; ");
+  throw new CannotKeep(`stopping the server and packing its data ${how}: ${said}`);
+}
+
+/** Starts a server on data that is built once on this machine; the run that builds it starts from the copy like every later one. */
+async function startedPrepared(
+  input: RunContainerInput,
+  prepared: PreparedData,
+  image: Image,
+): Promise<RunContainer> {
+  const { env = {}, files = {} } = input;
+  const { data, from, folder } = prepared;
+  const what = `the data of ${input.image}`;
+  // By its digest: a copy named for one image is never built by, or handed to, the next one of its tag.
+  const launch = { image: image.id, command: image.command };
+  const name = async () => await nameFor({ ...launch, env, files, data, from });
+  try {
+    await using copy = await heldCopy({ folder, what, name }, async (path) => {
+      const packing = { ...launch, packs: data, mounts: [bindMount(path, PACKED)] };
+      await using _ = await started(
+        input,
+        packing,
+        async (ready) =>
+          (await built(prepared, input, ready)) ?? (await packed(image, input, ready)),
+      );
+    });
+    const unpacking = {
+      ...launch,
+      command: ["sh", "-c", UNPACK, "sh", data, ...image.command],
+      mounts: [bindMount(copy.path, PACKED, "readonly")],
+    };
+    return await started(input, unpacking, async () => {
+      await copy.used();
+      return undefined;
+    });
+  } catch (error) {
+    if (!(error instanceof CannotKeep)) throw error;
+    process.stderr.write(`Building ${what} for this run alone: ${error.message}\n`);
+  }
+  return await started(input, launch, async (ready) => await built(prepared, input, ready));
+}
+
 /**
  * Starts one container and answers its name and its socket once `ready` has
  * resolved. The container ends when it is disposed or when this process ends,
@@ -315,36 +516,15 @@ function run(
  * behind, where it ends or the deadline passes before it is ready.
  */
 export async function startRunContainer(input: RunContainerInput): Promise<RunContainer> {
-  await requireDocker();
-  const command = await commandOf(input);
-
-  await using started = new AsyncDisposableStack();
-  const place = started.use(await madePlace(input));
-  const name = `run-container-${randomUUID()}`;
-  const client = run(input, command, name, place);
-  const end = async () => {
-    client.ref();
-    await client.stdin.end();
-    return await client.exited;
-  };
-  started.defer(async () => {
-    await end();
-    await untilRemoved(name);
-  });
-
-  const failure = await untilReady(input, place.socket, client.exited);
-  if (failure !== undefined) {
-    // Its output is whole only once the client has copied the last of it.
-    await end();
-    throw new Error(`${input.image} ${failure}; its last output:\n${lastLines(place.output)}`);
+  const { prepared, tmpfs = {} } = input;
+  if (prepared !== undefined && !(prepared.data in tmpfs)) {
+    throw new Error(
+      `\`prepared.data\` is ${prepared.data}, which is none of the paths of \`tmpfs\``,
+    );
   }
-
-  // An undisposed container holds no script open: the script ends, and the container with it.
-  client.unref();
-  const running = started.move();
-  return {
-    name,
-    socket: place.socket,
-    [Symbol.asyncDispose]: async () => await running.disposeAsync(),
-  };
+  await requireDocker();
+  const image = await imageOf(input);
+  return prepared === undefined
+    ? await started(input, { image: input.image, command: image.command })
+    : await startedPrepared(input, prepared, image);
 }

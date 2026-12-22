@@ -41,6 +41,7 @@
     "property.ts",
     "interleaving.ts",
     "interleaving-runtime.ts",
+    "kept-copies.ts",
     "response-schema.ts",
     "run-container.ts",
     "characterization-net.ts",

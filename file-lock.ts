@@ -146,6 +146,13 @@ export async function ours(who: Holder, boot: string): Promise<ProcStat | null> 
   return stat !== null && stat.startTicks === who.startTicks ? stat : null;
 }
 
+/** This process, as a holder. Linux only: `/proc` is what says when it started. */
+export async function thisProcess(): Promise<Holder> {
+  const stat = await procStat(process.pid);
+  if (stat === null) throw new Error(`/proc/${process.pid} is not readable — this needs Linux`);
+  return { pid: process.pid, bootId: await bootId(), startTicks: stat.startTicks };
+}
+
 /** Whether a holder is still the process that wrote it down, and still running. */
 export async function alive(who: Holder, boot: string): Promise<boolean> {
   return (await ours(who, boot))?.alive === true;
@@ -353,19 +360,17 @@ export class LockHeld extends Error {
  * Takes the lock at `path`, waiting up to `patienceMs` for a live holder, and
  * releases it when disposed. Linux only: a holder is proven alive from `/proc`.
  *
- * `between` defaults to sleeping before each look at a live holder's lock; a
- * test passes its own to decide when each step runs.
+ * `between` defaults to sleeping before each look at a live holder's lock. A
+ * caller that says that it waits passes its own, and so does a test, to decide
+ * when each step runs.
  */
 export async function lock(
   path: string,
   patienceMs: number,
   between: Between = paced,
 ): Promise<AsyncDisposable> {
-  const stat = await procStat(process.pid);
-  if (stat === null) throw new Error(`/proc/${process.pid} is not readable — this needs Linux`);
-  const boot = await bootId();
-  const text = `${JSON.stringify({ pid: process.pid, bootId: boot, startTicks: stat.startTicks })}\n`;
-  const me = { text, boot };
+  const holder = await thisProcess();
+  const me = { text: `${JSON.stringify(holder)}\n`, boot: holder.bootId };
   const held = await acquire(path, patienceMs, between, me);
   try {
     await sweep(path, patienceMs, between, me);

@@ -78,7 +78,7 @@ through `files` and `exports`, and each has a page of its own:
 | [`property`](docs/exports/property.md)                            | every property test                     | `fc.assert` with the run's budget applied, so a nightly searches further, and a proof that the property reaches the states its law depends on            |
 | [`interleaving`](docs/exports/interleaving.md)                    | a property over Effect 4 fibers         | the order overlapping fibers run in, generated and replayable from a seed                                                                                |
 | [`response-schema`](docs/exports/response-schema.md)              | the API's own suite                     | every Elysia route declares a `response` schema, or is a named skip                                                                                      |
-| [`run-container`](docs/exports/run-container.md)                  | a test run's wrapper script             | a throwaway database or other server in Docker, reached through a socket file, that ends with the process that started it, however that ends             |
+| [`run-container`](docs/exports/run-container.md)                  | a test run's wrapper script             | a throwaway database or other server in Docker, reached through a socket file, ends with the process that started it and can start on data built once    |
 | [`characterization-net`](docs/exports/characterization-net.md)    | a golden suite and its updater          | the harness rules that keep a large golden net honest                                                                                                    |
 | [`narrowing`](docs/exports/narrowing.md)                          | any suite or spec                       | `only`, `nth`, `must` and `rejectionOf`: a value the compiler could not prove present, or a throw naming what was found                                  |
 | [`bun-test`](docs/exports/bun-test.md)                            | `compilerOptions.types`                 | `.resolves` and `.rejects` chains typed as promises, so an await of one passes `await-thenable` and a missing one is reported                            |
@@ -1680,8 +1680,9 @@ and Docker's forwarding rule answers it on the box's public address whatever
 `ufw` is set to.
 
 The run container's suite starts its containers itself, so it needs no address,
-only a Docker this user may use, on this machine's own kernel. It pulls the
-Redis, MySQL and MariaDB images it names where they are missing.
+only a Docker this user may use, on this machine's own kernel, and so does the
+suite of its prepared data. They pull the Redis, MySQL, MariaDB and Postgres
+images they name where they are missing.
 
 The invariant sweep's suite and the count budget's browser suite drive a real
 browser against a real server, because what those fixtures claim is a browser
