@@ -21,10 +21,13 @@ concurrency:
 
 jobs:
   check:
-    runs-on: [self-hosted, linux]
+    # GitHub's own machine, which a public repository gets without charge: new for
+    # each run and gone after it.
+    runs-on: ubuntu-24.04
     # The suite's measured time plus one case hung to its bound, so that case is
-    # named before the job is cancelled.
-    timeout-minutes: 20
+    # named before the job is cancelled, and a third of the suite's time for its
+    # growth: a cancelled nightly files no issue.
+    timeout-minutes: 25
 
     # The replay gate's fixtures are two databases and what each ends up
     # holding, so the suite drives a real Postgres — see tests/replay.test.ts
@@ -32,10 +35,8 @@ jobs:
     # reason the actions are.
     #
     # `127.0.0.1::` is the `ip::containerPort` form — loopback, and a host port
-    # the daemon picks. See check.yml's database job for why both halves matter
-    # on a self-hosted runner; the short of it is that a bare `5432:5432` is
-    # reachable from off the box, and that two of these jobs cannot both have
-    # it. Every URL below is built from the assignment rather than from a
+    # the daemon picks. See check.yml's database job for why both halves matter.
+    # Every URL below is built from the assignment rather than from a
     # number, which is also what makes TEST_DATABASE_URL explicit here.
     services:
       postgres:
@@ -97,6 +98,40 @@ jobs:
 
       - uses: ./.github/actions/secret-scan
 
+      # What this repo's suites need beyond the machine's image: bubblewrap, which
+      # the test-suite gate's suite takes its network namespace with, and a Node
+      # that strips types, which the run container's and the prepared data's cases
+      # start. The retry and the profile are check.yml's, whose comment on "The
+      # seal's machine setup" says why; a called workflow's steps cannot be shared
+      # with this file.
+      - name: What the suites need of the machine
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          retried() {
+            local try
+            for try in 1 2 3 4; do
+              "$@" && return
+              echo "::warning::try $try of 5 failed: $*; trying again in 10 seconds"
+              sleep 10
+            done
+            "$@"
+          }
+          retried sudo -n apt-get update
+          retried sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
+          sudo -n tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+          sudo -n apparmor_parser -r /etc/apparmor.d/bwrap
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       # This repo runs its own gates on itself, from the working tree. A gate
@@ -139,11 +174,8 @@ jobs:
       # The invariant sweep this repo exports is a Playwright fixture, and what
       # its suite grades is what a browser reports — so the suite drives one.
       # The headless shell rather than the full chromium: nothing here opens a
-      # window, and it is the smaller download.
-      #
-      # No `--with-deps`: it shells out to `sudo apt-get`, and the runner user
-      # here may not run apt. The shared libraries it would install are already
-      # on the box, which is what lets the browser suites pass without it.
+      # window, and it is the smaller download. The machine's image carries the
+      # shared libraries it needs.
       - run: bunx playwright install chromium-headless-shell
 
       # The gates this repo ships are TypeScript, and their suite is what proves
@@ -271,3 +303,4 @@ jobs:
     uses: ./.github/workflows/nightly-issue.yml
     with:
       result: ${{ needs.check.result }}
+      runner: ubuntu-24.04
