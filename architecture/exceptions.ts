@@ -85,12 +85,19 @@ function accepted(wanted: readonly Line[], list: readonly Line[]): Set<string> {
 const lines = ({ lines: written }: Exceptions): Line[] =>
   written.map(parsed).filter((line) => line !== undefined);
 
-const sentences = ({ redrawn }: Exceptions): number =>
-  new Set(redrawn.map((each) => each.trim()).filter((each) => each !== "")).size;
+const sentences = ({ redrawn }: Exceptions): string[] =>
+  redrawn.map((each) => each.trim()).filter((each) => each !== "");
 
-/** Whether this change records a map drawn finer, by one sentence more than the base has, or a first list, and so may add lines. */
+/**
+ * Whether this change records a map drawn finer, by one sentence more than the
+ * base has, or a first list, and so may add lines. A sentence the base has
+ * twice counts twice there, so that to reword one of the two is no more.
+ */
 export function mayAdd(listed: Exceptions, base: BaseList): boolean {
-  return base.exceptions === undefined || sentences(listed) > sentences(base.exceptions);
+  return (
+    base.exceptions === undefined ||
+    new Set(sentences(listed)).size > sentences(base.exceptions).length
+  );
 }
 
 /** What is wrong with the list, and the findings it does not cover. */
@@ -110,6 +117,10 @@ export function compared(
   const found = new Set(findings.map(lineOf));
   const on = new Set(listed.lines);
   const old = mayAdd(listed, base) ? undefined : accepted(lines(listed), before(base));
+  const redrawn = sentences(listed);
+  for (const written of new Set(redrawn.filter((each, at) => redrawn.indexOf(each) < at))) {
+    problems.push(`\`${written}\` stands twice in \`redrawn\`: take one out`);
+  }
   let last: string | undefined;
   for (const written of listed.lines) {
     if (last === written) {

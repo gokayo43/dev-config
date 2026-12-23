@@ -243,6 +243,17 @@ describe("the list", () => {
     expect(accepts(reworded, [read], base(had))).toBe(false);
   });
 
+  test("a sentence that stands twice is an error of the list, and to reword one of the two lets nothing in", () => {
+    const twice = listOf([], ["the desk was cut", "the desk was cut"]);
+    expect(compared(twice, [], base(twice)).problems).toEqual([
+      "`the desk was cut` stands twice in `redrawn`: take one out",
+    ]);
+    const reworded = { lines: [lineOf(read)], redrawn: ["the desk was cut", "The desk was cut."] };
+    expect(accepts(reworded, [read], base(twice))).toBe(false);
+    const grown = { ...reworded, redrawn: [...reworded.redrawn, "and the shelves"] };
+    expect(accepts(grown, [read], base(twice))).toBe(true);
+  });
+
   test.each([
     ["out of order", ["read a.ts -> books", "order a.ts -> b.ts"]],
     ["twice", ["order a.ts -> b.ts", "order a.ts -> b.ts", "read a.ts -> books"]],
