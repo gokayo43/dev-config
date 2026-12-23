@@ -213,16 +213,17 @@ const isClock = (name: string): boolean => {
   return more.length === 0 && CLOCKS.get(owner)?.has(member) === true;
 };
 
+const isTick = (on: Omit<At, "module">, globals: Globals): boolean => globals.ask(on).some(isClock);
+
 function readsClock(node: Node, scope: Scope, parent: Node | undefined, globals: Globals): boolean {
-  const isTick = (): boolean => globals.ask({ node, scope }).some(isClock);
   if (node.type === "MemberExpression") {
-    return TICKS.has(keyOf(node.property, node.computed)) && isTick();
+    return TICKS.has(keyOf(node.property, node.computed)) && isTick({ node, scope }, globals);
   }
   if (node.type === "Identifier") {
     // A member of a clock is met where it is written, so only a name that was taken out of one is asked.
     const { from, path } = scope.find(node.name) ?? {};
     const isTaken = TICKS.has(from?.name) || TICKS.has(path?.at(-1));
-    return isTaken && isRead(node, parent) && isTick();
+    return isTaken && isRead(node, parent) && isTick({ node, scope }, globals);
   }
   return (
     (node.type === "NewExpression" || node.type === "CallExpression") &&

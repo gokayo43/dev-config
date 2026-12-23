@@ -517,10 +517,18 @@ const declares = (statement: Node): boolean =>
 /** One node as a walk meets it: the scope it stands in, and what stands around it, the nearest last. */
 export type Visit = (node: Node, scope: Scope, around: readonly Node[]) => void;
 
-/** Whether nothing stands in a node: half of a file's nodes are such, so asking spares half of the walk. */
+/** The nodes that hold no other: half of a file's are such or a plain name, so asking spares half of the walk. */
+const LEAVES: ReadonlySet<string> = new Set<Node["type"]>([
+  "Literal",
+  "JSXIdentifier",
+  "JSXText",
+  "TemplateElement",
+]);
+
 const isLeaf = (node: Node): boolean =>
-  node.type === "Literal" ||
-  (node.type === "Identifier" && !("typeAnnotation" in node && node.typeAnnotation !== null));
+  node.type === "Identifier"
+    ? !("typeAnnotation" in node && node.typeAnnotation !== null)
+    : LEAVES.has(node.type);
 
 /**
  * Visits every node that holds a value, outermost first. A type is visited
