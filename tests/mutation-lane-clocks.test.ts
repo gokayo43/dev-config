@@ -248,19 +248,19 @@ test("waits on a child of its own", async () => {
 `;
     const runDeadline = 3_000;
     const started = performance.now();
-    const { verdict, root } = await laneIn(
+    await using checkout = await laneIn(
       [BEFORE, repo({ ...BEFORE, "tests/spawns.test.ts": SPAWNS })],
       { tests: "tests/*.test.ts", installed: false, runDeadline },
     );
     const took = performance.now() - started;
 
-    expect(verdict.note).toBe("the named tests did not finish unmutated");
+    expect(checkout.verdict.note).toBe("the named tests did not finish unmutated");
     // The deadline counts from the lane's start, so the grace and a second of
     // the lane's own work bound the rest.
     expect(took).toBeLessThan(runDeadline + GRACE_MS + 1_000);
     // Whatever adopted the grandchild reaps it on its own time, so it may still
     // be listed, dead.
-    const pid = Number(await Bun.file(`${root}/grandchild.pid`).text());
+    const pid = Number(await Bun.file(`${checkout.root}/grandchild.pid`).text());
     expect((await procStat(pid))?.alive === true).toBe(false);
   });
 

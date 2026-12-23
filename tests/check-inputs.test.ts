@@ -663,10 +663,10 @@ describe("the runner a caller names, and its machine setup", () => {
   async function sealRun(fails: { update: number; install: number }) {
     const script = scriptOf(only(SEALS).step);
     expect(script).not.toMatch(/\/(sudo|apt-get|apparmor_parser|env|sleep|tee)\b/u);
-    const bin = await scratch();
-    const log = join(bin, "calls.log");
+    await using bin = await scratch();
+    const log = join(bin.root, "calls.log");
     await Bun.write(
-      join(bin, "sudo"),
+      join(bin.root, "sudo"),
       [
         "#!/bin/bash",
         '[ "$1" = -n ] || exit 97',
@@ -691,12 +691,12 @@ describe("the runner a caller names, and its machine setup", () => {
         "",
       ].join("\n"),
     );
-    await Bun.write(join(bin, "sleep"), '#!/bin/bash\necho "sleep $*" >> "$LOG"\n');
-    await chmod(join(bin, "sudo"), 0o755);
-    await chmod(join(bin, "sleep"), 0o755);
+    await Bun.write(join(bin.root, "sleep"), '#!/bin/bash\necho "sleep $*" >> "$LOG"\n');
+    await chmod(join(bin.root, "sudo"), 0o755);
+    await chmod(join(bin.root, "sleep"), 0o755);
     const proc = Bun.spawn(["/bin/bash", "-c", `set -eo pipefail\n${script}`], {
       env: {
-        PATH: bin,
+        PATH: bin.root,
         LOG: log,
         FAIL_UPDATE: String(fails.update),
         FAIL_INSTALL: String(fails.install),

@@ -79,11 +79,11 @@ interface Run {
  * code and would fail a fixture run for a reason unrelated to what it grades.
  */
 async function conformance(flaw?: Flaw): Promise<Run> {
-  const root = await materialise({ "limiter.test.ts": fixture(flaw) });
+  await using repo = await materialise({ "limiter.test.ts": fixture(flaw) });
   const proc = Bun.spawn(
     [process.execPath, "test", "--timeout", `${SPAWNED_CASE_MS}`, "limiter.test.ts"],
     {
-      cwd: root,
+      cwd: repo.root,
       env: plainly(Bun.env),
       stdout: "pipe",
       stderr: "pipe",

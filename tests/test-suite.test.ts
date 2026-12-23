@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 
 import { record } from "../.github/actions/_lib/gate.ts";
 import { BUNS } from "./buns.ts";
-import { materialise, scratch, SPAWNED_CASE_MS, type Tree } from "./tree.ts";
+import { materialise, owning, scratch, SPAWNED_CASE_MS, type Tree } from "./tree.ts";
 
 /**
  * The gate is a shell script in a composite action, so the suite runs that
@@ -49,7 +49,8 @@ const CANNOT_SEAL = "::error::the suite is run sealed in a network namespace";
  * name, so which ones it gets is a fact about `path`.
  */
 async function stepped(tree: Tree, network: string, path: string, nightly: string): Promise<Run> {
-  const root = await materialise(tree);
+  await using repo = await materialise(tree);
+  const root = await realpath(repo.root);
   const proc = Bun.spawn(["bash", "-c", STEP], {
     cwd: root,
     env: { ...process.env, PATH: path, RUNNER_TEMP: root, TEST_NETWORK: network, NIGHTLY: nightly },
@@ -255,7 +256,7 @@ describe("the sealed lane", () => {
     expect(said).toBeString();
     expect(JSON.parse(said ?? "")).toEqual({
       uid: process.getuid?.(),
-      cwd: await realpath(root),
+      cwd: root,
       path: PATH,
       marker: root,
     });
@@ -309,7 +310,8 @@ describe("the sealed lane", () => {
     ["SIGTERM", "SIGTERM"],
     ["SIGKILL", "SIGKILL"],
   ] as const)("a step ended by %s leaves nothing of its suite running", async (_how, signal) => {
-    const root = await realpath(await materialise(GRANDCHILD));
+    await using repo = await materialise(GRANDCHILD);
+    const root = await realpath(repo.root);
     const proc = Bun.spawn(["bash", "-c", STEP], {
       cwd: root,
       env: { ...process.env, RUNNER_TEMP: root, TEST_NETWORK: "", NIGHTLY: "false" },
@@ -328,20 +330,21 @@ describe("the sealed lane", () => {
  * A runner whose PATH holds no bwrap: every directory on this one that holds
  * one, stood in for by a directory of links to all it holds but that.
  */
-async function withoutBwrap(): Promise<string> {
+async function withoutBwrap(): Promise<{ readonly path: string } & AsyncDisposable> {
+  await using making = new AsyncDisposableStack();
   const entries: string[] = [];
   for (const entry of PATH.split(":")) {
     if (!(await Bun.file(join(entry, "bwrap")).exists())) {
       entries.push(entry);
       continue;
     }
-    const shadow = await scratch();
+    const { root: shadow } = making.use(await scratch());
     for (const name of await readdir(entry)) {
       if (name !== "bwrap") await symlink(join(entry, name), join(shadow, name));
     }
     entries.push(shadow);
   }
-  return entries.join(":");
+  return owning(making, { path: entries.join(":") });
 }
 
 /**
@@ -350,14 +353,15 @@ async function withoutBwrap(): Promise<string> {
  * create one, on Ubuntu 24.04 with kernel.apparmor_restrict_unprivileged_userns
  * at 1, said exactly this and exited 1 (tcs-hetzner, 2026-11-20).
  */
-async function refusedBwrap(): Promise<string> {
-  const dir = await scratch();
+async function refusedBwrap(): Promise<{ readonly path: string } & AsyncDisposable> {
+  await using making = new AsyncDisposableStack();
+  const { root: dir } = making.use(await scratch());
   await Bun.write(
     join(dir, "bwrap"),
     "#!/bin/sh\necho 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted' >&2\nexit 1\n",
   );
   await chmod(join(dir, "bwrap"), 0o755);
-  return `${dir}:${PATH}`;
+  return owning(making, { path: `${dir}:${PATH}` });
 }
 
 // What the runner lacks is named before the suite starts, rather than read
@@ -365,7 +369,8 @@ async function refusedBwrap(): Promise<string> {
 // that sets it up on a machine of the caller's own.
 describe("a runner that cannot seal", () => {
   test("with no bubblewrap is told to install it, and the suite never runs", async () => {
-    const { status, output, report } = await stepped(CLEAN, "", await withoutBwrap(), "false");
+    await using runner = await withoutBwrap();
+    const { status, output, report } = await stepped(CLEAN, "", runner.path, "false");
     expect(output).toContain(`${CANNOT_SEAL}, which needs bubblewrap on the runner`);
     expect(output).toContain("check.yml's seal-setup: true does");
     expect(report).toBeUndefined();
@@ -373,7 +378,8 @@ describe("a runner that cannot seal", () => {
   });
 
   test("whose bubblewrap is refused a namespace says so in bwrap's words, and the suite never runs", async () => {
-    const { status, output, report } = await stepped(CLEAN, "", await refusedBwrap(), "false");
+    await using runner = await refusedBwrap();
+    const { status, output, report } = await stepped(CLEAN, "", runner.path, "false");
     expect(output).toContain("bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted");
     expect(output).toContain("bwrap has to be allowed to create a user namespace");
     expect(output).toContain("check.yml's seal-setup: true writes one");

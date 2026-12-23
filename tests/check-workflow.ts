@@ -54,9 +54,9 @@ export async function ran(
   tree: Tree,
   environment: Record<string, string>,
 ): Promise<Ran> {
-  const root = await materialise(tree);
+  await using repo = await materialise(tree);
   const proc = Bun.spawn(["bash", "-c", script], {
-    cwd: root,
+    cwd: repo.root,
     env: { ...process.env, ...environment },
     stdout: "pipe",
     stderr: "pipe",

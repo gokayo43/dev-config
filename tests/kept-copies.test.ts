@@ -58,17 +58,17 @@ describe("a copy that is being made", () => {
   test.each(["ha", "half and the rest"])(
     "is never handed to a later run where its maker was killed having written %p",
     async (written) => {
-      const folder = await scratch();
-      await using maker = child(folder, written, "stop");
+      await using folder = await scratch();
+      await using maker = child(folder.root, written, "stop");
       expect(await heard(maker.running.stdout, 1)).toEqual(["made"]);
       maker.running.kill("SIGKILL");
       await maker.running.exited;
 
-      const { copy, made } = await copyOf(folder, "x");
+      const { copy, made } = await copyOf(folder.root, "x");
       expect(made).toBe(true);
       expect(await readFile(copy.path, "utf8")).toBe("x");
       await copy[Symbol.asyncDispose]();
-      expect(await copiesIn(folder)).toEqual([fileOf("x")]);
+      expect(await copiesIn(folder.root)).toEqual([fileOf("x")]);
     },
   );
 
@@ -77,57 +77,63 @@ describe("a copy that is being made", () => {
   // being made, one that takes the file of a run at work, and none at all.
   test("leaves its file to a killed maker for an hour, and no longer", async () => {
     using _ = { [Symbol.dispose]: () => void setSystemTime() };
-    const folder = await scratch();
-    await using maker = child(folder, "ha", "stop");
+    await using folder = await scratch();
+    await using maker = child(folder.root, "ha", "stop");
     await heard(maker.running.stdout, 1);
     maker.running.kill("SIGKILL");
     await maker.running.exited;
-    const left = await readdir(folder);
+    const left = await readdir(folder.root);
     expect(left).toHaveLength(1);
 
-    const { copy: soon } = await copyOf(folder, "y");
+    const { copy: soon } = await copyOf(folder.root, "y");
     await soon[Symbol.asyncDispose]();
-    expect((await readdir(folder)).toSorted()).toEqual([...left, fileOf("y")].toSorted());
+    expect((await readdir(folder.root)).toSorted()).toEqual([...left, fileOf("y")].toSorted());
 
     setSystemTime(Date.now() + HOUR_MS + 60_000);
-    const { copy: later } = await copyOf(folder, "z");
+    const { copy: later } = await copyOf(folder.root, "z");
     await later[Symbol.asyncDispose]();
-    expect((await readdir(folder)).toSorted()).toEqual([fileOf("y"), fileOf("z")].toSorted());
+    expect((await readdir(folder.root)).toSorted()).toEqual([fileOf("y"), fileOf("z")].toSorted());
   });
 
   // Both have found no copy before either is done. Kills a run that fails or
   // replaces the kept copy where another one was first, and one that waits.
   test("is each run's own where two make it at once, and the first one done keeps it", async () => {
-    const folder = await scratch();
+    await using folder = await scratch();
     const filled = Promise.withResolvers<void>();
     const go = Promise.withResolvers<void>();
-    const late = heldCopy({ folder, what: "x", name: async () => hashOf("x") }, async (path) => {
-      await writeFile(path, "of the late one");
-      filled.resolve();
-      await go.promise;
-    });
+    const late = heldCopy(
+      { folder: folder.root, what: "x", name: async () => hashOf("x") },
+      async (path) => {
+        await writeFile(path, "of the late one");
+        filled.resolve();
+        await go.promise;
+      },
+    );
     await filled.promise;
-    await using early = child(folder, "of the early one");
+    await using early = child(folder.root, "of the early one");
     expect(await new Response(early.running.stdout).text()).toBe("made\nof the early one\n");
     go.resolve();
     const held = await late;
     expect(await readFile(held.path, "utf8")).toBe("of the late one");
     await held[Symbol.asyncDispose]();
-    expect(await readdir(folder)).toEqual([fileOf("x")]);
-    expect(await readFile(join(folder, fileOf("x")), "utf8")).toBe("of the early one");
+    expect(await readdir(folder.root)).toEqual([fileOf("x")]);
+    expect(await readFile(join(folder.root, fileOf("x")), "utf8")).toBe("of the early one");
   });
 
   // Kills a copy that is kept under the name of inputs it was not built from.
   test("is this run's alone where its inputs changed meanwhile", async () => {
-    const folder = await scratch();
+    await using folder = await scratch();
     let name = hashOf("before");
-    const copy = await heldCopy({ folder, what: "x", name: async () => name }, async (path) => {
-      await writeFile(path, "made");
-      name = hashOf("after");
-    });
+    const copy = await heldCopy(
+      { folder: folder.root, what: "x", name: async () => name },
+      async (path) => {
+        await writeFile(path, "made");
+        name = hashOf("after");
+      },
+    );
     expect(await readFile(copy.path, "utf8")).toBe("made");
     await copy[Symbol.asyncDispose]();
-    expect(await readdir(folder)).toEqual([]);
+    expect(await readdir(folder.root)).toEqual([]);
   });
 });
 
@@ -135,9 +141,9 @@ describe("a copy that is being made", () => {
 // Only a mount is read-only to every user, so the process has one of its own.
 // Kills a clean-up of a file that was never made, whose own refusal hides that.
 test("a folder on a read-only disk is refused as one that cannot keep a copy", async () => {
-  const folder = await scratch();
-  const readOnly = ["bwrap", "--dev-bind", "/", "/", "--ro-bind", folder, folder, "--"];
-  await using refused = child(folder, "text", "", readOnly);
+  await using folder = await scratch();
+  const readOnly = ["bwrap", "--dev-bind", "/", "/", "--ro-bind", folder.root, folder.root, "--"];
+  await using refused = child(folder.root, "text", "", readOnly);
   const said = await new Response(refused.running.stderr).text();
   expect(await refused.running.exited).toBe(1);
   expect(said).toMatch(/^CannotKeep: EROFS/m);
@@ -147,7 +153,7 @@ test("a folder on a read-only disk is refused as one that cannot keep a copy", a
 // recognised by its ending alone, as a copy or as a run's own.
 test("a folder's other files are left alone", async () => {
   using _ = { [Symbol.dispose]: () => void setSystemTime() };
-  const folder = await scratch();
+  await using folder = await scratch();
   const short = "a".repeat(63);
   const foreign = [
     `${short}.copy`,
@@ -156,11 +162,11 @@ test("a folder's other files are left alone", async () => {
     `${short}.${"0".repeat(16)}.run`,
     `${hashOf("x")}.run`,
   ];
-  for (const file of foreign) await writeFile(join(folder, file), "of another");
+  for (const file of foreign) await writeFile(join(folder.root, file), "of another");
   setSystemTime(Date.now() + 2 * HOUR_MS);
-  const { copy } = await copyOf(folder, "x");
+  const { copy } = await copyOf(folder.root, "x");
   await copy[Symbol.asyncDispose]();
-  expect((await readdir(folder)).toSorted()).toEqual([...foreign, fileOf("x")].toSorted());
+  expect((await readdir(folder.root)).toSorted()).toEqual([...foreign, fileOf("x")].toSorted());
 });
 
 describe("the copies a folder keeps", () => {
@@ -185,19 +191,19 @@ describe("the copies a folder keeps", () => {
     using _ = { [Symbol.dispose]: () => void setSystemTime() };
     await check(
       asyncProperty(array(constantFrom(...NAMES), { maxLength: 16 }), async (starts) => {
-        const folder = await scratch();
+        await using folder = await scratch();
         const now = Date.now();
         await using staying = new AsyncDisposableStack();
         const made: boolean[] = [];
         const taken: string[] = [];
         for (const [index, name] of starts.entries()) {
           setSystemTime(now - (starts.length - index) * HOUR_MS);
-          const got = await copyOf(folder, name);
+          const got = await copyOf(folder.root, name);
           setSystemTime();
           made.push(got.made);
           taken.push(staying.use(got.copy).path);
           const rule = kept(starts.slice(0, index + 1));
-          expect(await copiesIn(folder)).toEqual(rule.names.map(fileOf).toSorted());
+          expect(await copiesIn(folder.root)).toEqual(rule.names.map(fileOf).toSorted());
           expect(made).toEqual(rule.made);
         }
         const held = await Promise.all(taken.map(async (path) => await readFile(path, "utf8")));

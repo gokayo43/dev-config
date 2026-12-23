@@ -49,10 +49,10 @@ interface Ran {
 }
 
 async function run(body: string, environment: Record<string, string> = {}): Promise<Ran> {
-  const root = await materialise({ "budget.test.ts": body });
-  await symlink(NODE_MODULES, join(root, "node_modules"));
+  await using repo = await materialise({ "budget.test.ts": body });
+  await symlink(NODE_MODULES, join(repo.root, "node_modules"));
   const proc = Bun.spawn(["bun", "test", "--timeout", `${SPAWNED_CASE_MS}`], {
-    cwd: root,
+    cwd: repo.root,
     env: { ...plainly(process.env), ...environment },
     stdout: "pipe",
     stderr: "pipe",

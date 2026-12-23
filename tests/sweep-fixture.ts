@@ -726,15 +726,15 @@ export async function sweeping(
   specs: Readonly<Record<string, string>>,
   run: Run = {},
 ): Promise<Map<string, Outcome>> {
-  const root = await materialise({
+  await using repo = await materialise({
     "playwright.config.ts": configWith(run.use ?? {}, run.repeatEach ?? 1),
     ...specs,
   });
-  await install(root);
-  const output = join(root, "results");
+  await install(repo.root);
+  const output = join(repo.root, "results");
   const { E2E_VIDEO: _left, ...inherited } = plainly(Bun.env);
 
-  const collected = await playwrightRun(root, ["--output", output], {
+  const collected = await playwrightRun(repo.root, ["--output", output], {
     ...inherited,
     SWEEP_ORIGIN: origin,
     ...run.env,

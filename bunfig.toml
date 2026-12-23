@@ -23,9 +23,15 @@ exact = true
 [test]
 # What a run inherits from whoever started it, which under a git hook includes
 # the repository that hook is acting on: tests/git-free-environment.ts. Then
-# the repair of `toMatchObject` that docs/exports/to-match-object.md asks every
-# repo to load, by name here because this package is not in its own node_modules.
-preload = ["./tests/git-free-environment.ts", "@gokayo43/dev-config/to-match-object"]
+# the folder the fixtures lie in, which is cleared before a run and checked after
+# it: tests/fixture-folder.ts. Then the repair of `toMatchObject` that
+# docs/exports/to-match-object.md asks every repo to load, by name here because
+# this package is not in its own node_modules.
+preload = [
+  "./tests/git-free-environment.ts",
+  "./tests/fixture-folder.ts",
+  "@gokayo43/dev-config/to-match-object",
+]
 # A floor, not a target: it catches "shipped without tests", it is not something
 # to chase. Bun exits non-zero on a breach WITHOUT printing why — a `bun test`
 # that reports every test passing and still fails is this — and it applies the
@@ -98,9 +104,9 @@ coverageSkipTestFiles = true
 # `tests/request-timing-trpc.test.ts` and
 # `tests/request-timing-tanstack-start.test.ts`.
 #
-# `**/gate-fixtures-*/**` — the scratch trees `tests/tree.ts` writes under the
-# temp directory, whose route files the route-tree check's own cases load for
-# the same reason. They are what a case reads, not code of this repo.
+# `.test-scratch/**` — the scratch trees `tests/tree.ts` writes, whose route
+# files the route-tree check's own cases load for the same reason. They are what
+# a case reads, not code of this repo.
 #
 # `dev-server-derive.ts` and `dev-server-registry.ts` are deliberately NOT here:
 # what can be answered without a machine, and the registry's file store, were
@@ -116,5 +122,5 @@ coveragePathIgnorePatterns = [
   "request-timing-report.ts",
   "duplicate-code.ts",
   "tests/request-timing-*-app/**",
-  "**/gate-fixtures-*/**",
+  ".test-scratch/**",
 ]

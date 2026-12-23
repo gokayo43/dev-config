@@ -16,7 +16,7 @@ import { describe, expect, test } from "bun:test";
 import { chmod, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { join } from "node:path";
 
-import { scratch } from "./tree.ts";
+import { type Fixture, owning, scratch } from "./tree.ts";
 
 const SCRIPT = new URL("../.github/actions/build/build.sh", import.meta.url).pathname;
 
@@ -39,7 +39,7 @@ const BUILD = [
   `exit "$BUILD_EXIT"`,
 ].join("\n");
 
-interface Runner {
+interface Runner extends AsyncDisposable {
   /** The runner's tool cache, which outlives every workspace. */
   readonly tools: string;
   /** What each build said about the cache it found, in order. */
@@ -47,20 +47,22 @@ interface Runner {
 }
 
 async function runner(): Promise<Runner> {
-  const root = await scratch();
-  return { tools: join(root, "tools"), log: join(root, "build.log") };
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await scratch());
+  return owning(making, { tools: join(root, "tools"), log: join(root, "build.log") });
 }
 
 /** A checkout as the runner leaves it before the build: the tracked files and no build output. */
-async function workspace(lockfile: string | null): Promise<string> {
-  const root = await scratch();
+async function workspace(lockfile: string | null): Promise<Fixture> {
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await scratch());
   await Bun.write(
     join(root, "package.json"),
     JSON.stringify({ scripts: { build: "sh build.sh" } }),
   );
   await Bun.write(join(root, "build.sh"), BUILD);
   if (lockfile !== null) await Bun.write(join(root, "bun.lock"), lockfile);
-  return root;
+  return owning(making, { root });
 }
 
 interface Run {
@@ -77,9 +79,9 @@ interface Options {
   readonly env: Record<string, string>;
 }
 
-async function build(
-  at: Runner,
+async function buildIn(
   cwd: string,
+  at: Runner,
   cache: string,
   { exit = 0, output = "built", env = {} }: Partial<Options> = {},
 ): Promise<Run> {
@@ -104,6 +106,17 @@ async function build(
     proc.exited,
   ]);
   return { exitCode, output: stdout + stderr };
+}
+
+/** The step in a checkout of its own, which is gone when it returns, as a job's workspace is. */
+async function build(
+  at: Runner,
+  lockfile: string | null,
+  cache: string,
+  options?: Partial<Options>,
+): Promise<Run> {
+  await using checkout = await workspace(lockfile);
+  return await buildIn(checkout.root, at, cache, options);
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -155,11 +168,15 @@ async function snapshot(root: string): Promise<Record<string, string>> {
  * whenever the destination matches: after the copy for `cp`, so what it wrote
  * stays, and before the move for `mv`, so the move never happens.
  */
-async function killing(tool: "cp" | "mv", destination: string): Promise<Record<string, string>> {
+async function killing(
+  tool: "cp" | "mv",
+  destination: string,
+): Promise<{ readonly env: Record<string, string> } & AsyncDisposable> {
   const real = Bun.which(tool);
   if (real === null) throw new Error(`no ${tool} on PATH to put a shim in front of`);
   const kill = 'for into; do :; done; case "$into" in $KILL_ON) kill -9 0 ;; esac';
-  const bin = join(await scratch(), "bin");
+  await using making = new AsyncDisposableStack();
+  const { root: bin } = making.use(await scratch());
   await Bun.write(
     join(bin, tool),
     ["#!/bin/sh", ...(tool === "cp" ? [`${real} "$@"`, kill] : [kill, `exec ${real} "$@"`])].join(
@@ -167,12 +184,9 @@ async function killing(tool: "cp" | "mv", destination: string): Promise<Record<s
     ),
   );
   await chmod(join(bin, tool), 0o755);
-  return { PATH: `${bin}:${process.env["PATH"] ?? ""}`, KILL_ON: destination };
-}
-
-/** Gives the owner write access back, so the suite's cleanup can delete what a sealed build left. */
-async function unseal(...roots: string[]): Promise<void> {
-  await Promise.all(roots.map((root) => Bun.spawn(["chmod", "-R", "u+w", root]).exited));
+  return owning(making, {
+    env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, KILL_ON: destination },
+  });
 }
 
 const LOCK = "lockfile one\n";
@@ -181,8 +195,8 @@ describe("the store between runs", () => {
   // Wrong implementation: a save that is never written, or written somewhere
   // the next restore does not look.
   test("a cold run builds without a cache and saves the path under the lockfile's key", async () => {
-    const at = await runner();
-    const run = await build(at, await workspace(LOCK), CACHED);
+    await using at = await runner();
+    const run = await build(at, LOCK, CACHED);
 
     expect(run.exitCode).toBe(0);
     expect(await seen(at)).toEqual(["cold"]);
@@ -195,9 +209,9 @@ describe("the store between runs", () => {
   // Wrong implementations: a restore that runs after the build, and a key
   // derived from anything but the lockfile, such as the workspace's path.
   test("a second run with the same lockfile builds on the first run's cache", async () => {
-    const at = await runner();
-    await build(at, await workspace(LOCK), CACHED);
-    const run = await build(at, await workspace(LOCK), CACHED, { output: "second" });
+    await using at = await runner();
+    await build(at, LOCK, CACHED);
+    const run = await build(at, LOCK, CACHED, { output: "second" });
 
     expect(run.exitCode).toBe(0);
     expect(await seen(at)).toEqual(["cold", "warm:built"]);
@@ -206,10 +220,10 @@ describe("the store between runs", () => {
   // Wrong implementation: no eviction, so every lockfile the repository ever
   // had keeps a whole build cache on the runner's disk.
   test("a changed lockfile builds cold and leaves only its own key", async () => {
-    const at = await runner();
-    await build(at, await workspace(LOCK), CACHED);
+    await using at = await runner();
+    await build(at, LOCK, CACHED);
     const changed = "lockfile two\n";
-    const run = await build(at, await workspace(changed), CACHED);
+    const run = await build(at, changed, CACHED);
 
     expect(run.exitCode).toBe(0);
     expect(await seen(at)).toEqual(["cold", "cold"]);
@@ -221,11 +235,11 @@ describe("the store between runs", () => {
   // this repository's store, which empties every other repository's cache on
   // the runner.
   test("the eviction leaves another repository's cache alone", async () => {
-    const at = await runner();
+    await using at = await runner();
     const other = { GITHUB_REPOSITORY: "owner/other" };
-    await build(at, await workspace("theirs\n"), CACHED, { output: "theirs", env: other });
-    await build(at, await workspace(LOCK), CACHED);
-    await build(at, await workspace("theirs\n"), CACHED, { env: other });
+    await build(at, "theirs\n", CACHED, { output: "theirs", env: other });
+    await build(at, LOCK, CACHED);
+    await build(at, "theirs\n", CACHED, { env: other });
 
     expect(await seen(at)).toEqual(["cold", "cold", "warm:theirs"]);
   });
@@ -233,10 +247,10 @@ describe("the store between runs", () => {
   // Wrong implementation: a save before the build, or one that runs whatever
   // the build answered, which files a broken build's output for the next run.
   test("a failed build fails the step and leaves the store as it was", async () => {
-    const at = await runner();
-    await build(at, await workspace(LOCK), CACHED);
+    await using at = await runner();
+    await build(at, LOCK, CACHED);
     const before = await snapshot(at.tools);
-    const run = await build(at, await workspace(LOCK), CACHED, { exit: 1, output: "broken" });
+    const run = await build(at, LOCK, CACHED, { exit: 1, output: "broken" });
 
     expect(run.exitCode).not.toBe(0);
     expect(await seen(at)).toEqual(["cold", "warm:built"]);
@@ -246,18 +260,18 @@ describe("the store between runs", () => {
   // Wrong implementation: a move into the store, which leaves a job that
   // starts the built app afterwards without the cache Next writes under.
   test("the workspace keeps the cached path after the save", async () => {
-    const at = await runner();
-    const checkout = await workspace(LOCK);
-    await build(at, checkout, CACHED);
+    await using at = await runner();
+    await using checkout = await workspace(LOCK);
+    await buildIn(checkout.root, at, CACHED);
 
-    expect(await readFile(join(checkout, CACHED, "marker"), "utf8")).toBe("built\n");
+    expect(await readFile(join(checkout.root, CACHED, "marker"), "utf8")).toBe("built\n");
   });
 
   // Wrong implementation: a save that fails, or stops, at a path this build
   // did not write, which is why that path comes first.
   test("a path the build never wrote is reported and the paths after it are saved", async () => {
-    const at = await runner();
-    const run = await build(at, await workspace(LOCK), `\n.turbo/cache\n\n${CACHED}\n`);
+    await using at = await runner();
+    const run = await build(at, LOCK, `\n.turbo/cache\n\n${CACHED}\n`);
 
     expect(run.exitCode).toBe(0);
     expect(run.output).toContain(".turbo/cache not written by this build");
@@ -268,9 +282,9 @@ describe("the store between runs", () => {
   // all, which a YAML block keeps at the end of a line and nobody sees: the
   // build writes `.next/cache` and the script looks for `.next/cache  `.
   test("whitespace around a path is not part of it", async () => {
-    const at = await runner();
-    await build(at, await workspace(LOCK), `  ${CACHED}  `);
-    await build(at, await workspace(LOCK), `  ${CACHED}  `);
+    await using at = await runner();
+    await build(at, LOCK, `  ${CACHED}  `);
+    await build(at, LOCK, `  ${CACHED}  `);
 
     expect(await seen(at)).toEqual(["cold", "warm:built"]);
   });
@@ -280,18 +294,16 @@ describe("a save that never finished", () => {
   // Wrong implementation: a save written straight into the directory the next
   // restore reads, so a run killed half way leaves part of a cache there.
   test("killed while copying, the previous save is what the next run restores", async () => {
-    const at = await runner();
-    await build(at, await workspace(LOCK), CACHED);
+    await using at = await runner();
+    await build(at, LOCK, CACHED);
     const before = await snapshot(storeOf(at));
 
-    const killed = await build(at, await workspace(LOCK), CACHED, {
-      output: "half",
-      env: await killing("cp", `${storeOf(at)}/*`),
-    });
+    await using shim = await killing("cp", `${storeOf(at)}/*`);
+    const killed = await build(at, LOCK, CACHED, { output: "half", env: shim.env });
     expect(killed.exitCode).not.toBe(0);
     expect(await snapshot(storeOf(at))).toMatchObject(before);
 
-    await build(at, await workspace(LOCK), CACHED);
+    await build(at, LOCK, CACHED);
     expect(await seen(at)).toEqual(["cold", "warm:built", "warm:built"]);
     expect(await readdir(storeOf(at))).toHaveLength(2);
   });
@@ -300,16 +312,17 @@ describe("a save that never finished", () => {
   // the new one takes its place, so a kill between the two steps leaves no
   // cache at all and the next save's eviction deletes a good one.
   test("killed just before the new save takes over, the previous one still serves", async () => {
-    const at = await runner();
-    await build(at, await workspace(LOCK), CACHED);
+    await using at = await runner();
+    await build(at, LOCK, CACHED);
 
-    const killed = await build(at, await workspace(LOCK), CACHED, {
+    await using shim = await killing("mv", `${storeOf(at)}/current`);
+    const killed = await build(at, LOCK, CACHED, {
       output: "complete but never live",
-      env: await killing("mv", `${storeOf(at)}/current`),
+      env: shim.env,
     });
     expect(killed.exitCode).not.toBe(0);
 
-    await build(at, await workspace(LOCK), CACHED);
+    await build(at, LOCK, CACHED);
     expect(await seen(at)).toEqual(["cold", "warm:built", "warm:built"]);
     expect(await readdir(storeOf(at))).toHaveLength(2);
   });
@@ -327,16 +340,16 @@ describe("a store that fails", () => {
   // copy in the workspace, so the build runs on part of a cache. The file
   // nobody may read sits beside the marker, which cp copies regardless.
   test("a cache the restore cannot read is dropped and the build runs cold", async () => {
-    const at = await runner();
-    await build(at, await workspace(LOCK), CACHED);
+    await using at = await runner();
+    await build(at, LOCK, CACHED);
     const unreadable = join(storeOf(at), await live(at), CACHED, "unreadable");
     await Bun.write(unreadable, "private\n");
     await chmod(unreadable, 0o000);
 
-    const run = await build(at, await workspace(LOCK), CACHED, { output: "rebuilt" });
+    const run = await build(at, LOCK, CACHED, { output: "rebuilt" });
     expect(run.exitCode).toBe(0);
     expect(run.output).toContain("::warning::");
-    await build(at, await workspace(LOCK), CACHED);
+    await build(at, LOCK, CACHED);
     expect(await seen(at)).toEqual(["cold", "cold", "warm:rebuilt"]);
   });
 
@@ -344,14 +357,14 @@ describe("a store that fails", () => {
   // read in place, so every run until a save succeeds warns about it again;
   // a build that fails as well is what keeps a save from replacing it.
   test("a cache the restore could not read is gone even when the build fails", async () => {
-    const at = await runner();
-    await build(at, await workspace(LOCK), CACHED);
+    await using at = await runner();
+    await build(at, LOCK, CACHED);
     const unreadable = join(storeOf(at), await live(at), CACHED, "unreadable");
     await Bun.write(unreadable, "private\n");
     await chmod(unreadable, 0o000);
 
-    await build(at, await workspace(LOCK), CACHED, { exit: 1 });
-    const next = await build(at, await workspace(LOCK), CACHED);
+    await build(at, LOCK, CACHED, { exit: 1 });
+    const next = await build(at, LOCK, CACHED);
     expect(next.exitCode).toBe(0);
     expect(next.output).not.toContain("::warning::");
     expect(await seen(at)).toEqual(["cold", "cold", "cold"]);
@@ -360,16 +373,16 @@ describe("a store that fails", () => {
   // Wrong implementation: a save whose failure fails the step, which makes a
   // build that passed red for a reason that is not the build.
   test("a save that cannot copy warns, passes, and leaves the previous save live", async () => {
-    const at = await runner();
-    await build(at, await workspace(LOCK), CACHED);
+    await using at = await runner();
+    await build(at, LOCK, CACHED);
 
-    const run = await build(at, await workspace(LOCK), CACHED, {
+    const run = await build(at, LOCK, CACHED, {
       output: "unsaved",
       env: { BUILD_UNREADABLE: "1" },
     });
     expect(run.exitCode).toBe(0);
     expect(run.output).toContain("::warning::");
-    await build(at, await workspace(LOCK), CACHED);
+    await build(at, LOCK, CACHED);
     expect(await seen(at)).toEqual(["cold", "warm:built", "warm:built"]);
     expect(await readdir(storeOf(at))).toHaveLength(2);
   });
@@ -378,20 +391,14 @@ describe("a store that fails", () => {
   // a build tool wrote (cp -a keeps its mode), which fails a passing build and
   // leaves one more cache on the disk every run.
   test("a read-only directory in the cache is carried and evicted like any other", async () => {
-    const at = await runner();
+    await using at = await runner();
     const sealed = { BUILD_SEALED: "1" };
-    const checkouts = [await workspace(LOCK), await workspace(LOCK), await workspace(LOCK)];
-    try {
-      const runs = [];
-      for (const checkout of checkouts)
-        runs.push(await build(at, checkout, CACHED, { env: sealed }));
+    const runs = [];
+    for (let run = 0; run < 3; run++) runs.push(await build(at, LOCK, CACHED, { env: sealed }));
 
-      expect(runs.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0]);
-      expect(await seen(at)).toEqual(["cold", "warm:built", "warm:built"]);
-      expect(await readdir(storeOf(at))).toHaveLength(2);
-    } finally {
-      await unseal(at.tools, ...checkouts);
-    }
+    expect(runs.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0]);
+    expect(await seen(at)).toEqual(["cold", "warm:built", "warm:built"]);
+    expect(await readdir(storeOf(at))).toHaveLength(2);
   });
 });
 
@@ -403,8 +410,8 @@ describe("what runs without a store", () => {
     ["with a lockfile", LOCK],
     ["without a lockfile", null],
   ])("an empty cache builds %s and makes no store", async (_, lockfile) => {
-    const at = await runner();
-    const run = await build(at, await workspace(lockfile), "");
+    await using at = await runner();
+    const run = await build(at, lockfile, "");
 
     expect(run.exitCode).toBe(0);
     expect(await seen(at)).toEqual(["cold"]);
@@ -431,8 +438,8 @@ describe("what the caller's own input refuses", () => {
     ["a path inside one named after it", `${CACHED}\n.next`, LOCK],
     ["no lockfile to key on", CACHED, null],
   ])("%s is refused before the build runs", async (_, cache, lockfile) => {
-    const at = await runner();
-    const run = await build(at, await workspace(lockfile), cache);
+    await using at = await runner();
+    const run = await build(at, lockfile, cache);
 
     expect(run.exitCode).toBe(1);
     expect(run.output).toContain("::error::");

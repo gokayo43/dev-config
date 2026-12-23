@@ -8,7 +8,7 @@ import {
   RUN_DEADLINE_MS,
   UNFINISHED,
 } from "../.github/actions/mutation-lane/mutation-lane.ts";
-import { git, history, type Tree } from "./tree.ts";
+import { type Fixture, git, history, owning, type Tree } from "./tree.ts";
 
 /**
  * Stryker resolves its runner plugin, and `bun test` its own imports, out of
@@ -126,21 +126,20 @@ export function laneInput(root: string, given: Partial<Omit<Input, "root">> = {}
 }
 
 export async function lane(trees: readonly Tree[], run: Run = {}): Promise<Verdict> {
-  return (await laneIn(trees, run)).verdict;
+  await using checkout = await laneIn(trees, run);
+  return checkout.verdict;
 }
 
 /** The same run, with the checkout it worked in — for a case about what it left there. */
 export async function laneIn(
   trees: readonly Tree[],
   { installed = true, configured = [], ...given }: Run = {},
-): Promise<{ verdict: Verdict; root: string }> {
-  const { root } = await history(...trees);
+): Promise<{ verdict: Verdict } & Fixture> {
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await history(...trees));
   if (installed) await symlink(NODE_MODULES, join(root, "node_modules"));
   for (const [name, value] of configured) await git(root, ["config", "--local", name, value]);
-  return {
-    verdict: await mutationLane(laneInput(root, given)),
-    root,
-  };
+  return owning(making, { verdict: await mutationLane(laneInput(root, given)), root });
 }
 
 /**

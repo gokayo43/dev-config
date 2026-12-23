@@ -379,7 +379,7 @@ describe("a repository built from a list of trees", () => {
   }
 
   test("ends at the last tree given", async () => {
-    const repo = await history(A, B);
+    await using repo = await history(A, B);
     expect(await treeAt(repo.root, "HEAD")).toEqual(["b.txt"]);
   });
 
@@ -388,7 +388,7 @@ describe("a repository built from a list of trees", () => {
   // so the third argument here wrote nothing and committed B's tree a second
   // time. Every case built on it would have been grading the wrong tree.
   test("including a tree it has already been given", async () => {
-    const repo = await history(A, B, A);
+    await using repo = await history(A, B, A);
 
     expect(await treeAt(repo.root, "HEAD")).toEqual(["a.txt"]);
     expect(await treeAt(repo.root, repo.revs[1] ?? "")).toEqual(["b.txt"]);
@@ -396,7 +396,7 @@ describe("a repository built from a list of trees", () => {
   });
 
   test("and a commit that changes nothing is still a commit", async () => {
-    const repo = await history(A, A);
+    await using repo = await history(A, A);
 
     expect(repo.revs).toHaveLength(2);
     expect(repo.revs[0]).not.toBe(repo.revs[1]);

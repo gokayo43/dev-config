@@ -146,19 +146,19 @@ async function ran({
             typeof fuzz === "string" ? fuzz : JSON.stringify(fuzz),
         }),
   };
-  const root = await materialise(tree);
-  await chmod(join(root, "gh"), 0o755);
+  await using repo = await materialise(tree);
+  await chmod(join(repo.root, "gh"), 0o755);
 
   const proc = Bun.spawn(["bash", "-c", SCRIPT], {
-    cwd: root,
+    cwd: repo.root,
     env: {
       ...process.env,
-      PATH: `${root}:${process.env["PATH"] ?? ""}`,
-      RUNNER_TEMP: root,
-      GH_LOG: join(root, "gh.log"),
-      ISSUES_JSON: join(root, "issues.json"),
-      JOBS_JSON: join(root, "jobs.json"),
-      WROTE_JSON: join(root, "wrote.json"),
+      PATH: `${repo.root}:${process.env["PATH"] ?? ""}`,
+      RUNNER_TEMP: repo.root,
+      GH_LOG: join(repo.root, "gh.log"),
+      ISSUES_JSON: join(repo.root, "issues.json"),
+      JOBS_JSON: join(repo.root, "jobs.json"),
+      WROTE_JSON: join(repo.root, "wrote.json"),
       GITHUB_SERVER_URL: "https://github.com",
       GITHUB_REPOSITORY: "gokayo43/fixture",
       GITHUB_RUN_ID: "4242",
@@ -175,7 +175,7 @@ async function ran({
     new Response(proc.stderr).text(),
   ]);
   const status = await proc.exited;
-  const logged = Bun.file(join(root, "gh.log"));
+  const logged = Bun.file(join(repo.root, "gh.log"));
   const log = (await logged.exists()) ? await logged.text() : "";
   return {
     status,

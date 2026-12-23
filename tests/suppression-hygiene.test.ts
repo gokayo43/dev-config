@@ -14,7 +14,8 @@ const CLEAN: Tree = {
 };
 
 async function hygiene(tree: Tree): Promise<string[]> {
-  return (await suppressionHygiene(await materialise(tree))).map(
+  await using repo = await materialise(tree);
+  return (await suppressionHygiene(repo.root)).map(
     ({ file, message }) => `${file ?? ""}: ${message}`,
   );
 }

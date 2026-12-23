@@ -15,7 +15,7 @@ import {
 } from "../request-timing-conformance.ts";
 import { type Adoption, DB_WAITS, PATTERN, presetServer } from "./request-timing-fixture.ts";
 import { APP } from "./request-timing-next-fixture.ts";
-import { scratch } from "./tree.ts";
+import { owning, scratch } from "./tree.ts";
 
 const conforms = async (adoption: Adoption) => {
   await using server = presetServer(adoption);
@@ -76,10 +76,14 @@ const routeFile = (pattern?: string) =>
       ].join("\n");
 
 /** An `app` directory of the route files `files` names, under a scratch root. */
-async function appTree(files: Readonly<Record<string, string>>): Promise<string> {
-  const app = join(await scratch(), "app");
+async function appTree(
+  files: Readonly<Record<string, string>>,
+): Promise<{ readonly app: string } & AsyncDisposable> {
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await scratch());
+  const app = join(root, "app");
   for (const [path, contents] of Object.entries(files)) await Bun.write(join(app, path), contents);
-  return app;
+  return owning(making, { app });
 }
 
 /** Every route file a tree that passes holds: a group, an escaped underscore, a dynamic segment, a private folder and a build directory. */
@@ -96,7 +100,8 @@ describe("the conformance kit's route-tree check", () => {
   test("passes the Next.js fixture app", () => requestTimingRoutesConform(join(APP, "app")));
 
   test("passes every way Next.js routes a file, and skips what it routes nothing from", async () => {
-    await requestTimingRoutesConform(await appTree(PASSING));
+    await using tree = await appTree(PASSING);
+    await requestTimingRoutesConform(tree.app);
   });
 
   const failing: [string, string, string, string][] = [
@@ -131,9 +136,9 @@ describe("the conformance kit's route-tree check", () => {
   ];
   for (const [wrong, file, contents, problem] of failing) {
     test(`fails ${wrong}, naming the file`, async () => {
-      const app = await appTree({ ...PASSING, [file]: contents });
-      const checked = requestTimingRoutesConform(app);
-      await expect(checked).rejects.toThrow(`${join(app, file)}: ${problem}`);
+      await using tree = await appTree({ ...PASSING, [file]: contents });
+      const checked = requestTimingRoutesConform(tree.app);
+      await expect(checked).rejects.toThrow(`${join(tree.app, file)}: ${problem}`);
     });
   }
 });

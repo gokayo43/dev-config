@@ -61,13 +61,13 @@ async function drive(scenario: Scenario): Promise<Driven> {
     ...(snapshot === undefined ? {} : { [SNAPSHOT]: text(snapshot) }),
   });
 
-  const { root, revs } = await history(tree(scenario.at), tree(scenario.committed));
+  await using repo = await history(tree(scenario.at), tree(scenario.committed));
   if (scenario.working !== undefined) {
-    await Bun.write(join(root, SNAPSHOT), text(scenario.working));
+    await Bun.write(join(repo.root, SNAPSHOT), text(scenario.working));
   }
-  const evidence = join(root, "evidence.json");
+  const evidence = join(repo.root, "evidence.json");
   const verdict = await routeCompat({
-    root,
+    root: repo.root,
     // A push with no `before`, which is where `baseRevision` takes the parent
     // commit — the same statement about this checkout as a pull request's merge
     // base, and the one a fixture can make without a remote.
@@ -76,7 +76,11 @@ async function drive(scenario: Scenario): Promise<Driven> {
     retire: allowlistFrom(scenario.retire ?? "", "route-retire"),
     evidence,
   });
-  return { verdict, at: (revs[0] ?? "").slice(0, 7), evidence: await Bun.file(evidence).text() };
+  return {
+    verdict,
+    at: (repo.revs[0] ?? "").slice(0, 7),
+    evidence: await Bun.file(evidence).text(),
+  };
 }
 
 async function problems(scenario: Scenario): Promise<string[]> {
@@ -155,7 +159,7 @@ describe("the snapshot the app keeps honest", () => {
   // so a worktree comparison is permanently red with no edit that could clear
   // it. Blob against blob is a comparison a repo can actually satisfy.
   test("a checkout that rewrites line endings is not a difference", async () => {
-    const { root } = await history(
+    await using repo = await history(
       {
         ".gitattributes": "* text eol=crlf\n",
         "package.json": JSON.stringify({ name: "fixture", lifecycle: "dev" }),
@@ -169,13 +173,13 @@ describe("the snapshot the app keeps honest", () => {
     );
     // What a checkout under that attribute leaves on disk, which is what the
     // gate must not be reading.
-    await Bun.write(join(root, SNAPSHOT), snapshotOf(SERVED).replaceAll("\n", "\r\n"));
+    await Bun.write(join(repo.root, SNAPSHOT), snapshotOf(SERVED).replaceAll("\n", "\r\n"));
     const verdict = await routeCompat({
-      root,
+      root: repo.root,
       event: { baseRef: "", before: "" },
       served: SERVED,
       retire: allowlistFrom("", "route-retire"),
-      evidence: join(root, "evidence.json"),
+      evidence: join(repo.root, "evidence.json"),
     });
     expect(verdict.problems).toEqual([]);
   });
@@ -366,13 +370,13 @@ describe("the routes the base ref served", () => {
 
   test("a repo that declares no lifecycle at all holds nothing to the base ref", async () => {
     const tree: Tree = { "package.json": JSON.stringify({ name: "fixture" }) };
-    const { root } = await history(tree, tree);
+    await using repo = await history(tree, tree);
     const verdict = await routeCompat({
-      root,
+      root: repo.root,
       event: { baseRef: "", before: "" },
       served: [],
       retire: allowlistFrom("", "route-retire"),
-      evidence: join(root, "evidence.json"),
+      evidence: join(repo.root, "evidence.json"),
     });
     expect(verdict.problems.map(({ message }) => message)).toEqual([
       containing(`this commit carries no ${SNAPSHOT}`),
@@ -406,18 +410,18 @@ describe("the routes the base ref served", () => {
     async (_, retire) => {
       const manifest = JSON.stringify({ name: "fixture", lifecycle: "live" });
       const full: Tree = { "package.json": manifest, [SNAPSHOT]: snapshotOf(SERVED) };
-      const { root } = await history(full, full);
-      const host = await materialise({});
+      await using repo = await history(full, full);
+      await using host = await materialise({});
       // A path clone hardlinks and ignores --depth; file:// is what actually
       // produces the shallow checkout this case is about.
-      await git(host, ["clone", "--depth", "1", "--quiet", `file://${root}`, "shallow"]);
+      await git(host.root, ["clone", "--depth", "1", "--quiet", `file://${repo.root}`, "shallow"]);
 
       const verdict = await routeCompat({
-        root: join(host, "shallow"),
+        root: join(host.root, "shallow"),
         event: { baseRef: "", before: "" },
         served: SERVED,
         retire: allowlistFrom(retire, "route-retire"),
-        evidence: join(host, "evidence.json"),
+        evidence: join(host.root, "evidence.json"),
       });
       expect(verdict.problems).toHaveLength(1);
       expect(verdict.problems[0]?.message).toContain("check out with fetch-depth: 0");
@@ -438,22 +442,22 @@ describe("the routes the base ref served", () => {
   test("a base ref whose snapshot object is missing is refused, not read as absent", async () => {
     const manifest = JSON.stringify({ name: "fixture", lifecycle: "live" });
     const grown = [...SERVED, { method: "DELETE", path: "/presets/:id" }];
-    const { root, revs } = await history(
+    await using repo = await history(
       { "package.json": manifest, [SNAPSHOT]: snapshotOf(SERVED) },
       { "package.json": manifest, [SNAPSHOT]: snapshotOf(grown) },
     );
     // The base commit's own blob, which HEAD's differs from — so removing it
     // leaves the tree listing that path and the contents unreadable, which is
     // the state being graded.
-    const blob = (await git(root, ["rev-parse", `${revs[0] ?? ""}:${SNAPSHOT}`])).trim();
-    await rm(join(root, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    const blob = (await git(repo.root, ["rev-parse", `${repo.revs[0] ?? ""}:${SNAPSHOT}`])).trim();
+    await rm(join(repo.root, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
 
     const verdict = await routeCompat({
-      root,
+      root: repo.root,
       event: { baseRef: "", before: "" },
       served: grown,
       retire: allowlistFrom("", "route-retire"),
-      evidence: join(root, "evidence.json"),
+      evidence: join(repo.root, "evidence.json"),
     });
     expect(verdict.problems.map(({ message }) => message)).toEqual([
       containing("cannot read its contents"),
@@ -461,14 +465,14 @@ describe("the routes the base ref served", () => {
   });
 
   test("the manifest deciding all of this is refused rather than read as dev", async () => {
-    const { root } = await history({}, {});
+    await using repo = await history({}, {});
     await expect(
       routeCompat({
-        root,
+        root: repo.root,
         event: { baseRef: "", before: "" },
         served: [],
         retire: allowlistFrom("", "route-retire"),
-        evidence: join(root, "evidence.json"),
+        evidence: join(repo.root, "evidence.json"),
       }),
     ).rejects.toThrow("package.json could not be read");
   });

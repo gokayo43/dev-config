@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 
 import { readConfig, record } from "../.github/actions/_lib/gate.ts";
 import { only } from "../narrowing.ts";
-import { materialise, scratch, type Tree } from "./tree.ts";
+import { type Fixture, materialise, outside, owning, type Tree } from "./tree.ts";
 
 const REPO = dirname(import.meta.dir);
 const COMMAND = join(REPO, "dist/bun-tools.js");
@@ -40,10 +40,11 @@ async function run(argv: readonly string[], cwd: string, stdin = ""): Promise<Ra
 /**
  * The built command in a package of its own, laid out as an install lays this
  * one out, beside `script` in the place of every Bun it could pick there; with
- * no script, beside no Bun at all.
+ * no script, beside no Bun at all, nor below this checkout's.
  */
-async function standIn(script?: string): Promise<string> {
-  const root = await scratch();
+async function standIn(script?: string): Promise<{ readonly command: string } & Fixture> {
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await outside());
   await Bun.write(join(root, "package.json"), Bun.file(join(REPO, "package.json")));
   const command = join(root, "dist/bun-tools.js");
   await Bun.write(command, Bun.file(COMMAND));
@@ -56,7 +57,7 @@ async function standIn(script?: string): Promise<string> {
     await Bun.write(join(held, "bin/bun"), `#!/bin/sh\n${script}\n`);
     await chmod(join(held, "bin/bun"), 0o755);
   }
-  return command;
+  return owning(making, { root, command });
 }
 
 test("every platform's Bun is pinned at one exact version, and npm's `bun` is not among them", () => {
@@ -80,8 +81,10 @@ describe.each([
   ["Node", "node"],
   ["the repo's own Bun", BUN],
 ])("under %s", (_, runtime) => {
-  const command = async (args: readonly string[], stdin?: string): Promise<Ran> =>
-    await run([runtime, COMMAND, ...args], await materialise(APP), stdin);
+  const command = async (args: readonly string[], stdin?: string): Promise<Ran> => {
+    await using repo = await materialise(APP);
+    return await run([runtime, COMMAND, ...args], repo.root, stdin);
+  };
   const firstLine = (ran: Ran): string | undefined => ran.said.split("\n")[0];
   const pinned = String(only([...new Set(Object.values(PINS))]));
 
@@ -117,21 +120,24 @@ test.each([
   ["at oxfmt's width where the repo has no formatter config", {}, 1],
   ["at the width a config file states", { ".oxfmtrc.json": '{ "printWidth": 60 }' }, 4],
 ])("fmt formats %s", async (_, config, lines) => {
-  const root = await materialise({ ...APP, ...config });
-  const ran = await run([BUN, COMMAND, "fmt", "--stdin-filepath", "a.ts"], root, WIDE);
+  await using repo = await materialise({ ...APP, ...config });
+  const ran = await run([BUN, COMMAND, "fmt", "--stdin-filepath", "a.ts"], repo.root, WIDE);
   expect(ran.out.trimEnd().split("\n")).toHaveLength(lines);
 });
 
 test.each([["run"], ["install"], ["--version"], [""]])("refuses %p", async (asked) => {
-  const command = await standIn("echo ran");
-  const ran = await run([BUN, command, ...(asked === "" ? [] : [asked])], dirname(command));
+  await using held = await standIn("echo ran");
+  const ran = await run(
+    [BUN, held.command, ...(asked === "" ? [] : [asked])],
+    dirname(held.command),
+  );
   expect(ran).toMatchObject({ status: 2, out: "" });
   expect(ran.said).toContain("bun-tools: runs lint, fmt, check and nothing else");
 });
 
 test("says what brings this machine's Bun where it is not installed", async () => {
-  const command = await standIn();
-  const ran = await run([BUN, command, "lint"], dirname(command));
+  await using held = await standIn();
+  const ran = await run([BUN, held.command, "lint"], dirname(held.command));
   expect(ran).toMatchObject({ status: 127, out: "" });
   expect(ran.said).toMatch(
     /^bun-tools: @oven\/bun-\S+, which holds Bun for this machine, is not installed\. /,
@@ -141,8 +147,8 @@ test("says what brings this machine's Bun where it is not installed", async () =
 });
 
 test("ends with 128 and the signal that ended the program", async () => {
-  const command = await standIn("kill -KILL $$");
-  expect((await run([BUN, command, "lint"], dirname(command))).status).toBe(137);
+  await using held = await standIn("kill -KILL $$");
+  expect((await run([BUN, held.command, "lint"], dirname(held.command))).status).toBe(137);
 });
 
 test.each([
@@ -154,9 +160,9 @@ test.each([
   ["SIGUSR1"],
   ["SIGUSR2"],
 ] as const)("hands %s to the program and waits for its end", async (signal) => {
-  const command = await standIn(`trap "exit 5" ${signal.slice(3)}; echo ready; read -r _`);
+  await using held = await standIn(`trap "exit 5" ${signal.slice(3)}; echo ready; read -r _`);
   for (const runtime of ["node", BUN]) {
-    const it = Bun.spawn([runtime, command, "lint"], {
+    const it = Bun.spawn([runtime, held.command, "lint"], {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "ignore",

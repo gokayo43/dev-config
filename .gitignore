@@ -1,5 +1,7 @@
 node_modules/
 .claude/
+# The folder the suite makes its fixtures in: tests/fixture-folder.ts.
+.test-scratch/
 # What `next build` writes in the request-timing Next.js fixture app.
 tests/request-timing-next-app/.next/
 tests/request-timing-next-app/next-env.d.ts

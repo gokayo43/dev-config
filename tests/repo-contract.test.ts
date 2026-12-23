@@ -185,15 +185,15 @@ describe("repo contract", () => {
   });
 
   test("a tracked .env is refused", async () => {
-    const root = await materialise(CLEAN, [".env.example", ".env"]);
-    expect((await repoContract(root, DEFAULTS)).map(({ message }) => message)).toEqual([
+    await using repo = await materialise(CLEAN, [".env.example", ".env"]);
+    expect((await repoContract(repo.root, DEFAULTS)).map(({ message }) => message)).toEqual([
       containing(".env is tracked"),
     ]);
   });
 
   test("an untracked .env.example is refused", async () => {
-    const root = await materialise(CLEAN, []);
-    expect((await repoContract(root, DEFAULTS)).map(({ message }) => message)).toEqual([
+    await using repo = await materialise(CLEAN, []);
+    expect((await repoContract(repo.root, DEFAULTS)).map(({ message }) => message)).toEqual([
       containing(".env.example must be tracked"),
     ]);
   });
@@ -385,7 +385,7 @@ describe("a manifest that will not parse", () => {
   // One bad workspace manifest used to reject the batch and take every finding
   // the good ones had already produced with it.
   test("an unreadable workspace manifest is named, and the rest are still read", async () => {
-    const root = await materialise(
+    await using repo = await materialise(
       {
         ...CLEAN,
         "apps/api/package.json": "{ oops",
@@ -393,7 +393,7 @@ describe("a manifest that will not parse", () => {
       },
       [".env.example"],
     );
-    const problems = (await repoContract(root, DEFAULTS)).map(
+    const problems = (await repoContract(repo.root, DEFAULTS)).map(
       ({ file, message }) => `${file ?? ""}: ${message}`,
     );
     expect(problems).toEqual([
@@ -429,13 +429,13 @@ describe("contract exemptions", () => {
       ...without(CLEAN, ".env.example"),
       ".github/workflows/ci.yml": workflow("  test:\n    runs-on: ubuntu-latest\n"),
     };
-    const root = await materialise(stripped);
+    await using repo = await materialise(stripped);
     expect(
-      (await repoContract(root, { ...DEFAULTS, exemptions: ["ci-call", "secrets"] })).map(
+      (await repoContract(repo.root, { ...DEFAULTS, exemptions: ["ci-call", "secrets"] })).map(
         ({ message }) => message,
       ),
     ).toEqual([]);
-    expect((await repoContract(root, DEFAULTS)).map(({ message }) => message)).toEqual([
+    expect((await repoContract(repo.root, DEFAULTS)).map(({ message }) => message)).toEqual([
       containing(".env.example must be tracked"),
       containing("no job calls gokayo43/dev-config/.github/workflows/check.yml"),
     ]);
@@ -614,12 +614,12 @@ ${body}
   // config that may hold a hundred rules; `report` writes `line=` beside
   // `file=` so the annotation lands on the entry itself.
   test("the finding names the line the entry sits on", async () => {
-    const root = await materialise(
+    await using repo = await materialise(
       withConfig(`  "rules": {\n    "no-debugger": "error",\n    "no-console": "off"\n  }`),
       [".env.example"],
     );
     expect(
-      (await repoContract(root, DEFAULTS))
+      (await repoContract(repo.root, DEFAULTS))
         .filter(({ message }) => message.includes("turned off"))
         .map(({ file, line }) => `${file ?? ""}:${line ?? 0}`),
     ).toEqual([".oxlintrc.json:5"]);

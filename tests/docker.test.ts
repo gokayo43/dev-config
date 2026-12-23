@@ -12,14 +12,14 @@ test.each([
   ["its output where it said nothing", "echo half; exit 3", "exited 3: half"],
   ["that it said nothing", "exit 3", "exited 3: (no output)"],
 ])("a docker command that fails rejects with %s", async (_, script, said) => {
-  const { folder } = await standIn(script);
-  const { message } = await rejectionOf(docker(["ps"], [join(folder, "docker")]), Error);
+  await using fake = await standIn(script);
+  const { message } = await rejectionOf(docker(["ps"], [join(fake.folder, "docker")]), Error);
   expect(message).toBe(`\`docker ps\` ${said}`);
 });
 
 // Kills an image that is never pulled, and one pulled on every start.
 test("an image is pulled once, only where this machine does not have it", async () => {
-  const { folder, PATH } = await standIn(`
+  await using fake = await standIn(`
     echo "$1 $2" >> asked
     case "$1" in
       image) if [ -e pulled ]; then echo '{"Cmd":null}'; else exit 1; fi ;;
@@ -31,11 +31,11 @@ test("an image is pulled once, only where this machine does not have it", async 
     for (let i = 0; i < 2; i += 1) console.log(await inspectedImage("some:image", "{{json .Config}}"));
   `;
   const child = Bun.spawn([process.execPath, "-e", asking], {
-    env: { ...process.env, PATH },
+    env: { ...process.env, PATH: fake.PATH },
     stderr: "pipe",
   });
   expect(await new Response(child.stdout).text()).toBe('{"Cmd":null}\n{"Cmd":null}\n');
-  expect(await Bun.file(join(folder, "asked")).text()).toBe(
+  expect(await Bun.file(join(fake.folder, "asked")).text()).toBe(
     "image inspect\npull --quiet\nimage inspect\nimage inspect\n",
   );
 });

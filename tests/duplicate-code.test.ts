@@ -20,7 +20,7 @@ import { duplicateCode, normalised } from "../.github/actions/duplicate-code/dup
 import { suppressionHygiene } from "../.github/actions/suppression-hygiene/suppression-hygiene.ts";
 import { check } from "../property.ts";
 import { containing } from "./matchers.ts";
-import { git, history, scratch, type Tree } from "./tree.ts";
+import { git, history, owning, scratch, type Tree } from "./tree.ts";
 
 // ---------------------------------------------------------------------------
 // The normaliser, searched. A line of code here is tokens joined by single
@@ -285,10 +285,10 @@ const BASE: Tree = {
 async function gate(
   trees: readonly Tree[],
   configured: readonly [string, string][] = [],
-): Promise<{ verdict: Verdict; root: string }> {
-  const { root } = await history(...trees);
-  for (const [name, value] of configured) await git(root, ["config", "--local", name, value]);
-  return { verdict: await duplicateCode({ root, event: { baseRef: "", before: "" } }), root };
+): Promise<Verdict> {
+  await using repo = await history(...trees);
+  for (const [name, value] of configured) await git(repo.root, ["config", "--local", name, value]);
+  return await duplicateCode({ root: repo.root, event: { baseRef: "", before: "" } });
 }
 
 function messages({ problems }: Verdict): string[] {
@@ -310,7 +310,7 @@ describe("the duplicate-code gate", () => {
   // passes it, and one reporting the twelve-line window rather than the run
   // names the wrong range.
   test("a block the branch copied into another file is refused, naming both places", async () => {
-    const { verdict } = await gate([
+    const verdict = await gate([
       BASE,
       { ...BASE, "src/discounts.ts": `// the discount table\n${redressed(block("price", 15))}` },
     ]);
@@ -328,7 +328,7 @@ describe("the duplicate-code gate", () => {
   // finder that only compares across files, and one that reports the pair from
   // both ends, since the branch wrote both.
   test("a block the branch pasted twice into one file is refused once", async () => {
-    const { verdict } = await gate([
+    const verdict = await gate([
       BASE,
       {
         ...BASE,
@@ -348,7 +348,7 @@ describe("the duplicate-code gate", () => {
   // Two new files holding one block are one clone, found from both ends. The
   // wrong implementation reports it twice.
   test("one block the branch wrote into two files is one refusal", async () => {
-    const { verdict } = await gate([
+    const verdict = await gate([
       BASE,
       { ...BASE, "src/rates.ts": block("rate", 15), "src/tariffs.ts": block("rate", 15) },
     ]);
@@ -363,7 +363,7 @@ describe("the duplicate-code gate", () => {
   // overlapping ranges as two places.
   test("a block repeating itself within its own run is one block", async () => {
     const unit = '{\n  kind: "row",\n  weight: 1,\n},\n';
-    const { verdict } = await gate([
+    const verdict = await gate([
       BASE,
       { ...BASE, "src/rows.ts": `export const rows = [\n${unit.repeat(5)}];\n` },
     ]);
@@ -377,10 +377,7 @@ describe("the duplicate-code gate", () => {
   // match along its own repetition and name 1-24 and 13-36 as the two places,
   // or report every pair of pastes.
   test("a block pasted three times is one refusal naming two places apart", async () => {
-    const { verdict } = await gate([
-      BASE,
-      { ...BASE, "src/rates.ts": block("rate", 12).repeat(3) },
-    ]);
+    const verdict = await gate([BASE, { ...BASE, "src/rates.ts": block("rate", 12).repeat(3) }]);
 
     expect(messages(verdict)).toEqual([
       containing("src/rates.ts:1-12 shares with src/rates.ts:13-24 "),
@@ -393,7 +390,7 @@ describe("the duplicate-code gate", () => {
     [11, 0],
     [12, 1],
   ])("a %i-line copy draws %i refusals", async (length, refusals) => {
-    const { verdict } = await gate([
+    const verdict = await gate([
       BASE,
       { ...BASE, "src/copy.ts": `export const before = 0;\n${block("price", length)}` },
     ]);
@@ -407,7 +404,7 @@ describe("the duplicate-code gate", () => {
   // line this branch wrote.
   test("a clone the branch did not write passes", async () => {
     const before = { ...BASE, "src/old-copy.ts": block("price", 15) };
-    const { verdict } = await gate([
+    const verdict = await gate([
       before,
       { ...before, "src/old-copy.ts": `${block("price", 15)}export const later = 2;\n` },
     ]);
@@ -421,7 +418,7 @@ describe("the duplicate-code gate", () => {
       block("price", 15),
       " // duplicate-code-allow -- the fixture mirrors the wire format",
     );
-    const { verdict } = await gate([BASE, { ...BASE, "src/fixture.ts": kept }]);
+    const verdict = await gate([BASE, { ...BASE, "src/fixture.ts": kept }]);
 
     expect(verdict.problems).toEqual([]);
     expect(verdict.note).toEqual(containing("1 clone kept by directive"));
@@ -439,7 +436,7 @@ describe("the duplicate-code gate", () => {
     ["with a line between it and the block", 1, "\n"],
   ])("a directive on its own line %s draws %i refusals", async (_where, refusals, gap) => {
     const above = `// duplicate-code-allow -- the fixture mirrors the wire format\n${gap}`;
-    const { verdict } = await gate([
+    const verdict = await gate([
       BASE,
       { ...BASE, "src/fixture.ts": `${above}${block("price", 15)}` },
     ]);
@@ -453,11 +450,15 @@ describe("the duplicate-code gate", () => {
   // which leaves a clone kept with nothing said about why.
   test("a directive with no reason keeps the clone here and is refused by suppression hygiene", async () => {
     const bare = withFirstLine(block("price", 15), " // duplicate-code-allow");
-    const { verdict, root } = await gate([BASE, { ...BASE, "src/fixture.ts": bare }]);
+    await using repo = await history(BASE, { ...BASE, "src/fixture.ts": bare });
+    const verdict = await duplicateCode({
+      root: repo.root,
+      event: { baseRef: "", before: "" },
+    });
 
     expect(verdict.problems).toEqual([]);
     expect(
-      (await suppressionHygiene(root)).map(({ file, message }) => `${file}: ${message}`),
+      (await suppressionHygiene(repo.root)).map(({ file, message }) => `${file}: ${message}`),
     ).toEqual([containing("src/fixture.ts: line 1")]);
   });
 
@@ -470,7 +471,7 @@ describe("the duplicate-code gate", () => {
       " // duplicate-code-allow -- generated from the price list",
     );
     const before = { ...BASE, "src/prices.ts": IMPORT + allowed };
-    const { verdict } = await gate([before, { ...before, "src/again.ts": block("price", 15) }]);
+    const verdict = await gate([before, { ...before, "src/again.ts": block("price", 15) }]);
 
     expect(messages(verdict)).toEqual([containing("src/again.ts:1-15 shares with")]);
   });
@@ -490,7 +491,7 @@ describe("the duplicate-code gate", () => {
         ".gitattributes": marking,
         "src/routes.gen.ts": block("route", 15),
       };
-      const { verdict } = await gate([before, { ...before, "src/routes.ts": block("route", 15) }]);
+      const verdict = await gate([before, { ...before, "src/routes.ts": block("route", 15) }]);
 
       expect(verdict.problems).toHaveLength(refusals);
     },
@@ -505,7 +506,7 @@ describe("the duplicate-code gate", () => {
       ".gitattributes": "src/*.gen.ts linguist-generated=true\n",
       "src/routes.gen.ts": block("route", 3),
     };
-    const { verdict } = await gate([
+    const verdict = await gate([
       before,
       { ...before, "src/routes.gen.ts": block("route", 15).repeat(2) },
     ]);
@@ -518,11 +519,11 @@ describe("the duplicate-code gate", () => {
   // implementation asks git with the reader's own attributes file in play, so
   // a developer whose config marks the file passes a clone CI would refuse.
   test("a generated marking in the reader's own attributes file does not count", async () => {
-    const elsewhere = await scratch();
-    const attributes = join(elsewhere, "attributes");
+    await using elsewhere = await scratch();
+    const attributes = join(elsewhere.root, "attributes");
     await Bun.write(attributes, "*.gen.ts linguist-generated=true\n");
     const before = { ...BASE, "src/routes.gen.ts": block("route", 15) };
-    const { verdict } = await gate(
+    const verdict = await gate(
       [before, { ...before, "src/routes.ts": block("route", 15) }],
       [["core.attributesFile", attributes]],
     );
@@ -533,7 +534,7 @@ describe("the duplicate-code gate", () => {
   });
 
   test("a branch that changed no source file says so", async () => {
-    const { verdict } = await gate([BASE, { ...BASE, "README.md": "# a repo\n" }]);
+    const verdict = await gate([BASE, { ...BASE, "README.md": "# a repo\n" }]);
 
     expect(verdict.problems).toEqual([]);
     expect(verdict.note).toEqual(containing("no source file changed against"));
@@ -544,7 +545,7 @@ describe("the duplicate-code gate", () => {
   // implementation reads them, and a repo committing its `dist/` — this one
   // does — fails every change it makes.
   test("a build output and a declaration file are not source", async () => {
-    const { verdict } = await gate([
+    const verdict = await gate([
       BASE,
       {
         ...BASE,
@@ -563,19 +564,19 @@ describe("the duplicate-code gate", () => {
   // block; the wrong implementations walk node_modules, list untracked files
   // and follow the link.
   test("a dependency, an untracked copy and a file outside the checkout are never read", async () => {
-    const outside = await scratch();
-    await Bun.write(join(outside, "elsewhere.ts"), block("rate", 15));
+    await using outside = await scratch();
+    await Bun.write(join(outside.root, "elsewhere.ts"), block("rate", 15));
     const unignored = { ...BASE, ".gitignore": "" };
-    const { root } = await history(unignored, {
+    await using repo = await history(unignored, {
       ...unignored,
       "src/rates.ts": block("rate", 15),
       "node_modules/pkg/index.js": block("rate", 15),
     });
-    await symlink(join(outside, "elsewhere.ts"), join(root, "src/linked.ts"));
-    await git(root, ["add", "src/linked.ts"]);
-    await Bun.write(join(root, "src/scratch.ts"), block("rate", 15));
+    await symlink(join(outside.root, "elsewhere.ts"), join(repo.root, "src/linked.ts"));
+    await git(repo.root, ["add", "src/linked.ts"]);
+    await Bun.write(join(repo.root, "src/scratch.ts"), block("rate", 15));
 
-    const verdict = await duplicateCode({ root, event: { baseRef: "", before: "" } });
+    const verdict = await duplicateCode({ root: repo.root, event: { baseRef: "", before: "" } });
 
     expect(verdict.problems).toEqual([]);
   });
@@ -586,7 +587,7 @@ describe("the duplicate-code gate", () => {
   // is why the original is touched too, at its top, where no window of the
   // copy reaches.
   test("a reader's copy detection does not hide a copied file", async () => {
-    const { verdict } = await gate(
+    const verdict = await gate(
       [
         BASE,
         {
@@ -609,15 +610,14 @@ describe("the duplicate-code gate", () => {
  * spawns until it is disposed.
  */
 async function globalGitConfig(text: string): Promise<{ readonly file: string } & AsyncDisposable> {
-  const file = join(await scratch(), "gitconfig");
+  await using making = new AsyncDisposableStack();
+  const file = join(making.use(await scratch()).root, "gitconfig");
   await Bun.write(file, text);
   process.env["GIT_CONFIG_GLOBAL"] = file;
-  return {
-    file,
-    [Symbol.asyncDispose]: async () => {
-      delete process.env["GIT_CONFIG_GLOBAL"];
-    },
-  };
+  making.defer(() => {
+    delete process.env["GIT_CONFIG_GLOBAL"];
+  });
+  return owning(making, { file });
 }
 
 describe("what the reader's own git state cannot change", () => {
@@ -629,7 +629,7 @@ describe("what the reader's own git state cannot change", () => {
     ["a -diff marking the branch committed", { ".gitattributes": "src/copy.ts -diff\n" }, ""],
     ["a NUL byte in a comment", {}, "// \0\n"],
   ])("%s still shows the copy's lines", async (_what, extra, tail) => {
-    const { verdict } = await gate([
+    const verdict = await gate([
       BASE,
       { ...BASE, ...extra, "src/copy.ts": `${block("price", 15)}${tail}` },
     ]);
@@ -638,7 +638,7 @@ describe("what the reader's own git state cannot change", () => {
   });
 
   test("an external diff driver in the repo's config still shows the copy's lines", async () => {
-    const { verdict } = await gate(
+    const verdict = await gate(
       [BASE, { ...BASE, "src/copy.ts": block("price", 15) }],
       [["diff.external", "true"]],
     );
@@ -655,7 +655,7 @@ describe("what the reader's own git state cannot change", () => {
     const around = (value: number): string =>
       `export const above = ${value};\n${block("price", 15)}export const below = ${value};\n`;
     const before = { ...BASE, "src/old-copy.ts": around(1) };
-    const { verdict } = await gate(
+    const verdict = await gate(
       [before, { ...before, "src/old-copy.ts": around(2) }],
       [["diff.interHunkContext", "20"]],
     );
@@ -672,7 +672,7 @@ describe("what the reader's own git state cannot change", () => {
     const around = (value: number): string =>
       `export const above = ${value};\n${block("price", 15)}export const below = ${value};\n`;
     const before = { ...BASE, "src/old-copy.ts": around(1) };
-    const { root } = await history(before, {
+    await using repo = await history(before, {
       ...before,
       "src/old-copy.ts": around(2),
       "src/copy.ts": block("price", 15),
@@ -681,10 +681,10 @@ describe("what the reader's own git state cannot change", () => {
       "[diff]\n\tinterHunkContext = 20\n\texternal = true\n",
     );
 
-    const verdict = await duplicateCode({ root, event: { baseRef: "", before: "" } });
+    const verdict = await duplicateCode({ root: repo.root, event: { baseRef: "", before: "" } });
 
     // The reader's own git does read the file, so the settings are live.
-    expect(await git(root, ["config", "--show-origin", "--get", "diff.external"])).toContain(
+    expect(await git(repo.root, ["config", "--show-origin", "--get", "diff.external"])).toContain(
       reader.file,
     );
     // The new copy repeats both older blocks. The old copy, edited only on
@@ -699,11 +699,11 @@ describe("what the reader's own git state cannot change", () => {
   // copy of a file before git compares it. The wrong implementation diffs the
   // working tree, where this filter empties the copy and the clone is gone.
   test("a clean filter in the checkout's info/attributes does not hide a copy", async () => {
-    const { root } = await history(BASE, { ...BASE, "src/copy.ts": block("price", 15) });
-    await Bun.write(join(root, ".git/info/attributes"), "src/copy.ts filter=hide\n");
-    await git(root, ["config", "--local", "filter.hide.clean", "sed d"]);
+    await using repo = await history(BASE, { ...BASE, "src/copy.ts": block("price", 15) });
+    await Bun.write(join(repo.root, ".git/info/attributes"), "src/copy.ts filter=hide\n");
+    await git(repo.root, ["config", "--local", "filter.hide.clean", "sed d"]);
 
-    const verdict = await duplicateCode({ root, event: { baseRef: "", before: "" } });
+    const verdict = await duplicateCode({ root: repo.root, event: { baseRef: "", before: "" } });
 
     expect(messages(verdict)).toEqual([containing("src/copy.ts:1-15 shares with src/prices.ts")]);
   });
@@ -712,8 +712,9 @@ describe("what the reader's own git state cannot change", () => {
   // refusal it gets. The wrong implementation asks git for the tracked files
   // first, which throws before the base is ever asked for.
   test("a directory that is no repository is refused for its base, not thrown on", async () => {
+    await using folder = await scratch();
     const verdict = await duplicateCode({
-      root: await scratch(),
+      root: folder.root,
       event: { baseRef: "", before: "" },
     });
 
@@ -726,10 +727,10 @@ describe("what the reader's own git state cannot change", () => {
   // `$GIT_DIR/info/attributes` is the reader's, never committed. The wrong
   // implementation asks `check-attr` in the checkout, which reads it.
   test("a generated marking in the checkout's info/attributes does not count", async () => {
-    const { root } = await history(BASE, { ...BASE, "src/copy.ts": block("price", 15) });
-    await Bun.write(join(root, ".git/info/attributes"), "src/prices.ts linguist-generated\n");
+    await using repo = await history(BASE, { ...BASE, "src/copy.ts": block("price", 15) });
+    await Bun.write(join(repo.root, ".git/info/attributes"), "src/prices.ts linguist-generated\n");
 
-    const verdict = await duplicateCode({ root, event: { baseRef: "", before: "" } });
+    const verdict = await duplicateCode({ root: repo.root, event: { baseRef: "", before: "" } });
 
     expect(messages(verdict)).toEqual([containing("src/copy.ts:1-15 shares with src/prices.ts")]);
   });
@@ -747,7 +748,7 @@ describe("what keeps a clone and what reports one", () => {
     const original = `export function first() {\n  return 1;\n}\n${block("rate", 15)}`;
     const copy = `export function second() {\n  return 2;\n}\n// duplicate-code-allow -- the fixture mirrors the wire format\n${block("rate", 15)}`;
     const before = { ...BASE, "src/rates.ts": original };
-    const { verdict } = await gate([before, { ...before, "src/copy.ts": copy }]);
+    const verdict = await gate([before, { ...before, "src/copy.ts": copy }]);
 
     expect(verdict.problems).toEqual([]);
   });
@@ -761,7 +762,7 @@ describe("what keeps a clone and what reports one", () => {
       "src/both.ts": block("price", 15) + block("rate", 15),
     };
     const copy = `${block("price", 15)}// duplicate-code-allow -- the fixture mirrors the wire format\n${block("rate", 15)}`;
-    const { verdict } = await gate([before, { ...before, "src/copy.ts": copy }]);
+    const verdict = await gate([before, { ...before, "src/copy.ts": copy }]);
 
     expect(messages(verdict)).toEqual([
       containing("src/copy.ts:1-15 shares with src/both.ts:1-15 "),
@@ -777,7 +778,7 @@ describe("what keeps a clone and what reports one", () => {
   test("an old directive inside the original does not split a new copy of it", async () => {
     const original = `${block("price", 11)}// duplicate-code-allow -- generated from the price list\n${block("rate", 11)}`;
     const before = { ".gitignore": "node_modules\n", "src/both.ts": original };
-    const { verdict } = await gate([
+    const verdict = await gate([
       before,
       { ...before, "src/copy.ts": block("price", 11) + block("rate", 11) },
     ]);
@@ -794,12 +795,16 @@ describe("what keeps a clone and what reports one", () => {
   test("a directive spelled inside a string keeps nothing and is not a hygiene finding", async () => {
     const noted = withFirstLine(block("note", 15), ' const label = "// duplicate-code-allow";');
     const before = { ...BASE, "src/noted.ts": noted };
-    const { verdict, root } = await gate([before, { ...before, "src/copy.ts": noted }]);
+    await using repo = await history(before, { ...before, "src/copy.ts": noted });
+    const verdict = await duplicateCode({
+      root: repo.root,
+      event: { baseRef: "", before: "" },
+    });
 
     expect(messages(verdict)).toEqual([
       containing("src/copy.ts:1-15 shares with src/noted.ts:1-15"),
     ]);
-    expect(await suppressionHygiene(root)).toEqual([]);
+    expect(await suppressionHygiene(repo.root)).toEqual([]);
   });
 
   // A directive the branch did not write licenses nothing new. The wrong
@@ -813,7 +818,7 @@ describe("what keeps a clone and what reports one", () => {
     );
     const edited = allowed.replace('measure(7, "price")', 'measure(70, "price")');
     const before = { ...BASE, "src/prices.ts": IMPORT + allowed };
-    const { verdict } = await gate([
+    const verdict = await gate([
       before,
       {
         ...before,
@@ -828,7 +833,7 @@ describe("what keeps a clone and what reports one", () => {
   // A self-repeating block is one block. The wrong implementations report
   // every pair of its periods, which is quadratic in the rows, or none.
   test.each([10, 100])("a table of %i identical rows draws one refusal", async (rows) => {
-    const { verdict } = await gate([
+    const verdict = await gate([
       BASE,
       { ...BASE, "src/rows.ts": `export const rows = [\n${ROW.repeat(rows)}];\n` },
     ]);
@@ -845,7 +850,7 @@ describe("what keeps a clone and what reports one", () => {
   // the branch never touched.
   test("a self-repeating stretch is reported at the period holding a line the branch wrote", async () => {
     const before = { ...BASE, "src/rows.ts": `export const rows = [\n${ROW.repeat(5)}];\n` };
-    const { verdict } = await gate([
+    const verdict = await gate([
       before,
       { ...before, "src/rows.ts": `export const rows = [\n${ROW.repeat(10)}];\n` },
     ]);
@@ -860,13 +865,13 @@ describe("what keeps a clone and what reports one", () => {
   });
 
   test("an array of 6000 identical lines draws one refusal, inside a second", async () => {
-    const { root } = await history(BASE, {
+    await using repo = await history(BASE, {
       ...BASE,
       "src/zeros.ts": `export const zeros = [\n${"  0,\n".repeat(6000)}];\n`,
     });
 
     const started = performance.now();
-    const verdict = await duplicateCode({ root, event: { baseRef: "", before: "" } });
+    const verdict = await duplicateCode({ root: repo.root, event: { baseRef: "", before: "" } });
 
     expect(performance.now() - started).toBeLessThan(1000);
     expect(verdict.problems).toHaveLength(1);
@@ -875,7 +880,7 @@ describe("what keeps a clone and what reports one", () => {
   // A tracked dependency is not source, on the branch's side either.
   test("a tracked node_modules file the branch changed is not a changed source file", async () => {
     const unignored = { ...BASE, ".gitignore": "" };
-    const { verdict } = await gate([
+    const verdict = await gate([
       unignored,
       { ...unignored, "node_modules/pkg/index.js": block("price", 15) },
     ]);
@@ -890,7 +895,7 @@ describe("what keeps a clone and what reports one", () => {
       block("price", 15),
       " /* duplicate-code-allow -- why\r::warning::x */",
     );
-    const { verdict } = await gate([BASE, { ...BASE, "src/fixture.ts": kept }]);
+    const verdict = await gate([BASE, { ...BASE, "src/fixture.ts": kept }]);
 
     expect(verdict.problems).toEqual([]);
     expect(verdict.log).not.toContain("\r");

@@ -466,7 +466,7 @@ describe("the mutation lane", () => {
   // repository root, and a project below it — every monorepo — would hand
   // Stryker a path it cannot resolve from the project.
   test("a project below the git root is graded against its own paths", async () => {
-    const { root } = await history(
+    await using checkout = await history(
       { ".gitignore": "node_modules\n", ...under("app", BEFORE) },
       {
         ".gitignore": "node_modules\n",
@@ -479,8 +479,8 @@ describe("the mutation lane", () => {
         ),
       },
     );
-    await symlink(NODE_MODULES, join(root, "app", "node_modules"));
-    const verdict = await mutationLane(laneInput(join(root, "app")));
+    await symlink(NODE_MODULES, join(checkout.root, "app", "node_modules"));
+    const verdict = await mutationLane(laneInput(join(checkout.root, "app")));
 
     // The project's own path, not `app/src/domain/pricing.ts`: the second is
     // what the repository root would have called it, and what Stryker could not
@@ -671,13 +671,13 @@ describe("the mutation lane", () => {
     ["that cannot finish", `${PRICING}export function broken(: number {\n`],
     ["that finishes", PRICING + WITH_FEE],
   ])("a run %s leaves nothing in the checkout", async (_, source) => {
-    const { root } = await laneIn([
+    await using checkout = await laneIn([
       BEFORE,
       repo({ "src/domain/pricing.ts": source, "tests/pricing.test.ts": FEE_TEST }),
     ]);
 
-    expect(await readdir(root)).not.toContain(".stryker-tmp");
-    expect(await readdir(root)).not.toContain("reports");
+    expect(await readdir(checkout.root)).not.toContain(".stryker-tmp");
+    expect(await readdir(checkout.root)).not.toContain("reports");
   });
 
   test("a run that cannot finish reports what it wrote rather than a clean lane", async () => {
@@ -847,17 +847,17 @@ describe("the mutation lane", () => {
   });
 
   test("a base ref this checkout does not carry is refused, not read as nothing to mutate", async () => {
-    const { root } = await history(BEFORE);
+    await using checkout = await history(BEFORE);
     const verdict = await mutationLane(
-      laneInput(root, { event: { baseRef: "release", before: "" } }),
+      laneInput(checkout.root, { event: { baseRef: "release", before: "" } }),
     );
 
     expect(messages(verdict)).toEqual([containing("is not in this checkout")]);
   });
 
   test("a first commit has nothing to compare against and passes", async () => {
-    const { root } = await history(BEFORE);
-    const verdict = await mutationLane(laneInput(root));
+    await using checkout = await history(BEFORE);
+    const verdict = await mutationLane(laneInput(checkout.root));
 
     expect(messages(verdict)).toEqual([]);
     expect(verdict.note).toEqual(containing("no earlier commit"));
@@ -920,8 +920,8 @@ test("adds the fee, with no credential in reach", async () => {
   test.each(["75", "-1", "high"])(
     "a floor of '%s' is refused rather than read as a fraction",
     async (floor) => {
-      const { root } = await history(BEFORE);
-      await expect(mutationLane(laneInput(root, { floor }))).rejects.toThrow(
+      await using checkout = await history(BEFORE);
+      await expect(mutationLane(laneInput(checkout.root, { floor }))).rejects.toThrow(
         "write it as a fraction between 0 and 1",
       );
     },

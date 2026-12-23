@@ -57,7 +57,8 @@ function workflow(...services: readonly (readonly [string, string])[]): Tree {
 }
 
 async function refusals(...services: readonly (readonly [string, string])[]): Promise<string[]> {
-  const problems = await workflowGate(await materialise(workflow(...services)), [], volumesOf);
+  await using repo = await materialise(workflow(...services));
+  const problems = await workflowGate(repo.root, [], volumesOf);
   return problems.map(({ file, message }) => `${file ?? ""}: ${message}`);
 }
 

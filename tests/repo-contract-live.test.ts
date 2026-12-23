@@ -86,11 +86,13 @@ async function live(
   tree: Tree,
   { executable = [BACKUP, RESTORE_DRILL], ...overrides }: LiveOptions = {},
 ): Promise<string[]> {
-  const root = await materialise(tree, [".env.example"]);
+  await using repo = await materialise(tree, [".env.example"]);
   await Promise.all(
-    executable.filter((path) => path in tree).map((path) => chmod(join(root, path), 0o755)),
+    executable.filter((path) => path in tree).map((path) => chmod(join(repo.root, path), 0o755)),
   );
-  return (await repoContract(root, { ...DEFAULTS, ...overrides })).map(({ message }) => message);
+  return (await repoContract(repo.root, { ...DEFAULTS, ...overrides })).map(
+    ({ message }) => message,
+  );
 }
 
 interface LiveOptions extends Partial<Contract> {
@@ -737,22 +739,22 @@ async function graded(root: string, overrides: Partial<Contract> = {}): Promise<
 // mechanism under test.
 describe("the lifecycle field only moves up", () => {
   test("dev to live is the commit the field exists for", async () => {
-    const repo = await history(declaring("dev"), declaring("live"));
+    await using repo = await history(declaring("dev"), declaring("live"));
     expect(await graded(repo.root, { event: pushedOver(repo.revs[0]) })).toEqual([]);
   });
 
   test("a first commit has nothing to be held to", async () => {
-    const repo = await history(declaring("dev"));
+    await using repo = await history(declaring("dev"));
     expect(await graded(repo.root, { event: pushedOver(undefined) })).toEqual([]);
   });
 
   test("live to live is every other commit a live repo makes", async () => {
-    const repo = await history(declaring("live"), declaring("live"));
+    await using repo = await history(declaring("live"), declaring("live"));
     expect(await graded(repo.root, { event: pushedOver(repo.revs[0]) })).toEqual([]);
   });
 
   test("live to dev is refused, and says which commit said live", async () => {
-    const repo = await history(declaring("live"), declaring("dev"));
+    await using repo = await history(declaring("live"), declaring("dev"));
     const problems = await graded(repo.root, { event: pushedOver(repo.revs[0]) });
 
     expect(problems).toEqual([
@@ -766,7 +768,7 @@ describe("the lifecycle field only moves up", () => {
   // one a reviewer is least likely to notice — so it gets the diagnostic about
   // what was lost rather than the one about a repo that never said.
   test("live to absent is refused as the deletion it is, not as a repo that never declared", async () => {
-    const repo = await history(declaring("live"), declaring(undefined));
+    await using repo = await history(declaring("live"), declaring(undefined));
     const problems = await graded(repo.root, { event: pushedOver(repo.revs[0]) });
 
     expect(problems).toEqual([containing('lifecycle was "live" at')]);
@@ -776,7 +778,7 @@ describe("the lifecycle field only moves up", () => {
   // Deleting the manifest outright is already the end of the contract: there is
   // nothing left to read a field out of, and the gate says so first.
   test("live to no manifest at all is refused by the contract it takes with it", async () => {
-    const repo = await history(declaring("live"), without(declaring("live"), "package.json"));
+    await using repo = await history(declaring("live"), without(declaring("live"), "package.json"));
     expect(await graded(repo.root, { event: pushedOver(repo.revs[0]) })).toEqual([
       containing("the repo has no package.json"),
     ]);
@@ -787,12 +789,15 @@ describe("the lifecycle field only moves up", () => {
   // refuses that commit on its own terms — so it is an answer here rather than
   // a crash inside a check about a different field entirely.
   test("a base commit whose manifest will not parse declared nothing", async () => {
-    const repo = await history({ ...declaring("dev"), "package.json": "{ oops" }, declaring("dev"));
+    await using repo = await history(
+      { ...declaring("dev"), "package.json": "{ oops" },
+      declaring("dev"),
+    );
     expect(await graded(repo.root, { event: pushedOver(repo.revs[0]) })).toEqual([]);
   });
 
   test("a pull request is held to it too, from the merge base", async () => {
-    const repo = await history(declaring("live"), declaring("dev"));
+    await using repo = await history(declaring("live"), declaring("dev"));
     await git(repo.root, ["update-ref", "refs/remotes/origin/main", repo.revs[0] ?? ""]);
 
     expect(await graded(repo.root, { event: { baseRef: "main", before: "" } })).toEqual([
@@ -808,7 +813,10 @@ describe("the base ref is read where the project is", () => {
   const PROJECT = "apps/api";
 
   test("so a workspace that went back to dev is caught inside the monorepo", async () => {
-    const repo = await history(under(PROJECT, declaring("live")), under(PROJECT, declaring("dev")));
+    await using repo = await history(
+      under(PROJECT, declaring("live")),
+      under(PROJECT, declaring("dev")),
+    );
     expect(await graded(join(repo.root, PROJECT), { event: pushedOver(repo.revs[0]) })).toEqual([
       containing('lifecycle was "live" at'),
     ]);
@@ -818,7 +826,7 @@ describe("the base ref is read where the project is", () => {
   // project this branch adds has no manifest at the base ref, so there is no
   // earlier declaration to hold it to.
   test("and a workspace this branch adds has nothing to be held to", async () => {
-    const repo = await history(under("apps/web", { "index.ts": "export {};\n" }), {
+    await using repo = await history(under("apps/web", { "index.ts": "export {};\n" }), {
       ...under("apps/web", { "index.ts": "export {};\n" }),
       ...under(PROJECT, declaring("dev")),
     });
@@ -831,7 +839,7 @@ describe("the base ref is read where the project is", () => {
 // comparison with the base ref, nothing else.
 describe("lifecycle-retire", () => {
   test("lets a retired repo say dev again", async () => {
-    const repo = await history(declaring("live"), declaring("dev"));
+    await using repo = await history(declaring("live"), declaring("dev"));
     const event = pushedOver(repo.revs[0]);
 
     expect(await graded(repo.root, { event })).toEqual([containing('lifecycle was "live" at')]);
@@ -841,7 +849,7 @@ describe("lifecycle-retire", () => {
   // Retiring is moving the field down, not deleting it: a repo still has to say
   // which of the two it is, and that rule is nobody's to waive here.
   test("does not waive having to declare one at all", async () => {
-    const repo = await history(declaring("live"), declaring(undefined));
+    await using repo = await history(declaring("live"), declaring(undefined));
     expect(
       await graded(repo.root, {
         event: pushedOver(repo.revs[0]),
@@ -856,23 +864,25 @@ describe("lifecycle-retire", () => {
 // whoever is asking, `dev` repos included. Reading it as "no base ref" is the
 // hole the shallow case would be, with the history sitting right there.
 describe("a base ref the checkout does not carry", () => {
-  async function withoutTheRef(value: string): Promise<string> {
-    const repo = await history(declaring("live"), declaring(value));
+  /** The refusals of a repo that reads `value`, asked about a branch it has no ref for. */
+  async function withoutTheRef(
+    value: string,
+    overrides: Partial<Contract> = {},
+  ): Promise<string[]> {
+    await using repo = await history(declaring("live"), declaring(value));
     // Not shallow: the whole history is here. Only the ref is not.
     expect((await git(repo.root, ["rev-parse", "--is-shallow-repository"])).trim()).toBe("false");
-    return repo.root;
+    return await graded(repo.root, { event: { baseRef: "main", before: "" }, ...overrides });
   }
 
-  const asked = { event: { baseRef: "main", before: "" } };
-
   test("is refused even though the tree reads dev", async () => {
-    expect(await graded(await withoutTheRef("dev"), asked)).toEqual([
+    expect(await withoutTheRef("dev")).toEqual([
       containing("refs/remotes/origin/main is not in this checkout"),
     ]);
   });
 
   test("and refused for a live tree the same way", async () => {
-    expect(await graded(await withoutTheRef("live"), asked)).toEqual([
+    expect(await withoutTheRef("live")).toEqual([
       containing("refs/remotes/origin/main is not in this checkout"),
     ]);
   });
@@ -882,8 +892,7 @@ describe("a base ref the checkout does not carry", () => {
   // nor gets named by it: the same run refuses identically without it, and a
   // diagnostic that blamed the exemption would point at the wrong subject.
   test("and lifecycle-retire neither excuses it nor is blamed for it", async () => {
-    const withExemption = await graded(await withoutTheRef("dev"), {
-      ...asked,
+    const withExemption = await withoutTheRef("dev", {
       exemptions: ["lifecycle-retire"],
     });
 
@@ -900,7 +909,7 @@ describe("a lifecycle-retire that is waiving nothing", () => {
   const retiring = { exemptions: ["lifecycle-retire"] };
 
   test("is refused once the retirement has landed", async () => {
-    const repo = await history(declaring("dev"), declaring("dev"));
+    await using repo = await history(declaring("dev"), declaring("dev"));
     const problems = await graded(repo.root, { ...retiring, event: pushedOver(repo.revs[0]) });
 
     expect(problems).toEqual([containing("lifecycle-retire is waiving nothing")]);
@@ -908,7 +917,7 @@ describe("a lifecycle-retire that is waiving nothing", () => {
   });
 
   test("is refused on a repo that never came down at all", async () => {
-    const repo = await history(declaring("live"), declaring("live"));
+    await using repo = await history(declaring("live"), declaring("live"));
     const problems = await graded(repo.root, { ...retiring, event: pushedOver(repo.revs[0]) });
 
     expect(problems).toEqual([containing("lifecycle-retire is waiving nothing")]);
@@ -919,7 +928,7 @@ describe("a lifecycle-retire that is waiving nothing", () => {
   // can check would be a standing waiver again, one `fetch-depth: 1` away — so
   // naming it is what obliges the run to be able to show it is doing something.
   test("is refused when the checkout cannot show it is waiving anything", async () => {
-    const repo = await history(declaring("live"), declaring("live"));
+    await using repo = await history(declaring("live"), declaring("live"));
     const shallow = join(repo.root, "shallow");
     await git(repo.root, ["clone", "--quiet", "--depth", "1", `file://${repo.root}`, shallow]);
 
@@ -935,22 +944,21 @@ describe("a lifecycle-retire that is waiving nothing", () => {
 // visible change of the workflow's checkout depth. Not to impossible: see
 // docs/gates/repo-contract.md for the residual a `ci-call` repo keeps.
 describe("a checkout that cannot answer", () => {
-  async function shallowClone(value: string): Promise<string> {
-    const repo = await history(declaring(value), declaring(value));
+  /** What a depth-one clone of a repo that reads `value` throughout is told. */
+  async function shallowClone(value: string): Promise<string[]> {
+    await using repo = await history(declaring(value), declaring(value));
     const shallow = join(repo.root, "shallow");
     await git(repo.root, ["clone", "--quiet", "--depth", "1", `file://${repo.root}`, shallow]);
-    return shallow;
+    return await graded(shallow);
   }
 
   test("is refused while the repo is live", async () => {
-    expect(await graded(await shallowClone("live"))).toEqual([
-      containing("the checkout is shallow"),
-    ]);
+    expect(await shallowClone("live")).toEqual([containing("the checkout is shallow")]);
   });
 
   // A dev repo never needed history for this, and would otherwise start failing
   // on the shallow checkouts it has always been gated on.
   test("costs a dev repo nothing", async () => {
-    expect(await graded(await shallowClone("dev"))).toEqual([]);
+    expect(await shallowClone("dev")).toEqual([]);
   });
 });

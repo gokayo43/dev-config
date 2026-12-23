@@ -53,8 +53,8 @@ services:
  * waiver points at, or nothing where its absence is the subject.
  */
 async function lint(text: string, beside: Tree = { [WAIVER_TEST]: "" }): Promise<string[]> {
-  const root = await materialise(beside);
-  return (await composeLint(root, FILE, text)).map(({ message }) => message);
+  await using repo = await materialise(beside);
+  return (await composeLint(repo.root, FILE, text)).map(({ message }) => message);
 }
 
 /** The clean file with its healthcheck waiver replaced by whatever the case is about. */

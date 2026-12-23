@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { type ConfigObject, plainly, record } from "../.github/actions/_lib/gate.ts";
 import { always, type Count, type Counts, isWhole } from "../count-ceilings.ts";
 import { install, listAt, playwrightRun, resultsOf } from "./sweep-fixture.ts";
-import { materialise } from "./tree.ts";
+import { type Fixture, materialise, owning } from "./tree.ts";
 
 const HERE = join(import.meta.dir, "..");
 
@@ -409,22 +409,26 @@ export async function fixture(
   origin: string,
   files: Readonly<Record<string, string>>,
   config: Config,
-): Promise<string> {
-  const root = await materialise({
-    "playwright.config.ts": `import { defineConfig } from "@playwright/test";
+): Promise<Fixture> {
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(
+    await materialise({
+      "playwright.config.ts": `import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: ".",
+  outputDir: "results",
   testMatch: "*.spec.ts",
   workers: ${config.workers},
   fullyParallel: ${config.fullyParallel === true},
   use: { baseURL: ${JSON.stringify(origin)}, viewport: { width: 800, height: 600 } },
 });
 `,
-    ...files,
-  });
+      ...files,
+    }),
+  );
   await install(root);
-  return root;
+  return owning(making, { root });
 }
 
 /**

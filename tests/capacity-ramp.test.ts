@@ -220,9 +220,10 @@ describe("the ceiling it finds", () => {
         constantFrom<Breaking>("errors", "slow"),
         async (users, breaking) => {
           await using target = await stub(users, breaking);
+          await using folder = await scratch();
           const result = await rampOf(
             target.health,
-            await scratch(),
+            folder.root,
             "--max-p95",
             breaking === "slow" ? P95_BOUND : UNREACHABLE_P95,
           );
@@ -260,9 +261,10 @@ describe("the ceiling it finds", () => {
   // puts the health address above the path the stub always holds back.
   test("reports each path at the deciding step, slowest first", async () => {
     await using target = await stub(4, "errors", { slowPath: "/things" });
+    await using folder = await scratch();
     const result = await rampOf(
       target.health,
-      await scratch(),
+      folder.root,
       "--max-p95",
       UNREACHABLE_P95,
       "--path",
@@ -305,10 +307,11 @@ describe("a request that never answers", () => {
   // length against the bound announced (logic 6).
   test("is a failed request in its path's row, and breaks the step", async () => {
     await using target = await stub(4, "errors", { hangPath: "//hang" });
+    await using folder = await scratch();
     const begun = performance.now();
     const { result, said } = await rampLogged(
       target.health,
-      await scratch(),
+      folder.root,
       "--max-users",
       "1",
       "--max-p95",
@@ -332,13 +335,13 @@ describe("a request that never answers", () => {
   // ceiling, and a step broken on failed requests.
   test("cut off with the step, every request of a script is a broken step, not no measurement", async () => {
     await using target = await stub(4, "errors", { hangPath: "/never" });
-    const root = await materialise({
+    await using repo = await materialise({
       "never.js":
         'import http from "k6/http";\nexport default function () { http.get(__ENV.HEALTH_URL.replace(/\\/health$/, "/never")); }\n',
     });
     const result = await rampOf(
       target.health,
-      root,
+      repo.root,
       "--max-users",
       "1",
       "--max-p95",
@@ -423,25 +426,25 @@ describe("what the command leaves behind", () => {
   // finds a run of another target, and a file whose shape depends on the run.
   test("two runs of one measurement: the same shape, and the second names the first", async () => {
     await using target = await stub(2, "errors");
-    const root = await materialise({});
+    await using repo = await materialise({});
     const args = ["--health", target.health, ...SMALL, "--max-p95", UNREACHABLE_P95];
-    const first = await command(root, args);
+    const first = await command(repo.root, args);
     expect(first.status).toBe(MEASURED);
     expect(first.stdout).toContain("- Previous run: none of this measurement");
     await using other = await stub(4, "errors");
-    const elsewhere = await command(root, ["--health", other.health, ...args.slice(2)]);
+    const elsewhere = await command(repo.root, ["--health", other.health, ...args.slice(2)]);
     expect(elsewhere.stdout).toContain("- Previous run: none of this measurement");
-    const second = await command(root, args);
+    const second = await command(repo.root, args);
     expect(second.status).toBe(MEASURED);
 
     const jsons = second.written.filter((name) => name.endsWith(".json"));
     expect(second.written).toHaveLength(6);
     const [firstJson = "", , secondJson = ""] = jsons;
     expect(second.stdout).toContain(`- Previous run: 2 users held, in ${RESULTS}/${firstJson}`);
-    expect(second.stdout).toContain(`Written: ${join(root, RESULTS, secondJson)}`);
+    expect(second.stdout).toContain(`Written: ${join(repo.root, RESULTS, secondJson)}`);
 
-    const a: unknown = await Bun.file(join(root, RESULTS, firstJson)).json();
-    const b: unknown = await Bun.file(join(root, RESULTS, secondJson)).json();
+    const a: unknown = await Bun.file(join(repo.root, RESULTS, firstJson)).json();
+    const b: unknown = await Bun.file(join(repo.root, RESULTS, secondJson)).json();
     expect(a).toMatchObject({ held: 2, previous: null });
     expect(b).toMatchObject({ held: 2, previous: { file: `${RESULTS}/${firstJson}`, held: 2 } });
     expect(shapeOf(b)).toEqual(shapeOf(a));
@@ -449,7 +452,7 @@ describe("what the command leaves behind", () => {
     // Every line but the values: the headings, the list's labels and the
     // tables' heads.
     const form = async (name: string): Promise<string[]> =>
-      (await Bun.file(join(root, RESULTS, name.replace(".json", ".md"))).text())
+      (await Bun.file(join(repo.root, RESULTS, name.replace(".json", ".md"))).text())
         .split("\n")
         .filter((line) => /^(## |- |\| (Users|Path|---) )/u.test(line))
         .map((line) =>
@@ -465,8 +468,8 @@ describe("what the command leaves behind", () => {
     const target = await stub(1, "errors");
     const health = target.health;
     await target[Symbol.asyncDispose]();
-    const root = await materialise({});
-    const { status, stderr, written } = await command(root, ["--health", health, ...SMALL]);
+    await using repo = await materialise({});
+    const { status, stderr, written } = await command(repo.root, ["--health", health, ...SMALL]);
     expect(status).toBe(NO_MEASUREMENT);
     expect(stderr).toContain(`no measurement, so no result was written. ${health} did not answer`);
     expect(written).toEqual([]);
@@ -474,10 +477,10 @@ describe("what the command leaves behind", () => {
 
   test("a script that sends no request is no measurement", async () => {
     await using target = await stub(4, "errors");
-    const root = await materialise({
+    await using repo = await materialise({
       "idle.js": 'import { sleep } from "k6";\nexport default function () { sleep(0.2); }\n',
     });
-    const { status, stderr, written } = await command(root, [
+    const { status, stderr, written } = await command(repo.root, [
       "--health",
       target.health,
       "--script",
@@ -491,9 +494,9 @@ describe("what the command leaves behind", () => {
 
   test("a run stopped before its last step finished is no measurement", async () => {
     await using target = await stub(4, "errors");
-    const root = await materialise({});
+    await using repo = await materialise({});
     const { status, stderr, written } = await command(
-      root,
+      repo.root,
       ["--health", target.health, "--start-users", "1", "--max-users", "4", "--hold", "20s"],
       { until: (said) => said.includes("step 1 of 3") },
     );
@@ -509,12 +512,12 @@ describe("what the command leaves behind", () => {
   // find, refused for a reason that is not this one.
   test("a script that sets steps of its own is refused by name", async () => {
     await using target = await stub(4, "errors");
-    const root = await materialise({
+    await using repo = await materialise({
       "api/staged.js":
         'import http from "k6/http";\nexport const options = { stages: [{ duration: "1s", target: 2 }] };\nexport default function () { http.get(__ENV.HEALTH_URL); }\n',
     });
     const { status, stderr, written } = await command(
-      root,
+      repo.root,
       ["--health", target.health, "--script", "staged.js", ...SMALL],
       { from: "api" },
     );
@@ -552,7 +555,7 @@ describe("what the command leaves behind", () => {
       { ...same, holdMs: 2000 },
       { ...same, bounds: { failed: 0.02, p95Ms: 60_000 } },
     ];
-    const root = await materialise({
+    await using repo = await materialise({
       [`${RESULTS}/20260101T000000.000Z.json`]: resultOf(1, same),
       ...Object.fromEntries(
         decoys.map((decoy, at) => [`${RESULTS}/20260102T00000${at}.000Z.json`, resultOf(7, decoy)]),
@@ -563,7 +566,7 @@ describe("what the command leaves behind", () => {
     });
     const result = await rampOf(
       target.health,
-      root,
+      repo.root,
       "--max-users",
       "1",
       "--max-p95",
@@ -573,8 +576,8 @@ describe("what the command leaves behind", () => {
   });
 
   test("arguments it cannot read exit 2 with the usage", async () => {
-    const root = await materialise({});
-    const { status, stderr } = await command(root, ["--health", "localhost"]);
+    await using repo = await materialise({});
+    const { status, stderr } = await command(repo.root, ["--health", "localhost"]);
     expect(status).toBe(WRONG_ARGUMENTS);
     expect(stderr).toContain("capacity-ramp --health <url>");
   });

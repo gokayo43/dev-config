@@ -28,8 +28,12 @@ const CLEAN: Tree = {
 };
 
 async function gate(tree: Tree, allowlist = ""): Promise<string[]> {
-  const root = await materialise(tree);
-  const problems = await stackGate(root, DENYLIST, allowlistFrom(allowlist, "stack-allowlist"));
+  await using repo = await materialise(tree);
+  const problems = await stackGate(
+    repo.root,
+    DENYLIST,
+    allowlistFrom(allowlist, "stack-allowlist"),
+  );
   return problems.map(({ file, message }) => `${file ?? ""}: ${message}`);
 }
 
@@ -133,14 +137,14 @@ describe("stack gate", () => {
   test("a manifest deleted from the worktree is not read out of the index", async () => {
     // The scaffolder's last act is to delete itself and its staging tree, so a
     // scaffolded repo's index still lists package.json files that are gone.
-    const root = await materialise({
+    await using repo = await materialise({
       ...CLEAN,
       "setup/monorepo/apps/api/package.json": JSON.stringify({
         dependencies: { ioredis: "5.9.1" },
       }),
     });
-    await trackThenDelete(root, "setup");
-    expect(await stackGate(root, DENYLIST, allowlistFrom("", "stack-allowlist"))).toEqual([]);
+    await trackThenDelete(repo.root, "setup");
+    expect(await stackGate(repo.root, DENYLIST, allowlistFrom("", "stack-allowlist"))).toEqual([]);
   });
 
   test("a denied pick nobody allowlisted is refused, and the diagnostic names the hatch", async () => {
@@ -371,8 +375,12 @@ describe("a denylist that is not one", () => {
   const ENTRY = { names: ["dayjs"], reason: "Temporal on the server" };
 
   async function against(denylist: unknown): Promise<Problem[]> {
-    const root = await materialise({ ...CLEAN, "denylist.json": JSON.stringify(denylist) });
-    return await stackGate(root, `${root}/denylist.json`, allowlistFrom("", "stack-allowlist"));
+    await using repo = await materialise({ ...CLEAN, "denylist.json": JSON.stringify(denylist) });
+    return await stackGate(
+      repo.root,
+      `${repo.root}/denylist.json`,
+      allowlistFrom("", "stack-allowlist"),
+    );
   }
 
   /** What the gate refused a denylist with, so a case can assert on the whole sentence. */

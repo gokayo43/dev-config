@@ -81,9 +81,9 @@ describe("the lanes that take the flag", () => {
    * it catches nothing on a bun that drops the empty word.
    */
   async function words(script: string, affected: string): Promise<string[]> {
-    const root = await materialise(MONOREPO);
-    const bin = join(root, "bin");
-    const recorded = join(root, "argv.json");
+    await using repo = await materialise(MONOREPO);
+    const bin = join(repo.root, "bin");
+    const recorded = join(repo.root, "argv.json");
     // NUL-delimited, because the word this has to see is the empty one: a
     // newline-delimited record cannot tell "no arguments" from "one empty
     // argument", which is exactly the pair being graded.
@@ -93,7 +93,7 @@ describe("the lanes that take the flag", () => {
     );
     await chmod(join(bin, "bun"), 0o755);
     const proc = Bun.spawn(["bash", "-c", script], {
-      cwd: root,
+      cwd: repo.root,
       env: {
         ...process.env,
         PATH: `${bin}:${process.env["PATH"] ?? ""}`,
