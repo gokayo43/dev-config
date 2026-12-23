@@ -44,8 +44,9 @@ import {
   testRegistry,
   unreaped,
 } from "./dev-server-fixture.ts";
+import { FOLDER_VARIABLE } from "./leftovers.ts";
 import { besideAHiddenProcess, runningIn } from "./proc-reading.ts";
-import { outside } from "./tree.ts";
+import { materialise, outside } from "./tree.ts";
 
 /** A worktree on a branch, as the two derivations take one. */
 const named = (worktree: string, branch: string) => ({ worktree, branch, detached: false });
@@ -676,8 +677,13 @@ describe("a server that has died and is not yet reaped", () => {
     // listed and its read refused. The wrong implementation fails on that
     // refusal and keeps the record of a server that is gone. The whole case
     // runs in the namespace, since a server started outside it is not listed
-    // by the `/proc` it mounts.
-    const probe = `const fixture = await import(${JSON.stringify(join(import.meta.dir, "dev-server-fixture.ts"))});
+    // by the `/proc` it mounts, and so in a process that takes a fixture folder
+    // of its own, beside this run's.
+    await using own = await materialise({});
+    const probe = `process.env[${JSON.stringify(FOLDER_VARIABLE)}] = ${JSON.stringify(join(own.root, "fixtures"))};
+const { takeFolder } = await import(${JSON.stringify(join(import.meta.dir, "leftovers.ts"))});
+await takeFolder();
+const fixture = await import(${JSON.stringify(join(import.meta.dir, "dev-server-fixture.ts"))});
 await using scratch = await fixture.scratchRepo({ dev: fixture.SERVES });
 await using started = await scratch.devServerUnreaped(scratch.root, "up");
 if (started.code !== 0) throw new Error("up exited " + started.code + ": " + started.stderr);
