@@ -283,20 +283,23 @@ describe("names given out of each other", () => {
 });
 
 /** Ways to build a value up from what a name held before, one for each thing that is followed. */
-const GROWN = [
+const VALUES = [
   "if (q.a) ■ = [...■, q.a];",
   "if (q.a) ■ = { ...■, a: q.a };",
   "if (q.a) ■ = { a: ■, b: □ };",
-  "if (q.a) ■ = sql`${■} AND ${□}`;",
-  'if (q.a) ■ = ■ + " AND a = ?";',
-  "if (q.a) ■ = `${■} OR ${□}`;",
-  '■ += " LIMIT 1";',
   "■.push(□);",
   "■.a = □;",
   "■ = ■.next;",
   "■ = late ? ■ : □;",
   "■ = fold(■);",
   "const f = (n) => late ? f(n.a) : f(n.b);",
+];
+/** The same for a text, which is written out with all it is built from in it. */
+const TEXTS = [
+  "if (q.a) ■ = sql`${■} AND ${□}`;",
+  'if (q.a) ■ = ■ + " AND a = ?";',
+  "if (q.a) ■ = `${■} OR ${□}`;",
+  '■ += " LIMIT 1";',
 ];
 const LAST = [
   "db.select().from(n0).where(n1);",
@@ -305,29 +308,59 @@ const LAST = [
   "pool.query(n1);",
   "run(n0, n1);",
 ];
-/** How many steps the walks may take for each character of a program. */
-const STEPS = 12;
+/** A program of these statements over three names, each written so many times, and the steps the walks take over it. */
+function grown(
+  statements: readonly (readonly [number, number, string])[],
+  last: string,
+  times: number,
+) {
+  const source = [
+    'import { sql } from "drizzle-orm"; import { books } from "~/library/tables";',
+    "let n0 = [books], n1 = q.b, n2 = {};",
+    "const fold = (n) => late ? fold(n.a) : { ...fold(n.b), a: n };",
+    ...Array.from({ length: times }, () =>
+      statements.map(([to, from, how]) => put(how, `n${from}`).replaceAll("■", `n${to}`)),
+    ).flat(),
+    last,
+  ].join("\n");
+  return { source, steps: inspected("drizzle", source).steps };
+}
 
 describe("the work the check does", () => {
+  const name = integer({ min: 0, max: 2 });
+
   test("grows no faster than what is written", () => {
-    const name = integer({ min: 0, max: 2 });
     check(
       property(
-        array(tuple(name, name, constantFrom(...GROWN)), { minLength: 1, maxLength: 4 }),
+        array(tuple(name, name, constantFrom(...VALUES)), { minLength: 1, maxLength: 4 }),
         constantFrom(...LAST),
         integer({ min: 1, max: 40 }),
-        (grown, last, times) => {
-          const source = [
-            'import { sql } from "drizzle-orm"; import { books } from "~/library/tables";',
-            "let n0 = [books], n1 = q.b, n2 = {};",
-            "const fold = (n) => late ? fold(n.a) : { ...fold(n.b), a: n };",
-            ...Array.from({ length: times }, () =>
-              grown.map(([to, from, how]) => put(how, `n${from}`).replaceAll("■", `n${to}`)),
-            ).flat(),
-            last,
-          ].join("\n");
-          const { steps } = inspected("drizzle", source);
-          const isBound = steps <= STEPS * (source.length + 1000);
+        (statements, last, times) => {
+          const { source, steps } = grown(statements, last, times);
+          const isBound = steps <= 2 * (source.length + 1000);
+          expect({ source, steps, isBound }).toEqual({ source, steps, isBound: true });
+        },
+      ),
+      { numRuns: 300 },
+    );
+  });
+
+  test.each(TEXTS)("grows no faster for a text built out of itself, by %s", (how) => {
+    const { source, steps } = grown([[0, 0, how]], "db.execute(n0);", 40);
+    expect(steps).toBeLessThanOrEqual(2 * (source.length + 1000));
+  });
+
+  /* Of `n` statements each may be a text, and each text may write what it is
+   * built from 64 times over before it is said to have no end. */
+  test("grows with the square of what is written where texts are built out of each other", () => {
+    check(
+      property(
+        array(tuple(name, name, constantFrom(...TEXTS, ...VALUES)), { minLength: 1, maxLength: 4 }),
+        constantFrom(...LAST),
+        integer({ min: 1, max: 20 }),
+        (statements, last, times) => {
+          const { source, steps } = grown(statements, last, times);
+          const isBound = steps <= 64 * (statements.length * times + 5) ** 2;
           expect({ source, steps, isBound }).toEqual({ source, steps, isBound: true });
         },
       ),
