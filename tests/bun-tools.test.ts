@@ -120,7 +120,11 @@ test.each([
   ["at oxfmt's width where the repo has no formatter config", {}, 1],
   ["at the width a config file states", { ".oxfmtrc.json": '{ "printWidth": 60 }' }, 4],
 ])("fmt formats %s", async (_, config, lines) => {
-  await using repo = await materialise({ ...APP, ...config });
+  // Outside this checkout, whose own formatter config the formatter would find above it.
+  await using repo = await outside();
+  for (const [path, contents] of Object.entries({ ...APP, ...config })) {
+    await Bun.write(join(repo.root, path), contents);
+  }
   const ran = await run([BUN, COMMAND, "fmt", "--stdin-filepath", "a.ts"], repo.root, WIDE);
   expect(ran.out.trimEnd().split("\n")).toHaveLength(lines);
 });

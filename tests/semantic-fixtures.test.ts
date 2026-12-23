@@ -123,7 +123,7 @@ const NOON_UTC_FIXTURE: Tree = {
  * builds are dropped too, for the run in which it left them behind.
  */
 async function replayed(repo: Repo, dir: string = FIXTURES): Promise<Verdict> {
-  await using _built = dropped(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
+  await using _built = await dropped(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
   await using declared = await emptyDatabase("fixtures");
   return await replayGate({
     root: repo.root,
@@ -282,7 +282,7 @@ describe("the semantic-fixture gate", () => {
   test("the database the caller declared is untouched by any of it", async () => {
     await using database = await emptyDatabase("fixtures");
     await using repo = await repoWith([READS_THEM_AS_UTC], NOON_UTC_FIXTURE);
-    await using _built = dropped(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
+    await using _built = await dropped(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
     await replayGate({
       root: repo.root,
       url: database.url,
@@ -301,7 +301,7 @@ describe("the semantic-fixture gate", () => {
   test("the database it builds is gone whichever way it went", async () => {
     await using repo = await repoWith([READS_THEM_AS_AUCKLAND], NOON_UTC_FIXTURE);
     const own = fixtureDatabase(repo.root);
-    await using _built = dropped(own, upgradeDatabase(repo.root));
+    await using _built = await dropped(own, upgradeDatabase(repo.root));
     await using declared = await emptyDatabase("fixtures");
     const verdict = await replayGate({
       root: repo.root,

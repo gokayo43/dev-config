@@ -298,7 +298,7 @@ test("gives up on a live holder after its patience, naming it", async () => {
   await finish(ground);
 
   expect(String(waiter.failure)).toContain(
-    `has been held for 100ms by process ${process.pid}, which is still running`,
+    `is held by process ${process.pid}, which was still running after a wait of 100ms: wait until it has ended, or stop it`,
   );
 });
 

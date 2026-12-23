@@ -9,7 +9,7 @@ import { rows } from "../.github/actions/db-gate/database.ts";
 import { replayGate, upgradeDatabase } from "../.github/actions/db-gate/replay.ts";
 
 import { containing } from "./matchers.ts";
-import { emptyDatabase, onServer, SERVER } from "./postgres.ts";
+import { dropped, emptyDatabase, onServer, SERVER } from "./postgres.ts";
 import { lineage, type Migration, migratesFrom, scripted } from "./lineage.ts";
 import { git, history, IDENTITY, type Repo, under } from "./tree.ts";
 
@@ -22,9 +22,10 @@ import { git, history, IDENTITY, type Repo, under } from "./tree.ts";
  *
  * Every repo in the suite is a real git repository with a real migrator, so
  * what the gate reads is a history and a lineage rather than a description of
- * one. Nothing here clears the database the gate builds between cases: the gate
- * drops it, and a suite that tidied up after it would be the reason nobody
- * noticed it had stopped.
+ * one. A case drops the database the gate builds for it, for the run that is
+ * killed inside the gate. The gate drops it too, and the case about that looks
+ * before anything here has: a suite that only tidied up after it would be the
+ * reason nobody noticed it had stopped.
  *
  * Every name this suite puts on the server carries the process it came from, and
  * the gate's own carries the checkout it is replaying — so a second run of this
@@ -87,6 +88,12 @@ async function replay(repo: Repo, upgrade: Event | undefined): Promise<Verdict> 
  * replay they ride on.
  */
 async function replayIn(root: string, upgrade: Event | undefined): Promise<Verdict> {
+  await using _built = await dropped(upgradeDatabase(root));
+  return await gated(root, upgrade);
+}
+
+/** The gate alone, for the case about the database it builds and whether it drops it. */
+async function gated(root: string, upgrade: Event | undefined): Promise<Verdict> {
   await using declared = await emptyDatabase("replay");
   return await replayGate({ root, url: declared.url, upgrade, fixtures: "" });
 }
@@ -429,14 +436,16 @@ describe("replay gate", () => {
         ...lineage("drizzle", CREATES_THING, ADDS_SLUG),
       },
     );
-    await replay(converges, pushedOver(converges.revs[0] ?? ""));
+    await using _converges = await dropped(upgradeDatabase(converges.root));
+    await gated(converges.root, pushedOver(converges.revs[0] ?? ""));
     expect(await exists(upgradeDatabase(converges.root))).toBe(false);
 
     await using diverges = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING_WITH_SLUG) },
     );
-    await replay(diverges, pushedOver(diverges.revs[0] ?? ""));
+    await using _diverges = await dropped(upgradeDatabase(diverges.root));
+    await gated(diverges.root, pushedOver(diverges.revs[0] ?? ""));
     expect(await exists(upgradeDatabase(diverges.root))).toBe(false);
   });
 
@@ -475,6 +484,7 @@ describe("replay gate", () => {
         ...lineage("drizzle", CREATES_THING, ADDS_SLUG),
       },
     );
+    await using _left = await dropped(upgradeDatabase(repo.root));
     await onServer([`create database "${upgradeDatabase(repo.root)}"`]);
 
     const verdict = await replay(repo, pushedOver(repo.revs[0] ?? ""));

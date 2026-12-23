@@ -3,7 +3,16 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { duplicateCode } from "../.github/actions/duplicate-code/duplicate-code.ts";
-import { type Fixture, git, history, IDENTITY, owning, scratch, type Tree } from "./tree.ts";
+import {
+  type Fixture,
+  git,
+  history,
+  IDENTITY,
+  outside,
+  owning,
+  scratch,
+  type Tree,
+} from "./tree.ts";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -260,7 +269,9 @@ describe("the duplicate-code command", () => {
   test("is the package's duplicate-code bin, and its packed copy runs", async () => {
     const manifest: unknown = await Bun.file(join(ROOT, "package.json")).json();
     expect(manifest).toMatchObject({ bin: { "duplicate-code": "./duplicate-code.ts" } });
-    await using packed = await scratch();
+    // Outside this checkout, so that no node_modules above it holds a package the
+    // manifest forgot to declare.
+    await using packed = await outside();
     const pack = await spawned(
       ["bun", "pm", "pack", "--ignore-scripts", "--quiet", "--destination", packed.root],
       ROOT,

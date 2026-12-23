@@ -1,37 +1,16 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 
-import { hasCode } from "../errors.ts";
+import { FIXTURES, nextName, recorded, remove } from "./leftovers.ts";
 
 /** A repository as a map of path to contents. Absent means the file is not there. */
 export type Tree = Record<string, string>;
 
-/**
- * The variable that gives a run a folder of its own. Only a run that a case
- * starts in this checkout sets it: that one runs beside the run that started it.
- */
-export const FOLDER_VARIABLE = "TEST_SCRATCH_DIR";
-
-/** Inside the checkout, so that whatever is left there goes when the checkout does. */
-export const FIXTURES =
-  process.env[FOLDER_VARIABLE] ?? join(dirname(import.meta.dir), ".test-scratch");
-
-/**
- * Deletes a fixture, also where the tool a case ran has left a folder in it that
- * its owner may not write in, as a build does in its cache.
- */
-export async function remove(root: string): Promise<void> {
-  const gone = async () => await rm(root, { recursive: true, force: true });
-  await gone().catch(async (error: unknown) => {
-    if (!hasCode(error, "EACCES")) throw error;
-    await Bun.spawn(["chmod", "-R", "u+rwX", root]).exited;
-    await gone();
-  });
-}
-
-/** The fixture's position in the run, which is the half of its name that varies. */
-let made = 0;
+// A fixture that is no repository stands in this one, and git looks upwards for
+// one: with nothing in its way it would read this checkout, or commit to it.
+process.env["GIT_CEILING_DIRECTORIES"] = FIXTURES;
 
 /** A folder of one case, held with `await using`, which deletes it when the case ends, failed or not. */
 export interface Fixture extends AsyncDisposable {
@@ -65,31 +44,30 @@ export function owning<Contents extends object>(
  * case invents a database name nothing will ever derive a second time, and a
  * suite that dies to a `kill -9` leaves one behind on the server forever.
  * Deriving the root instead, from this checkout, from the test file that runs and
- * from the order the fixtures are made in, puts the next run of this suite on the
+ * from how many that file has made, puts the next run of this suite on the
  * same names, where `drop database if exists` reclaims them.
  */
 export async function scratch(): Promise<Fixture> {
-  const root = join(FIXTURES, `${basename(Bun.main, ".test.ts")}-${made++}`);
+  const root = join(FIXTURES, nextName());
   await mkdir(root);
-  return {
-    root,
-    [Symbol.asyncDispose]: async () => await remove(root),
-  };
+  return { root, [Symbol.asyncDispose]: async () => await remove(root) };
 }
 
 /**
  * An empty directory outside any checkout, in the system's temporary folder, for
  * a case this checkout's own path or contents would answer: a socket, whose path
- * Linux keeps to 107 bytes, a command run where there is no repository, or a
- * package that no folder above holds. What a killed run leaves here nothing
- * clears, so every other case takes `scratch`.
+ * Linux keeps to 107 bytes, a command run where there is no repository, a
+ * package that no folder above holds, or a tool that looks for its config in
+ * every folder above.
  */
 export async function outside(): Promise<Fixture> {
-  const root = await mkdtemp(join(tmpdir(), "fixture-"));
-  return {
-    root,
-    [Symbol.asyncDispose]: async () => await remove(root),
-  };
+  const parent = tmpdir();
+  const name = `fixture-${randomBytes(4).toString("hex")}`;
+  await using making = new AsyncDisposableStack();
+  making.use(await recorded("folder", parent, name));
+  const root = join(parent, name);
+  await mkdir(root, { mode: 0o700 });
+  return owning(making, { root });
 }
 
 /**

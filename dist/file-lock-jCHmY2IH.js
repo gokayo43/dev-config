@@ -247,7 +247,7 @@ async function sweep(path, patienceMs, between, me) {
 */
 var LockHeld = class extends Error {
 	constructor(path, patienceMs, holder) {
-		super(`${path} has been held for ${patienceMs}ms by process ${holder}, which is still running: wait for it, or remove ${path} if that process is not using it.`);
+		super(`${path} is held by process ${holder}, which was still running after a wait of ${patienceMs}ms: wait until it has ended, or stop it.`);
 		this.name = "LockHeld";
 	}
 };

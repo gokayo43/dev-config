@@ -99,8 +99,8 @@ coverageSkipTestFiles = true
 #
 # `tests/request-timing-*-app/**` — the request-timing fixture apps, a Next.js
 # app and a TanStack Start one, which run in the server a suite starts: `next
-# start` in a process of its own, and the Start app as the Vite build in
-# `node_modules/.cache`, so neither app's own source is the code that runs. The
+# start` in a process of its own, and the Start app as the Vite build in its
+# suite's fixture, so neither app's own source is the code that runs. The
 # runner sees one only where a suite imports it: a constant module such as the
 # Start app's `src/lanes.ts`, at whatever loading it executes, and every Next.js
 # route module, which the conformance kit's route-tree check loads to read the
@@ -109,7 +109,7 @@ coverageSkipTestFiles = true
 # `tests/request-timing-trpc.test.ts` and
 # `tests/request-timing-tanstack-start.test.ts`.
 #
-# `.test-scratch/**` — the scratch trees `tests/tree.ts` writes, whose route
+# `.test-scratch/**` — the scratch trees `tests/tree.ts` makes, whose route
 # files the route-tree check's own cases load for the same reason. They are what
 # a case reads, not code of this repo.
 #

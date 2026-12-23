@@ -31,6 +31,7 @@ import {
 } from "../dev-server-derive.ts";
 import { type Files, filesOf } from "../dev-server-registry.ts";
 import { bootId, procStat } from "../file-lock.ts";
+import { recorded } from "./leftovers.ts";
 import { heard } from "./proc-reading.ts";
 import { owning, scratch } from "./tree.ts";
 
@@ -218,15 +219,15 @@ export interface Registry extends AsyncDisposable {
 /**
  * A registry of a case's own. Its machine file allows eight boots, so a case is
  * capped only where it says so. Disposal removes every container labelled with
- * it and nothing else, then the directory. A run killed outright leaves its
- * containers, and this one's registry then has the name theirs had, so they go
- * before a case counts any.
+ * it and nothing else, then the directory.
  */
 export async function testRegistry(): Promise<Registry> {
   await using making = new AsyncDisposableStack();
   const { root: home } = making.use(await scratch());
   const dir = join(home, "dev-server");
   const machineFile = join(home, "machine.json");
+  const label = `${REGISTRY_LABEL}=${dir}`;
+  making.use(await recorded("containers", DOCKER.join(" "), label));
   const containers = async (): Promise<string[]> => {
     const listed = await docker(
       "ps",
@@ -234,16 +235,10 @@ export async function testRegistry(): Promise<Registry> {
       "--quiet",
       "--no-trunc",
       "--filter",
-      `label=${REGISTRY_LABEL}=${dir}`,
+      `label=${label}`,
     );
     return listed === "" ? [] : listed.split("\n");
   };
-  const removed = async (): Promise<void> => {
-    const left = await containers();
-    if (left.length > 0) await docker("rm", "--force", "--volumes", ...left);
-  };
-  await removed();
-  making.defer(removed);
   const machine: Registry["machine"] = async (limits) => {
     if (limits === null) await rm(machineFile, { force: true });
     else await Bun.write(machineFile, JSON.stringify(limits));

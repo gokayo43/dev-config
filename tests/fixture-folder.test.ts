@@ -1,51 +1,14 @@
-/**
- * The folder the fixtures lie in, observed from outside: each case starts a run
- * of its own over a test file it writes, with a folder of that run's own, and
- * reads what is left in it. From inside, the run that would have to report a
- * forgotten fixture is the one that reports it.
- */
+/** The folder the fixtures lie in, observed from outside: `tests/spawned-run.ts`. */
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 
-import { plainly } from "../.github/actions/_lib/gate.ts";
-import { heard } from "./proc-reading.ts";
-import { FIXTURES, FOLDER_VARIABLE, materialise, SPAWNED_CASE_MS } from "./tree.ts";
+import { FIXTURES, FOLDER_VARIABLE } from "./leftovers.ts";
+import { fixturesIn, HERE, holding, imported, killed, runs, waiting } from "./spawned-run.ts";
+import { materialise } from "./tree.ts";
 
-const HERE = join(import.meta.dir, "..");
-
-/** A test file of one case, whose body is `body`. */
-function holding(body: string): string {
-  return `
-import { expect, test } from "bun:test";
-import { materialise } from ${JSON.stringify(join(HERE, "tests", "tree.ts"))};
-
-test("a case", async () => {
-  ${body}
-});
-`;
-}
-
-/** A run of the test file at `file` whose fixtures lie in `folder`. */
-function starts(file: string, folder: string) {
-  return Bun.spawn([process.execPath, "test", "--timeout", `${SPAWNED_CASE_MS}`, file], {
-    cwd: HERE,
-    env: { ...plainly(process.env), [FOLDER_VARIABLE]: folder },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-}
-
-/** The same run to its end: its exit status and what it said. */
-async function runs(file: string, folder: string): Promise<{ code: number; said: string }> {
-  const proc = starts(file, folder);
-  const [out, bad] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  return { code: await proc.exited, said: `${out}\n${bad}` };
-}
+const MAKES_ONE = holding(`await using _repo = await materialise({ "a.txt": "a" });`);
 
 describe("the folder a run's fixtures lie in", () => {
   // The likeliest wrong implementation checks nothing at the end, which is how
@@ -56,11 +19,11 @@ describe("the folder a run's fixtures lie in", () => {
     });
     const folder = join(repo.root, "fixtures");
 
-    const { code, said } = await runs(join(repo.root, "forgetful.test.ts"), folder);
+    const { code, said } = await runs(folder, [join(repo.root, "forgetful.test.ts")]);
 
     expect(said).toContain("1 pass");
     expect(said).toContain(
-      `this run left forgetful-0 in ${folder}, each named after the test file that made it: hold a fixture with \`await using\``,
+      `this run left forgetful-0, each named in ${folder} after the test file that made it: hold a fixture with \`await using\``,
     );
     expect(code).toBe(1);
   });
@@ -76,12 +39,12 @@ describe("the folder a run's fixtures lie in", () => {
     });
     const folder = join(repo.root, "fixtures");
 
-    const { code, said } = await runs(join(repo.root, "failing.test.ts"), folder);
+    const { code, said } = await runs(folder, [join(repo.root, "failing.test.ts")]);
 
     expect(said).toContain("1 fail\n");
     expect(said).not.toContain("this run left");
     expect(code).toBe(1);
-    expect(await readdir(folder)).toEqual([]);
+    expect(await fixturesIn(folder)).toEqual([]);
   });
 
   // Killed outright, a run deletes nothing. The wrong implementations clear only
@@ -89,41 +52,131 @@ describe("the folder a run's fixtures lie in", () => {
   // a folder that nobody may write in, as a build leaves one.
   test("what a killed run left is gone after the next one, whatever file that runs", async () => {
     await using repo = await materialise({
-      "killed.test.ts": holding(
+      "killed.test.ts": waiting(
         `const repo = await materialise({ "a.txt": "a", "cache/b.txt": "b" });
-  await Bun.$\`chmod 555 \${repo.root}/cache\`;
-  console.log("made");
-  await Bun.sleep(${SPAWNED_CASE_MS});`,
+  await Bun.$\`chmod 555 \${repo.root}/cache\`;`,
+        `"made"`,
       ),
-      "next.test.ts": holding(`await using _repo = await materialise({ "a.txt": "a" });`),
+      "next.test.ts": MAKES_ONE,
     });
     const folder = join(repo.root, "fixtures");
-    const killed = starts(join(repo.root, "killed.test.ts"), folder);
-    try {
-      await heard(killed.stdout, 2);
-    } finally {
-      killed.kill("SIGKILL");
-      await killed.exited;
-    }
-    expect(await readdir(folder)).toContain("killed-0");
+    await killed(folder, join(repo.root, "killed.test.ts"));
+    expect(await fixturesIn(folder)).toEqual(["killed-0"]);
 
-    const { code, said } = await runs(join(repo.root, "next.test.ts"), folder);
+    const { code, said } = await runs(folder, [join(repo.root, "next.test.ts")]);
 
     expect(code, said).toBe(0);
-    expect(await readdir(folder)).toEqual([]);
+    expect(await fixturesIn(folder)).toEqual([]);
   });
 
   // The wrong implementation clears whatever it finds, and what it finds is what
-  // the run beside it is reading.
+  // the run beside it is reading. The refusal that said to delete the lock had
+  // its reader do the same by hand.
   test("a run started beside a live one is refused, and the live one keeps its fixtures", async () => {
-    await using repo = await materialise({
-      "second.test.ts": holding(`await using _repo = await materialise({ "a.txt": "a" });`),
-    });
+    await using repo = await materialise({ "second.test.ts": MAKES_ONE });
 
-    const { code, said } = await runs(join(repo.root, "second.test.ts"), FIXTURES);
+    const { code, said } = await runs(FIXTURES, [join(repo.root, "second.test.ts")]);
 
-    expect(said).toContain(`process ${process.pid}`);
+    expect(said).toContain(
+      `is held by process ${process.pid}, which was still running after a wait of 0ms: wait until it has ended, or stop it.`,
+    );
     expect(code).toBe(1);
     expect(existsSync(join(repo.root, "second.test.ts"))).toBe(true);
   });
+
+  // The wrong implementation empties whatever folder the variable names, which
+  // for a variable set by mistake is somebody's own.
+  test("a folder that holds files of somebody else is refused, and they stay", async () => {
+    await using repo = await materialise({
+      "run.test.ts": MAKES_ONE,
+      "theirs/notes/thesis.txt": "a year's work",
+      "theirs/todo.txt": "milk",
+    });
+    const folder = join(repo.root, "theirs");
+
+    const { code, said } = await runs(folder, [join(repo.root, "run.test.ts")]);
+
+    expect(said).toContain(
+      `${folder} holds files this suite did not make, notes, todo.txt, and a run deletes everything in its folder: none was deleted. Empty the folder yourself, or name another in ${FOLDER_VARIABLE}.`,
+    );
+    expect(code).toBe(1);
+    expect((await readdir(folder)).toSorted()).toEqual(["notes", "todo.txt"]);
+    expect(await Bun.file(join(folder, "notes/thesis.txt")).text()).toBe("a year's work");
+  });
+});
+
+// Bun reads `bunfig.toml`, and so the preloads, only in the directory it is
+// started in.
+describe("a run that loaded none of the preloads", () => {
+  // The wrong implementation makes the fixture all the same, in a folder nobody
+  // cleared or checks, beside a run that may hold it.
+  test("makes no fixture, and is told where to start", async () => {
+    await using repo = await materialise({ "stray.test.ts": MAKES_ONE });
+    const folder = join(repo.root, "fixtures");
+
+    const { code, said } = await runs(folder, [join(repo.root, "stray.test.ts")], {
+      cwd: join(HERE, "tests"),
+    });
+
+    expect(said).toContain(
+      `this run does not hold ${folder}, where its fixtures would lie: start \`bun test\` in ${HERE}`,
+    );
+    expect(code).toBe(1);
+    expect(existsSync(folder)).toBe(false);
+  });
+
+  // The wrong implementation leaves the ceiling to the preload, and git in the
+  // folder then answers for the checkout around it.
+  test("still keeps git in the folder from finding the checkout around it", async () => {
+    await using repo = await materialise({
+      "fixtures/a/b.txt": "b",
+      "stray.test.ts": holding(
+        `const git = Bun.spawnSync(["git", "rev-parse", "--show-toplevel"], {
+    cwd: FIXTURES + "/a",
+    env: process.env,
+    stderr: "pipe",
+  });
+  expect(git.stderr.toString()).toContain("not a git repository");`,
+        // For what loading it does: Bun leaves out an import whose names nothing uses.
+        `import ${JSON.stringify(join(HERE, "tests", "tree.ts"))};`,
+        imported("FIXTURES", "leftovers.ts"),
+      ),
+    });
+
+    const { code, said } = await runs(
+      join(repo.root, "fixtures"),
+      [join(repo.root, "stray.test.ts")],
+      { cwd: join(HERE, "tests") },
+    );
+
+    expect(code, said).toBe(0);
+  });
+});
+
+// A database a gate builds is named after its fixture's path, and is found again
+// only by the run that gives that path again. The wrong implementations count
+// over the whole run, where a file's names depend on the files before it, or
+// from nothing in every case, where two cases share a folder.
+test("a test file's fixtures are counted from 0 whichever files run beside it, no two alike", async () => {
+  const twice = `${holding(`await using one = await materialise({});
+  await using other = await materialise({});
+  console.log("made " + one.root + "\\nmade " + other.root);`)}
+test("another case", async () => {
+  await using third = await materialise({});
+  console.log("made " + third.root);
+});
+`;
+  await using repo = await materialise({ "one.test.ts": twice, "other.test.ts": twice });
+  const folder = join(repo.root, "fixtures");
+
+  const { code, said } = await runs(
+    folder,
+    ["one", "other"].map((name) => join(repo.root, `${name}.test.ts`)),
+  );
+
+  expect(code, said).toBe(0);
+  const made = [...said.matchAll(/^made (.*)$/gmu)].map(([, root = ""]) => root);
+  expect(made.toSorted()).toEqual(
+    ["one-0", "one-1", "one-2", "other-0", "other-1", "other-2"].map((name) => join(folder, name)),
+  );
 });

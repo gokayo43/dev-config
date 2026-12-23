@@ -45,9 +45,9 @@ const METERED = ["/api/summoner/anyone", "/api/summoner/someone-else"] as const;
 const HERE = import.meta.dir;
 
 /**
- * The fixture's own test file. Absolute imports because it runs from a
- * directory outside this repo, and there is nothing to install: everything it
- * reaches for is either this tree or a Bun built-in.
+ * The fixture's own test file. Absolute imports because it runs from a folder
+ * of its own, and there is nothing to install: everything it reaches for is
+ * either this tree or a Bun built-in.
  */
 function fixture(flaw: Flaw | undefined): string {
   const built =

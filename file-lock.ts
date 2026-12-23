@@ -340,7 +340,7 @@ async function sweep(path: string, patienceMs: number, between: Between, me: Me)
 export class LockHeld extends Error {
   constructor(path: string, patienceMs: number, holder: number) {
     super(
-      `${path} has been held for ${patienceMs}ms by process ${holder}, which is still running: wait for it, or remove ${path} if that process is not using it.`,
+      `${path} is held by process ${holder}, which was still running after a wait of ${patienceMs}ms: wait until it has ended, or stop it.`,
     );
     this.name = "LockHeld";
   }

@@ -134,7 +134,7 @@ async function running(backfill: string, seed: string = SEEDS, creates: Migratio
   );
   const evidence = making.use(await evidenceDir());
   const database = backfillDatabase(root);
-  making.use(dropped(database));
+  making.use(await dropped(database));
   return owning(making, {
     verdict: backfillGate({
       root,

@@ -2,6 +2,7 @@ import { SQL } from "bun";
 
 import { required } from "../.github/actions/_lib/gate.ts";
 import { beside } from "../.github/actions/db-gate/database.ts";
+import { recorded } from "./leftovers.ts";
 import { owning } from "./tree.ts";
 
 /**
@@ -37,12 +38,15 @@ export async function onServer(statements: readonly string[]): Promise<void> {
   }
 }
 
-/** Databases that are gone from the server once this is disposed, whoever makes them and whether or not they are there. */
-export function dropped(...names: readonly string[]): AsyncDisposable {
-  return {
-    [Symbol.asyncDispose]: async () =>
-      await onServer(names.map((name) => `drop database if exists "${name}" with (force)`)),
-  };
+/**
+ * Databases that are gone from the server once this is disposed, whoever makes
+ * them and whether or not they are there. Asked for before they are made, so
+ * that the next run removes them where this one is killed.
+ */
+export async function dropped(...names: readonly string[]): Promise<AsyncDisposable> {
+  await using making = new AsyncDisposableStack();
+  for (const name of names) making.use(await recorded("Postgres database", SERVER, name));
+  return making.move();
 }
 
 /** How many databases this process has asked for. */
@@ -57,13 +61,14 @@ export interface Database extends AsyncDisposable {
  * An empty database of this case's own, and of this process's, so that two runs
  * of the suite against one server never name the same database. Dropped before it
  * is created for the reason the gate drops its own first: a run killed mid-case
- * leaves databases behind, and a pid the kernel has since handed out again would
- * otherwise meet them as a name it cannot use.
+ * leaves databases behind until the next run in its checkout, and a pid the
+ * kernel has since handed out again would otherwise meet them as a name it
+ * cannot use.
  */
 export async function emptyDatabase(stem: string): Promise<Database> {
   const name = `${stem}_${process.pid}_${asked++}`;
   await using making = new AsyncDisposableStack();
-  making.use(dropped(name));
+  making.use(await dropped(name));
   await onServer([`drop database if exists "${name}" with (force)`, `create database "${name}"`]);
   return owning(making, { url: beside(SERVER, name) });
 }

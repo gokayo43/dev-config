@@ -3,34 +3,28 @@
  * Vite and the Start plugin, as `vite build` builds the template, and answers
  * where its server entry landed.
  *
- * The output goes under `node_modules/.cache`, which git ignores and from
- * which the bundle's imports of `react` and the rest resolve. Start's build
+ * The output goes into a scratch fixture, which lies in this checkout, so the
+ * bundle's imports of `react` and the rest resolve from it. Start's build
  * reads its route manifest from the router generator, which writes a route
- * tree of its own; the fixture's routes are code, so the generator is pointed
- * at a scratch directory holding only a root route, and what it writes there
- * is read by nothing.
+ * tree of its own; the app's routes are code, so the generator is pointed
+ * at a folder of the same fixture holding only a root route, and what it writes
+ * there is read by nothing.
  */
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import { createBuilder } from "vite";
 
-import { scratch } from "./tree.ts";
+import { owning, scratch } from "./tree.ts";
 
 const FIXTURE = join(import.meta.dir, "request-timing-start-app");
 
 /** The built app, removed on disposal. `server` is the server entry's module. */
 export async function builtStartFixture() {
-  const out = join(
-    import.meta.dir,
-    "..",
-    "node_modules",
-    ".cache",
-    `request-timing-start-${process.pid}`,
-  );
-  await using fixture = await scratch();
-  const generated = fixture.root;
+  await using making = new AsyncDisposableStack();
+  const { root: generated } = making.use(await scratch());
+  const out = join(generated, "out");
   await mkdir(join(generated, "routes"));
   await writeFile(
     join(generated, "routes", "__root.ts"),
@@ -53,8 +47,5 @@ export async function builtStartFixture() {
     ],
   });
   await builder.buildApp();
-  return {
-    server: join(out, "server", "server.js"),
-    [Symbol.asyncDispose]: () => rm(out, { recursive: true }),
-  };
+  return owning(making, { server: join(out, "server", "server.js") });
 }

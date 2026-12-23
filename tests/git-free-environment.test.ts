@@ -18,7 +18,8 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { plainly } from "../.github/actions/_lib/gate.ts";
-import { FOLDER_VARIABLE, IDENTITY, SPAWNED_CASE_MS, git, owning, scratch } from "./tree.ts";
+import { FOLDER_VARIABLE } from "./leftovers.ts";
+import { IDENTITY, SPAWNED_CASE_MS, git, owning, scratch } from "./tree.ts";
 
 const HERE = join(import.meta.dir, "..");
 

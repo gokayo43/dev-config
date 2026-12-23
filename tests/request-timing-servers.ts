@@ -2,14 +2,16 @@
  * The real MySQL and Redis the request-timing connector suites run against.
  *
  * `TEST_MYSQL_URL` and `TEST_REDIS_URL` are refused rather than defaulted, for
- * the reason `tests/postgres.ts` gives: `localhost` on the box these suites run
- * on is a host address the live shop's MariaDB and the API's Redis answer on.
+ * the reason `tests/postgres.ts` gives: `localhost` on a box that runs other
+ * programs' stacks is an address their MySQL and their Redis may answer on.
  * A suite here creates and drops a database of its own on the MySQL it is
  * given, and writes only keys under a prefix of its own on the Redis.
  */
 import { createPool, type Pool } from "mysql2/promise";
 
 import { required } from "../.github/actions/_lib/gate.ts";
+import { recorded } from "./leftovers.ts";
+import { owning } from "./tree.ts";
 
 export const MYSQL_URL = required(
   "TEST_MYSQL_URL",
@@ -31,24 +33,23 @@ let made = 0;
 export async function scratchDatabase(connectionLimit = 4) {
   made += 1;
   const name = `request_timing_${process.pid}_${made}`;
+  await using making = new AsyncDisposableStack();
+  making.use(await recorded("MySQL database", MYSQL_URL, name));
   const server = createPool({ uri: MYSQL_URL, connectionLimit: 1 });
-  await server.query(`create database ${name}`);
+  try {
+    await server.query(`create database ${name}`);
+  } finally {
+    await server.end();
+  }
   const url = new URL(MYSQL_URL);
   url.pathname = `/${name}`;
   const pool: Pool = createPool({ uri: url.href, connectionLimit });
+  making.defer(async () => await pool.end());
   await pool.query(
     "create table presets (id int primary key auto_increment, label varchar(64) not null unique)",
   );
   await pool.query("insert into presets (label) values ('first'), ('second')");
-  return {
-    pool,
-    url: url.href,
-    [Symbol.asyncDispose]: async () => {
-      await pool.end();
-      await server.query(`drop database ${name}`);
-      await server.end();
-    },
-  };
+  return owning(making, { pool, url: url.href });
 }
 
 let prefixes = 0;
