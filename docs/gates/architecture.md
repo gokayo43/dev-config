@@ -137,7 +137,9 @@ misspelt one would switch its rule off.
 
 ### Tables
 
-`tables.reader` is `drizzle` or `prisma`. The other fields:
+`tables.reader` is `drizzle` or `prisma`. Of Drizzle's tables it knows those
+`mysqlTable` makes; one of `mysqlTableCreator` or `mysqlSchema` is an `unread`
+where it is made. The other fields:
 
 - `schema`: Prisma's schema, a file or a folder; `prisma/schema.prisma` where
   left out.
@@ -154,8 +156,9 @@ misspelt one would switch its rule off.
   though what Drizzle's and Prisma's own methods do outranks it.
 - `sql`: further functions whose text is SQL.
 - `handlers`: files that work on any table handed to them as the program runs,
-  each with its reason. It lifts their `unread` on tables, never a `read` or a
-  `write`, and one with nothing to lift is an error.
+  each with its reason. It lifts an `unread` there that could not tell which
+  table, or could not read some SQL. It never lifts a `read`, a `write` or
+  another `unread`, and one with nothing to lift is an error.
 
 **Nothing in the map excuses a read or a write of a table that is another
 subject's.**
@@ -253,10 +256,10 @@ hands out and how many others read each.
   and inside it only under `RECURSIVE`. A fragment counts for the file its text
   is written in, whichever file's statement holds it.
 
-What a client is, is told by the value or by its type, and the first parameter
-of a callback given to `$transaction` or `transaction` is one under any name.
-Where neither tells, the usual names do, `prisma`, `tx`, `db` and `client` among
-them.
+What a client is, is told by the value or by its type, `typeof prisma` and the
+parameter of a `$transaction` callback among them. Where neither tells, as with
+one taken from a container, the usual names do: `prisma`, `tx`, `db`, `client`
+and their like, also as the text the container is asked with.
 
 A door reads its store and never writes through it, since a write is a step
 every way in shares. A name of the store writes when its declaration holds a
@@ -280,13 +283,26 @@ row is passed over, such as a column taken from a table, a comparison and
   or handed to a function the map's `helpers` do not name
 - a table taken out of a collection by anything but its literal name, and a
   collection handed on, except to Drizzle's own `drizzle(…)`
-- part of a Prisma query that may hold a relation and is out of sight, and an
-  object given to a parameter typed as one of Prisma's inputs, where the gate
-  cannot follow it to its fields
+- part of a Prisma query, or an object given to a parameter typed as one of
+  Prisma's inputs, whose fields are out of sight, where the model has a relation
+  those fields may name
+- a function with such a parameter, where it is handed on and not called: write
+  the call out, as in `rows.map((row) => save(row))`
 - SQL that cannot be followed to its text, that the gate cannot classify, or
   that names a table the program does not declare, such as one of
   `information_schema`
+- `$queryRawTyped`, whose text is in a `.sql` file
 - a file that does not parse
+
+Three kinds of `unread` ask for different things, and the finding says which.
+Where the gate cannot tell which table, write the table out or name the function
+in `helpers`. Where it cannot tell which fields, write the fields out, or give
+the parameter one of Prisma's input types so that they are read where the object
+is made. Where it cannot see the calls of a function, call it by its name.
+
+It errs on naming too much. A `createInsertSchema(books)`, a `Map` with tables
+for keys, a loop over a list of tables and a sentence that reads as SQL are each
+an `unread` too.
 
 A client is no table. One handed to a function is no finding, since what the
 function does with it is found where it does it.
@@ -294,6 +310,22 @@ function does with it is found where it does it.
 The finding names the text the gate stopped at, laid out the same however the
 source is formatted. A model line of Prisma's schema that the gate cannot read
 is no `unread`: it exits 2.
+
+### Not seen
+
+- a client handed on under a name that is not a usual one, to a parameter
+  without a type; `Reflect.get(prisma, name)` and `Object.values(prisma)`
+- what a package calls of an instance or a class it is handed, or of an object of
+  functions that another function answers with, where such a method takes one of
+  Prisma's inputs
+- a table taken back out of a column or a client, as `books.id.table` or
+  `db._.fullSchema.loans`
+- SQL that shows and changes nothing (`SHOW …`); a fragment in small letters
+  handed on by itself (`join loans on …`); an `UPDATE` of a join in brackets
+- a module a worker loads by its address, `import.meta.glob`, and a
+  `createRequire` kept under another name than `require`
+- for `pure`, a clock or chance of the runtime's own beside those named above,
+  such as `Temporal.Now`, `process.hrtime.bigint` and `Bun.nanoseconds`
 
 ## Exceptions
 
@@ -316,8 +348,9 @@ where the base's list has it. For `read`, `write`, `lent` and `unread` that is
 the same rule and the same two ends, except that a `write` may have become a
 `read`, never the other way round. For the other rules it is a line with the
 same two files, whichever of those rules it names. Files git sees as renamed
-since are followed to their new names. Any other line is refused, however it got
-there.
+since are followed to their new names. Two files that swap names are no rename
+to git, so their lines take a `redrawn`. Any other line is refused, however it
+got there.
 
 - `--shrink` takes out the lines that no longer hold, follows renames, and puts
   a line under the rule that now names it. It adds none.
@@ -326,8 +359,9 @@ there.
   a later branch could record a first list again.
 - A map drawn finer finds what a coarser one could not see. For that alone,
   `redrawn` holds one sentence for each redrawing, and new lines pass only in a
-  change that makes that list longer. A sentence reworded allows nothing. Whose
-  word one needs is the repository's own rule.
+  change that makes that list longer. A sentence reworded allows nothing, and
+  one that stands there twice is refused. Whose word one needs is the
+  repository's own rule.
 - An `import()` worked out as the program runs is named by its text. Moving its
   file changes a relative path in that text, and so its line, which takes a
   `redrawn`.
