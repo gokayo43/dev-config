@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 
 import { plainly } from "../.github/actions/_lib/gate.ts";
 import { byFile, lintAt } from "./lint-fixture.ts";
-import { materialise, type Tree } from "./tree.ts";
+import { type Fixture, materialise, owning, type Tree } from "./tree.ts";
 
 /**
  * The two declaration files and the types of the architecture map, each graded in a consumer's shape: the package
@@ -26,23 +26,26 @@ async function installed(
   tree: Tree,
   types: readonly string[],
   { skipLibCheck = true, strict = true } = {},
-): Promise<string> {
-  const root = await materialise({
-    "tsconfig.json": JSON.stringify({
-      compilerOptions: {
-        target: "esnext",
-        module: "preserve",
-        moduleResolution: "bundler",
-        strict,
-        noEmit: true,
-        skipLibCheck,
-        types,
-      },
-      include: ["*.ts"],
-      exclude: ["node_modules"],
+): Promise<Fixture> {
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(
+    await materialise({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: {
+          target: "esnext",
+          module: "preserve",
+          moduleResolution: "bundler",
+          strict,
+          noEmit: true,
+          skipLibCheck,
+          types,
+        },
+        include: ["*.ts"],
+        exclude: ["node_modules"],
+      }),
+      ...tree,
     }),
-    ...tree,
-  });
+  );
   const modules = join(root, "node_modules");
   await mkdir(join(modules, "@gokayo43", "dev-config"), { recursive: true });
   for (const name of await readdir(join(REPO, "node_modules"))) {
@@ -51,13 +54,14 @@ async function installed(
   for (const name of SHIPPED) {
     await symlink(join(REPO, name), join(modules, "@gokayo43", "dev-config", name));
   }
-  return root;
+  return owning(making, { root });
 }
 
-/** Each error the type checker reports, as `file: TS code`. */
-async function typeErrors(root: string): Promise<string[]> {
-  const proc = Bun.spawn([process.execPath, "check", "--no-script", "--no-pretty", "-p", root], {
-    cwd: root,
+/** Each error the type checker reports over the program `installed` makes, as `file: TS code`. */
+async function typeErrors(...program: Parameters<typeof installed>): Promise<string[]> {
+  await using repo = await installed(...program);
+  const proc = Bun.spawn([process.execPath, "check", "--no-script", "--no-pretty", "-p", "."], {
+    cwd: repo.root,
     env: plainly(Bun.env),
     stdout: "pipe",
     stderr: "pipe",
@@ -93,14 +97,14 @@ export const panel: CSSProperties = { "--panel-width": { px: 1 } };
   };
 
   test("a custom property type-checks with the declaration, and a typo or an object value does not", async () => {
-    expect(await typeErrors(await installed(STYLES, [CSS], { skipLibCheck: false }))).toEqual([
+    expect(await typeErrors(STYLES, [CSS], { skipLibCheck: false })).toEqual([
       "misspelt.ts: TS2353",
       "object-value.ts: TS2322",
     ]);
   });
 
   test("without the declaration a custom property is an excess property", async () => {
-    expect(await typeErrors(await installed(STYLES, []))).toContain("custom.ts: TS2353");
+    expect(await typeErrors(STYLES, [])).toContain("custom.ts: TS2353");
   });
 });
 
@@ -122,7 +126,7 @@ export default defineArchitecture({ subjects: { books: { title: "Books", uses: [
   test.each([true, false])(
     "a subject of each kind type-checks, and a mix of two does not, with strict %p",
     async (strict) => {
-      expect((await typeErrors(await installed(MAPS, [], { strict }))).toSorted()).toEqual([
+      expect((await typeErrors(MAPS, [], { strict })).toSorted()).toEqual([
         "cut-in-two.ts: TS2322",
         "open-with-fronts.ts: TS2322",
       ]);
@@ -187,7 +191,8 @@ test("case", async () => {
     let run = runs.get(key);
     if (run === undefined) {
       run = (async () => {
-        const grouped = byFile(await lintAt(await installed(TREE, types)));
+        await using repo = await installed(TREE, types);
+        const grouped = byFile(await lintAt(repo.root));
         const codes = new Map(
           [...grouped].map(([path, found]) => [path, found.map(({ code }) => code)]),
         );
@@ -242,7 +247,7 @@ test("case", async () => {
 });
 `,
     };
-    expect(await typeErrors(await installed(program, WITH, { skipLibCheck: false }))).toEqual([
+    expect(await typeErrors(program, WITH, { skipLibCheck: false })).toEqual([
       "argument.test.ts: TS2769",
     ]);
   });

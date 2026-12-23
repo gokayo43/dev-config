@@ -589,8 +589,8 @@ describe("what the fuzzer refuses before it sends anything", () => {
   // counting what it takes: a refused allowlist sends nothing.
   test("the step sends nothing when route-allowlist is refused", async () => {
     using app = serving();
-    const root = await scratch();
-    const log = join(root, "route-log.json");
+    await using folder = await scratch();
+    const log = join(folder.root, "route-log.json");
     await Bun.write(log, JSON.stringify({ routeTable: [OK, STRICT] }));
     const step = Bun.spawn(["bun", FUZZ_MAIN], {
       env: {
@@ -601,8 +601,8 @@ describe("what the fuzzer refuses before it sends anything", () => {
         INPUT_ROUTE_ALLOWLIST: "POST /strict/:ids -- it charges a card",
         INPUT_FUZZ_SEED: "7",
         INPUT_NIGHTLY: "false",
-        INPUT_REPORT_FILE: join(root, "fuzz.json"),
-        INPUT_STEP_SUMMARY: join(root, "summary.md"),
+        INPUT_REPORT_FILE: join(folder.root, "fuzz.json"),
+        INPUT_STEP_SUMMARY: join(folder.root, "summary.md"),
       },
       stdout: "pipe",
       stderr: "pipe",

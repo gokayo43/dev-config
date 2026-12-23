@@ -1,64 +1,73 @@
-// oxlint-disable-next-line eslint/no-restricted-imports -- the fixture-root registry every suite here shares, deleted after each case rather than set up before one — the disposable that replaces it changes 37 call sites in 17 suites, which is dev-config#85
-import { afterEach } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+
+import { FIXTURES, nextName, recorded, remove } from "./leftovers.ts";
 
 /** A repository as a map of path to contents. Absent means the file is not there. */
 export type Tree = Record<string, string>;
 
-const live: string[] = [];
+// A fixture that is no repository stands in this one, and git looks upwards for
+// one: with nothing in its way it would read this checkout, or commit to it.
+process.env["GIT_CEILING_DIRECTORIES"] = FIXTURES;
+
+/** A folder of one case, held with `await using`, which deletes it when the case ends, failed or not. */
+export interface Fixture extends AsyncDisposable {
+  readonly root: string;
+}
 
 /**
- * Where a fixture repository goes, and deliberately not `mkdtemp`.
- *
- * The gates under test name the database they build after the checkout they
- * were pointed at, so that a run killed outright leaves a name the next run
- * derives again and drops before it creates. A fixture root that is new on
- * every run defeats exactly that: every case invents a database name nothing
- * will ever derive a second time, and a suite that dies to a `kill -9` leaves
- * one behind on the server forever. Deriving the root instead — from this
- * worktree, and from the order the fixtures are made in — puts the next run of
- * this suite on the same names, where `drop database if exists` reclaims them.
- *
- * The worktree is in the name for the reason `scratchDatabase` has it: two
- * checkouts under review at once must not share fixture roots. Two runs of one
- * checkout at once is not a thing to protect here, because the gates these
- * fixtures drive would already be building one another's databases.
+ * What a helper built, with `making`, the stack it built it on, as its
+ * disposal. The helper holds the stack with `await using`, so what it made is
+ * deleted too when it throws half way.
  */
-const WORKTREE = dirname(import.meta.dir);
-const FIXTURES = join(
-  tmpdir(),
-  `gate-fixtures-${new Bun.CryptoHasher("sha256").update(WORKTREE).digest("hex").slice(0, 16)}`,
-);
-
-/** The fixture's position in the run, which is the half of its name that varies. */
-let made = 0;
-
-// Registered once, here, rather than copied into every suite: a new case cannot
-// forget the cleanup, and a forgotten one leaves a git repository per test
-// behind in the temp directory.
-afterEach(async () => {
-  await Promise.all(live.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
+export function owning<Contents extends object>(
+  making: AsyncDisposableStack,
+  contents: Contents,
+): Contents & AsyncDisposable {
+  const kept = making.move();
+  return { ...contents, [Symbol.asyncDispose]: async () => await kept.disposeAsync() };
+}
 
 /**
- * An empty directory under the same registry, cleaned up the same way, and
- * nothing else in it. What wants this rather than `materialise` is a case whose
- * subject is a directory some tool owns outright — a build's output directory,
- * which the tool empties before it writes: a git repository put there to be
- * empty is one the tool silently deletes, and a case that passes because of
- * that is a case grading its own setup.
+ * An empty directory and nothing else in it. What wants this rather than
+ * `materialise` is a case whose subject is a directory some tool owns outright —
+ * a build's output directory, which the tool empties before it writes: a git
+ * repository put there to be empty is one the tool silently deletes, and a case
+ * that passes because of that is a case grading its own setup.
+ *
+ * Its name is deliberately not `mkdtemp`'s. The gates under test name the
+ * database they build after the checkout they were pointed at, so that a run
+ * killed outright leaves a name the next run derives again and drops before it
+ * creates. A fixture root that is new on every run defeats exactly that: every
+ * case invents a database name nothing will ever derive a second time, and a
+ * suite that dies to a `kill -9` leaves one behind on the server forever.
+ * Deriving the root instead, from this checkout, from the test file that runs and
+ * from how many that file has made, puts the next run of this suite on the
+ * same names, where `drop database if exists` reclaims them.
  */
-export async function scratch(): Promise<string> {
-  const root = join(FIXTURES, `${made++}`);
-  // Whatever a killed run left at this exact path, rather than a sweep of the
-  // directory: a sweep is how two runs sharing a server delete each other's
-  // work, and this reclaims only the name it is about to write.
-  await rm(root, { recursive: true, force: true });
-  await mkdir(root, { recursive: true });
-  live.push(root);
-  return root;
+export async function scratch(): Promise<Fixture> {
+  const root = join(FIXTURES, nextName());
+  await mkdir(root);
+  return { root, [Symbol.asyncDispose]: async () => await remove(root) };
+}
+
+/**
+ * An empty directory outside any checkout, in the system's temporary folder, for
+ * a case this checkout's own path or contents would answer: a socket, whose path
+ * Linux keeps to 107 bytes, a command run where there is no repository, a
+ * package that no folder above holds, or a tool that looks for its config in
+ * every folder above.
+ */
+export async function outside(): Promise<Fixture> {
+  const parent = tmpdir();
+  const name = `fixture-${randomBytes(4).toString("hex")}`;
+  await using making = new AsyncDisposableStack();
+  making.use(await recorded("folder", parent, name));
+  const root = join(parent, name);
+  await mkdir(root, { mode: 0o700 });
+  return owning(making, { root });
 }
 
 /**
@@ -67,14 +76,15 @@ export async function scratch(): Promise<string> {
  * untracked-but-not-ignored file is part of what they read, and a scaffolder
  * has just written exactly those.
  */
-export async function materialise(tree: Tree, tracked: readonly string[] = []): Promise<string> {
-  const root = await scratch();
+export async function materialise(tree: Tree, tracked: readonly string[] = []): Promise<Fixture> {
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await scratch());
   for (const [path, contents] of Object.entries(tree)) {
     await Bun.write(join(root, path), contents);
   }
   await git(root, ["init", "--quiet", "--initial-branch=main"]);
   if (tracked.length > 0) await git(root, ["add", "--force", "--", ...tracked]);
-  return root;
+  return owning(making, { root });
 }
 
 /** Tracks a file and then deletes it, which is what a scaffolder that removes itself leaves behind. */
@@ -95,8 +105,7 @@ export function under(prefix: string, tree: Tree): Tree {
   );
 }
 
-export interface Repo {
-  readonly root: string;
+export interface Repo extends Fixture {
   /** Every commit in order, so a case can name the one it expects to be compared against. */
   readonly revs: string[];
 }
@@ -132,7 +141,8 @@ const DATED = {
  */
 export async function history(...trees: readonly Tree[]): Promise<Repo> {
   const [first = {}, ...rest] = trees;
-  const root = await materialise(first);
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await materialise(first));
   const revs: string[] = [];
   let previous: Tree = first;
   // By position, not by identity. `materialise` has already written the first
@@ -160,7 +170,7 @@ export async function history(...trees: readonly Tree[]): Promise<Repo> {
     ]);
     revs.push((await git(root, ["rev-parse", "HEAD"])).trim());
   }
-  return { root, revs };
+  return owning(making, { root, revs });
 }
 
 /**

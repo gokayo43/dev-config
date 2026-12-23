@@ -465,8 +465,7 @@ beforeAll(async () => {
   const server = await serving();
   stop = server.stop;
   const env = { OTHER: server.other };
-
-  const root = await fixture(
+  await using list = await fixture(
     server.origin,
     {
       "planted.spec.ts": PLANTED,
@@ -476,6 +475,7 @@ beforeAll(async () => {
     },
     { workers: 2 },
   );
+  const { root } = list;
   const at = (name: string): string => join(root, `${name}.spec.counts.json`);
   // The planted lists are left out: the unplanted one writes the ceilings
   // every one of them is checked against.
@@ -530,12 +530,12 @@ beforeAll(async () => {
     (error: Error) => error.message,
   );
 
-  const writers = await fixture(
+  await using writers = await fixture(
     server.origin,
     { "parallel.spec.ts": PARALLEL },
     { workers: 4, fullyParallel: true },
   );
-  const parallelCeilings = join(writers, "parallel.spec.counts.json");
+  const parallelCeilings = join(writers.root, "parallel.spec.counts.json");
   const dead = Bun.spawn(["true"]);
   await dead.exited;
   const gone = JSON.stringify({ pid: dead.pid, bootId: await bootId(), startTicks: 0 });
@@ -544,22 +544,22 @@ beforeAll(async () => {
   await Bun.write(`${parallelCeilings}.lock`, gone);
   await Bun.write(`${parallelCeilings}.${dead.pid}.writing`, "what a writer killed mid-write left");
   await Bun.write(`${parallelCeilings}.lock.${dead.pid}-0a0a0a0a`, gone);
-  const parallel = await playwright(writers, WRITE);
+  const parallel = await playwright(writers.root, WRITE);
   const parallelFile = (await Bun.file(parallelCeilings).exists())
     ? await json(parallelCeilings)
     : {};
-  const leftBeside = (await readdir(writers)).filter((name) =>
+  const leftBeside = (await readdir(writers.root)).filter((name) =>
     name.startsWith("parallel.spec.counts"),
   );
 
-  const installed = await fixture(server.origin, { "consumer.spec.ts": INSTALLED }, { workers: 1 });
-  const consumer = await playwright(installed, WRITE);
-  const consumerFile = await json(join(installed, "consumer.spec.counts.json"));
+  await using app = await fixture(server.origin, { "consumer.spec.ts": INSTALLED }, { workers: 1 });
+  const consumer = await playwright(app.root, WRITE);
+  const consumerFile = await json(join(app.root, "consumer.spec.counts.json"));
 
-  const steady = await fixture(server.origin, { "steady.spec.ts": STEADY }, { workers: 1 });
+  await using steady = await fixture(server.origin, { "steady.spec.ts": STEADY }, { workers: 1 });
   const repeated = ["--repeat-each", String(RUNS)];
-  const quiet = await playwright(steady, WRITE, repeated);
-  const underCores = await underLoad(async () => await playwright(steady, WRITE, repeated));
+  const quiet = await playwright(steady.root, WRITE, repeated);
+  const underCores = await underLoad(async () => await playwright(steady.root, WRITE, repeated));
 
   ran = {
     first,

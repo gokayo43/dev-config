@@ -386,8 +386,8 @@ function commandsOf(unit: Unit): Command[] {
  * Whether this program *is* the repo's own script.
  *
  * The trailing path segments, because a checkout cannot know where it will be
- * deployed: the unit on the box says `/opt/postpad/scripts/backup.sh` and the
- * gate is looking at `/home/runner/work/postpad/postpad`. So `scripts/<job>.sh`
+ * deployed: the unit on the box says `/opt/billing/scripts/backup.sh` and the
+ * gate is looking at `/home/runner/work/billing/billing`. So `scripts/<job>.sh`
  * as whole segments is the most a checkout can honestly assert — which refuses
  * `/usr/local/bin/backup.sh` and `pre-backup.sh`, and cannot by itself refuse
  * another stack's copy of the same relative path. What catches *that* is the
@@ -426,7 +426,7 @@ async function unitAt(path: string): Promise<Unit> {
   return sectionsOf(await readFile(path, "utf8"));
 }
 
-/** The stem shared by a unit pair — `postpad-backup` for `postpad-backup.timer`. */
+/** The stem shared by a unit pair — `billing-backup` for `billing-backup.timer`. */
 function stemsOf(entries: readonly string[], suffix: string): string[] {
   return entries
     .filter((entry) => entry.endsWith(suffix))
@@ -525,8 +525,8 @@ interface Scheduled {
  * *runs* rather than through what it is called.
  *
  * The name cannot be the fact. systemd's unit namespace is the whole box, so
- * every stack deployed beside another prefixes — `/opt/postpad/scripts/` holds
- * `postpad-backup.timer` — and a gate demanding `backup.timer` would be one no
+ * every stack deployed beside another prefixes — `/opt/billing/scripts/` holds
+ * `billing-backup.timer` — and a gate demanding `backup.timer` would be one no
  * repo on this box could satisfy while remaining installable.
  *
  * More than one pair may run one script, a nightly and a weekly say, and the

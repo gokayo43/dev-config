@@ -185,15 +185,15 @@ const SHIPPED = ["package.json", "oxlint.base.json", "design-system.base.json", 
  * lints, symlinks followed, and a checkout carries more than a package does.
  */
 async function linted(tree: Tree): Promise<ReadonlyMap<string, readonly Diagnostic[]>> {
-  const root = await materialise(tree);
-  const modules = join(root, "node_modules");
+  await using repo = await materialise(tree);
+  const modules = join(repo.root, "node_modules");
   const devConfig = join(modules, "@gokayo43", "dev-config");
   await mkdir(devConfig, { recursive: true });
   await mkdir(join(modules, "@shadcn"), { recursive: true });
   for (const name of SHIPPED) await symlink(join(REPO, name), join(devConfig, name));
   await symlink(join(REPO, "node_modules", "@shadcn", "lint"), join(modules, "@shadcn", "lint"));
   await symlink(join(REPO, "node_modules", "tailwindcss"), join(modules, "tailwindcss"));
-  return byFile(await lintAt(root));
+  return byFile(await lintAt(repo.root));
 }
 
 describe("the design-system base", () => {

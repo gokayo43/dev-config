@@ -132,7 +132,8 @@ export async function lint(
   tree: Tree,
   environment: Environment = {},
 ): Promise<readonly Diagnostic[]> {
-  return await lintAt(await materialise(tree), environment);
+  await using repo = await materialise(tree);
+  return await lintAt(repo.root, environment);
 }
 
 /**

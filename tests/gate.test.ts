@@ -1,7 +1,4 @@
-// oxlint-disable-next-line eslint/no-restricted-imports -- the environment and exit code these cases mutate, restored around each of them — the explicit using helper that replaces it is dev-config#85
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { describe, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 
 import {
@@ -13,7 +10,7 @@ import {
   required,
   type Verdict,
 } from "../.github/actions/_lib/gate.ts";
-import { git, history, type Tree } from "./tree.ts";
+import { git, history, owning, scratch, type Tree } from "./tree.ts";
 
 function captureLog(): { lines: string[]; restore: () => void } {
   const lines: string[] = [];
@@ -23,29 +20,30 @@ function captureLog(): { lines: string[]; restore: () => void } {
   return { lines, restore: () => spy.mockRestore() };
 }
 
-const environment = { ...process.env };
-
 /**
- * The run summaries the publishing cases wrote, deleted after each of them. The
- * name is derived rather than random for the reason `tests/tree.ts` gives about
- * fixture roots: a run killed outright leaves a name the next run reclaims.
+ * This process's exit code and environment as one case has them: the code at 0
+ * when the case starts, and both put back when it ends. Every case that reads
+ * the code or changes either holds this, since the whole suite runs inside them.
  */
-const summaries: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(summaries.splice(0).map((file) => rm(file, { force: true })));
+function ownProcess(): Disposable {
+  const environment = { ...process.env };
   process.exitCode = 0;
-  // Restored rather than reset: these cases set and delete variables the whole
-  // suite runs inside, and a case that changed one for every case after it
-  // would be a fixture nobody could read in isolation.
-  for (const name of Object.keys(process.env)) if (!(name in environment)) delete process.env[name];
-  for (const [name, value] of Object.entries(environment)) process.env[name] = value;
-});
+  return {
+    [Symbol.dispose]: () => {
+      process.exitCode = 0;
+      for (const name of Object.keys(process.env)) {
+        if (!(name in environment)) delete process.env[name];
+      }
+      for (const [name, value] of Object.entries(environment)) process.env[name] = value;
+    },
+  };
+}
 
 describe("annotations", () => {
   // The workflow-command syntax is a contract with GitHub: a diagnostic in any
   // other shape is a log line nobody sees on the file it belongs to.
   test("a problem carrying a file annotates that file", () => {
+    using _process = ownProcess();
     const { lines, restore } = captureLog();
     report([{ file: "package.json", message: "packageManager must read bun@<version>" }]);
     restore();
@@ -56,6 +54,7 @@ describe("annotations", () => {
   // so a separator that is not a comma makes `file=x line=5` a single property
   // named `file` whose value ends in a space — an annotation on no file at all.
   test("a problem carrying a line annotates that line of that file", () => {
+    using _process = ownProcess();
     const { lines, restore } = captureLog();
     report([
       { file: ".oxlintrc.json", line: 5, message: "no-console is turned off with no reason" },
@@ -67,6 +66,7 @@ describe("annotations", () => {
   });
 
   test("a problem with no file is still an error", () => {
+    using _process = ownProcess();
     const { lines, restore } = captureLog();
     report([{ message: "issue #4 carries no state label" }]);
     restore();
@@ -74,6 +74,7 @@ describe("annotations", () => {
   });
 
   test("every problem is reported, so one run lists every fix", () => {
+    using _process = ownProcess();
     const { lines, restore } = captureLog();
     report([{ message: "one" }, { message: "two" }, { message: "three" }]);
     restore();
@@ -82,6 +83,7 @@ describe("annotations", () => {
   });
 
   test("nothing to report leaves the step passing", () => {
+    using _process = ownProcess();
     const { lines, restore } = captureLog();
     report([]);
     restore();
@@ -90,6 +92,7 @@ describe("annotations", () => {
   });
 
   test("a notice says something without failing anything", () => {
+    using _process = ownProcess();
     const { lines, restore } = captureLog();
     notice("exempt from 'ci-call'");
     restore();
@@ -107,11 +110,10 @@ describe("annotations", () => {
  */
 describe("what publishing a verdict writes", () => {
   /** A run summary of this case's own, since that is where the table goes. */
-  async function summaryFile(): Promise<string> {
-    const file = join(tmpdir(), `gate-summary-${process.pid}-${summaries.length}.md`);
-    summaries.push(file);
-    await rm(file, { force: true });
-    return file;
+  async function summaryFile(): Promise<{ readonly path: string } & AsyncDisposable> {
+    await using making = new AsyncDisposableStack();
+    const { root } = making.use(await scratch());
+    return owning(making, { path: join(root, "summary.md") });
   }
 
   /** A verdict with every optional field left out, which each case adds one to. */
@@ -121,6 +123,8 @@ describe("what publishing a verdict writes", () => {
   // annotation that summarises it, which is above the errors — so a reader who
   // scrolls to the error finds what it was about without scrolling further.
   test("the log comes before the note, and the note before the errors", async () => {
+    using _process = ownProcess();
+    await using file = await summaryFile();
     const { lines, restore } = captureLog();
     await publish(
       {
@@ -129,7 +133,7 @@ describe("what publishing a verdict writes", () => {
         log: "stryker said this\nand then this",
         problems: [{ message: "kill the mutants listed in the run summary" }],
       },
-      await summaryFile(),
+      file.path,
     );
     restore();
 
@@ -147,8 +151,10 @@ describe("what publishing a verdict writes", () => {
   });
 
   test("a verdict with nothing to say writes nothing and fails nothing", async () => {
+    using _process = ownProcess();
+    await using file = await summaryFile();
     const { lines, restore } = captureLog();
-    await publish(nothing, await summaryFile());
+    await publish(nothing, file.path);
     restore();
 
     expect(lines).toEqual([]);
@@ -156,25 +162,27 @@ describe("what publishing a verdict writes", () => {
   });
 
   test("the table goes to the run summary rather than to the log", async () => {
-    const file = await summaryFile();
+    using _process = ownProcess();
+    await using file = await summaryFile();
     const { lines, restore } = captureLog();
-    await publish({ ...nothing, table: "### Fuzz\n" }, file);
+    await publish({ ...nothing, table: "### Fuzz\n" }, file.path);
     restore();
 
     expect(lines).toEqual([]);
-    expect(await Bun.file(file).text()).toBe("### Fuzz\n");
+    expect(await Bun.file(file.path).text()).toBe("### Fuzz\n");
   });
 
   // Two gates of one job publish into the same file, and a run summary that
   // held only the last of them would be the first one's measurement lost.
   test("a second table joins the first rather than replacing it", async () => {
-    const file = await summaryFile();
+    using _process = ownProcess();
+    await using file = await summaryFile();
     const { restore } = captureLog();
-    await publish({ ...nothing, table: "### Fuzz\n" }, file);
-    await publish({ ...nothing, table: "### Mutation lane\n" }, file);
+    await publish({ ...nothing, table: "### Fuzz\n" }, file.path);
+    await publish({ ...nothing, table: "### Mutation lane\n" }, file.path);
     restore();
 
-    expect(await Bun.file(file).text()).toBe("### Fuzz\n### Mutation lane\n");
+    expect(await Bun.file(file.path).text()).toBe("### Fuzz\n### Mutation lane\n");
   });
 
   // The wiring bug the optional argument makes possible: a gate that grows a
@@ -188,6 +196,7 @@ describe("what publishing a verdict writes", () => {
     ["no path at all", undefined],
     ["an empty path", ""],
   ])("a table with nowhere to go (%s) is refused rather than dropped", async (_, into) => {
+    using _process = ownProcess();
     const { lines, restore } = captureLog();
     // Awaited rather than left as a floating `.rejects` chain: a run that
     // finishes before the assertion resolves reports an unhandled rejection
@@ -211,8 +220,10 @@ describe("what publishing a verdict writes", () => {
   // a bare `::notice::` stands for no measurement, and a blank line of log for no
   // evidence.
   test("an empty note or log is written as the absence it is", async () => {
+    using _process = ownProcess();
+    await using file = await summaryFile();
     const { lines, restore } = captureLog();
-    await publish({ ...nothing, note: "", log: "" }, await summaryFile());
+    await publish({ ...nothing, note: "", log: "" }, file.path);
     restore();
 
     expect(lines).toEqual([]);
@@ -221,15 +232,16 @@ describe("what publishing a verdict writes", () => {
   // The run this step is about to fail is exactly the run whose measurement is
   // worth reading: it is what says which way the fuzzer or the campaign went wrong.
   test("the table is published for a run the step fails", async () => {
-    const file = await summaryFile();
+    using _process = ownProcess();
+    await using file = await summaryFile();
     const { restore } = captureLog();
     await publish(
       { ...nothing, table: "### Fuzz\n", problems: [{ message: "half the requests failed" }] },
-      file,
+      file.path,
     );
     restore();
 
-    expect(await Bun.file(file).text()).toBe("### Fuzz\n");
+    expect(await Bun.file(file.path).text()).toBe("### Fuzz\n");
     expect(process.exitCode).toBe(1);
   });
 });
@@ -264,6 +276,7 @@ describe("entry points", () => {
 
 describe("action inputs", () => {
   test("a declared input is read from the variable the action sets", () => {
+    using _process = ownProcess();
     process.env["INPUT_WORKING_DIRECTORY"] = "apps/api";
     process.env["INPUT_TIMESTAMP_ALLOWLIST"] = "public.audit log.at";
     expect(inputs("working-directory", "timestamp-allowlist")).toEqual({
@@ -273,6 +286,7 @@ describe("action inputs", () => {
   });
 
   test("an empty input is a value, not an absence", () => {
+    using _process = ownProcess();
     process.env["INPUT_EXEMPTIONS"] = "";
     expect(inputs("exemptions")).toEqual({ exemptions: "" });
   });
@@ -280,11 +294,13 @@ describe("action inputs", () => {
   // A gate that defaulted a missing input would grade the repo against a
   // contract nobody chose, and the wiring bug would never surface.
   test("an input the action forgot to pass fails loudly", () => {
+    using _process = ownProcess();
     delete process.env["INPUT_NEVER_SET"];
     expect(() => inputs("never-set")).toThrow("INPUT_NEVER_SET is not set");
   });
 
   test("a variable the calling job owns is read from the environment", () => {
+    using _process = ownProcess();
     process.env["DATABASE_URL"] = "postgres://localhost/db";
     expect(required("DATABASE_URL", "why")).toBe("postgres://localhost/db");
   });
@@ -292,6 +308,7 @@ describe("action inputs", () => {
   // Two gates read this one variable, and the run that is left holding nothing
   // is not always the same one — so the reason travels with the call.
   test("a missing variable fails carrying the reason its caller gave", () => {
+    using _process = ownProcess();
     delete process.env["DATABASE_URL"];
     expect(() => required("DATABASE_URL", "the replay needs a database")).toThrow(
       "DATABASE_URL is not set — the replay needs a database",
@@ -379,7 +396,7 @@ describe("a repository built from a list of trees", () => {
   }
 
   test("ends at the last tree given", async () => {
-    const repo = await history(A, B);
+    await using repo = await history(A, B);
     expect(await treeAt(repo.root, "HEAD")).toEqual(["b.txt"]);
   });
 
@@ -388,7 +405,7 @@ describe("a repository built from a list of trees", () => {
   // so the third argument here wrote nothing and committed B's tree a second
   // time. Every case built on it would have been grading the wrong tree.
   test("including a tree it has already been given", async () => {
-    const repo = await history(A, B, A);
+    await using repo = await history(A, B, A);
 
     expect(await treeAt(repo.root, "HEAD")).toEqual(["a.txt"]);
     expect(await treeAt(repo.root, repo.revs[1] ?? "")).toEqual(["b.txt"]);
@@ -396,7 +413,7 @@ describe("a repository built from a list of trees", () => {
   });
 
   test("and a commit that changes nothing is still a commit", async () => {
-    const repo = await history(A, A);
+    await using repo = await history(A, A);
 
     expect(repo.revs).toHaveLength(2);
     expect(repo.revs[0]).not.toBe(repo.revs[1]);
@@ -412,6 +429,7 @@ describe("a message that is not the gate author's to trust", () => {
   // command the runner obeys, and the half of the message after it would never
   // be rendered on the step at all.
   test("a newline in a message does not start a second command", () => {
+    using _process = ownProcess();
     const { lines, restore } = captureLog();
 
     report([{ message: "row differs: 'para one\n::add-mask::secret\npara two'" }]);
@@ -426,6 +444,7 @@ describe("a message that is not the gate author's to trust", () => {
   // property and a newline ends the annotation. A tracked file whose name holds
   // one turns `file=` into a command the runner obeys.
   test("a newline in a path does not start a second command", () => {
+    using _process = ownProcess();
     const { lines, restore } = captureLog();
 
     report([{ file: "a\n::add-mask::secret\nb.ts", message: "safe" }]);
@@ -435,6 +454,7 @@ describe("a message that is not the gate author's to trust", () => {
   });
 
   test("a comma in a path does not start a second property", () => {
+    using _process = ownProcess();
     const { lines, restore } = captureLog();
 
     report([{ file: "a,line=9,col=1.ts", message: "safe" }]);

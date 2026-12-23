@@ -110,8 +110,8 @@ zero in it — Stryker's own definition of the score, kept rather than reinvente
 
 **A mutant the run produced no verdict for is the third thing**, and the one
 place that definition cannot be kept. `RuntimeError` and `Pending` leave the
-ratio the same way, so a run in which every mutant errored scores nothing at
-all — and exits 0. Measured on fec-program: 121 of 121 mutants `RuntimeError`,
+ratio the same way, so a run in which every mutant errored scores nothing at all
+— and exits 0. Measured on a consuming repo: 121 of 121 mutants `RuntimeError`,
 86 of them not static, Stryker exit 0, and a lane that reported the changed
 files as holding no mutants and passed.
 
@@ -174,9 +174,9 @@ pathIgnorePatterns = ["e2e/**"]
 ```
 
 Bun honours that key even for a file named on the command line, which is how it
-reaches a list the runner built rather than one a flag selected. On fec-program
-it turned a run of 121 mutants, every one of them `RuntimeError`, into 115
-Killed, 4 Timeout, 1 Survived and 1 static `RuntimeError`.
+reaches a list the runner built rather than one a flag selected. On that repo it
+turned a run of 121 mutants, every one of them `RuntimeError`, into 115 Killed,
+4 Timeout, 1 Survived and 1 static `RuntimeError`.
 
 **Named, with `mutation-tests`.** Where the domain's tests are a small part of a
 large suite, the repo names them instead: glob patterns relative to the working
@@ -314,9 +314,9 @@ points at `mutation-case-timeout`; where none had, the run was simply long, and
 it points at fewer changed domain files in one branch or faster named tests.
 
 At the defaults one commit got a different verdict on every run (dev-config#203,
-measured on A1M4N3/wmstcs: 35 named test files, three changed domain files, six
-runs, three on a quiet machine and three beside the repo's own suite). 69 of its
-253 mutants changed status between the runs, and the score moved between 65.7%
+measured on a consuming repo: 35 named test files, three changed domain files,
+six runs, three on a quiet machine and three beside the repo's own suite). 69 of
+its 253 mutants changed status between the runs, and the score moved between 65.7%
 and 83.4%. Most were static mutants: each reloads every named file, and against
 a deadline of 1.5 × 1.3 s + 5 s the parallel runs around it timed it out, which
 counts as caught, on some runs and not on others. Under load the rest followed:

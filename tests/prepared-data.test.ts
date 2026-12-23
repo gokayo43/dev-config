@@ -20,17 +20,18 @@ import { standIn } from "./docker-stand-in.ts";
 import { heard } from "./proc-reading.ts";
 import { asked, containers, lines, PREPARED_REDIS, until } from "./run-container-fixture.ts";
 import { setting } from "./setting.ts";
-import { scratch } from "./tree.ts";
+import { outside, owning, scratch } from "./tree.ts";
 
 const CHILD = [process.execPath, join(import.meta.dir, "prepared-data-child.ts")];
 const NODE_CHILD = ["node", ...CHILD.slice(1)];
 
 /** A scratch folder for the containers and a folder for the copies, the second one not made yet. */
 async function folders() {
-  const root = await scratch();
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await outside());
   const mine = join(root, "s");
   await mkdir(mine);
-  return { root, mine, folder: join(root, "kept") };
+  return owning(making, { root, mine, folder: join(root, "kept") });
 }
 
 /** A process that starts a Redis on prepared data, `mine` its temporary folder too; its stdin's end is its own. */
@@ -64,8 +65,9 @@ describe("the name of a copy", () => {
   ];
 
   /** Two checkouts with the same files, and what a run in the first one names. */
-  async function inputs(): Promise<{ one: string; two: string; given: Inputs }> {
-    const root = await scratch();
+  async function inputs(): Promise<{ one: string; two: string; given: Inputs } & AsyncDisposable> {
+    await using making = new AsyncDisposableStack();
+    const { root } = making.use(await scratch());
     const [one, two] = [join(root, "one"), join(root, "two")];
     for (const checkout of [one, two]) {
       await mkdir(join(checkout, "migrations", "a"), { recursive: true });
@@ -81,7 +83,7 @@ describe("the name of a copy", () => {
       data: "/data",
       from: [{ text: "seed 1" }, ...listed(one)],
     };
-    return { one, two, given };
+    return owning(making, { one, two, given });
   }
 
   const asIs = async () => {};
@@ -128,21 +130,21 @@ describe("the name of a copy", () => {
       async (one) => await chmod(join(one, "migrations/a/1.sql"), 0o666),
     ],
   ])("is another one once %s differs", async (_, change, altered) => {
-    const { one, given } = await inputs();
-    const before = await nameFor(given);
-    await altered(one);
-    expect(await nameFor({ ...given, ...change(one) })).not.toBe(before);
+    await using named = await inputs();
+    const before = await nameFor(named.given);
+    await altered(named.one);
+    expect(await nameFor({ ...named.given, ...change(named.one) })).not.toBe(before);
   });
 
   test("is the same for another checkout with the same files, in whatever order its variables are", async () => {
-    const { two, given } = await inputs();
+    await using named = await inputs();
     const other: Inputs = {
-      ...given,
+      ...named.given,
       env: { USER: "y", PASSWORD: "x" },
-      files: { "/etc/server.cnf": join(two, "server.cnf") },
-      from: [{ text: "seed 1" }, ...listed(two)],
+      files: { "/etc/server.cnf": join(named.two, "server.cnf") },
+      from: [{ text: "seed 1" }, ...listed(named.two)],
     };
-    expect(await nameFor(other)).toBe(await nameFor(given));
+    expect(await nameFor(other)).toBe(await nameFor(named.given));
   });
 });
 
@@ -150,18 +152,18 @@ describe("a run on prepared data", () => {
   // `build` keeps what a file holds. Kills a build that every run repeats, data
   // that two runs share, a copy others can read, and an old copy for new inputs.
   test("starts from what the first one built, on data of its own, until an input changes", async () => {
-    const { root, mine, folder } = await folders();
-    const seed = join(root, "seed");
+    await using my = await folders();
+    const seed = join(my.root, "seed");
     await writeFile(seed, "one");
     let builds = 0;
     const start = async () =>
       await startRunContainer({
         ...PREPARED_REDIS,
-        scratch: mine,
+        scratch: my.mine,
         prepared: {
           data: "/data",
           from: [{ path: seed }],
-          folder,
+          folder: my.folder,
           build: async (socket) => {
             builds += 1;
             await asked(socket, "SET", "built", await Bun.file(seed).text());
@@ -175,8 +177,8 @@ describe("a run on prepared data", () => {
       expect(await asked(second.socket, "GET", "built")).toBe("one");
       expect(await asked(second.socket, "GET", "own")).toBeNull();
       expect(builds).toBe(1);
-      const copy = only(await readdir(folder));
-      expect((await stat(join(folder, copy))).mode & 0o777).toBe(0o600);
+      const copy = only(await readdir(my.folder));
+      expect((await stat(join(my.folder, copy))).mode & 0o777).toBe(0o600);
     }
     await writeFile(seed, "two");
     await using third = await start();
@@ -188,28 +190,28 @@ describe("a run on prepared data", () => {
   // copies drives one killed while and after it filled its file. Kills a
   // container that goes on for its build once its starter is gone.
   test("builds it again where the first one was killed while it built", async () => {
-    const { mine, folder } = await folders();
-    await using killed = child(mine, folder, "stop");
+    await using my = await folders();
+    await using killed = child(my.mine, my.folder, "stop");
     expect(await heard(killed.running.stdout, 1)).toEqual(["building"]);
     killed.running.kill("SIGKILL");
     await killed.running.exited;
-    await until(async () => (await containers(mine)).length === 0);
+    await until(async () => (await containers(my.mine)).length === 0);
 
-    await using next = child(mine, folder);
+    await using next = child(my.mine, my.folder);
     expect(await heard(next.running.stdout, 2)).toEqual(["building", "by the child"]);
-    expect((await readdir(folder)).filter((file) => file.endsWith(".copy"))).toHaveLength(1);
+    expect((await readdir(my.folder)).filter((file) => file.endsWith(".copy"))).toHaveLength(1);
   });
 
   // The stand-in holds `docker run` until the copy is gone from the folder, as
   // it is once another run's build has gone past the limit. Kills a container
   // that is handed the kept file itself.
   test("starts from its copy though that is removed before Docker has opened it", async () => {
-    const { mine, folder } = await folders();
+    await using my = await folders();
     {
-      await using first = child(mine, folder);
+      await using first = child(my.mine, my.folder);
       await heard(first.running.stdout, 2);
     }
-    const { folder: held, PATH } = await standIn(`
+    await using fake = await standIn(`
       if [ "$1" = run ]; then
         touch held
         until [ -e go ]; do
@@ -219,28 +221,28 @@ describe("a run on prepared data", () => {
       fi
       exec ${must(Bun.which("docker"))} "$@"
     `);
-    await using second = child(mine, folder, "", { PATH });
-    await until(async () => existsSync(join(held, "held")));
-    for (const file of await readdir(folder)) {
-      if (file.endsWith(".copy")) await rm(join(folder, file));
+    await using second = child(my.mine, my.folder, "", { PATH: fake.PATH });
+    await until(async () => existsSync(join(fake.folder, "held")));
+    for (const file of await readdir(my.folder)) {
+      if (file.endsWith(".copy")) await rm(join(my.folder, file));
     }
-    await writeFile(join(held, "go"), "");
+    await writeFile(join(fake.folder, "go"), "");
     expect(await heard(second.running.stdout, 1)).toEqual(["by the child"]);
   });
 
   // A copy cut short, as by a failing disk. Kills a start that hides which file
   // it could not use, and a removed copy that is not built again.
   test("fails with its copy's path where that is broken, and builds again once it is removed", async () => {
-    const { mine, folder } = await folders();
+    await using my = await folders();
     let builds = 0;
     const start = async () =>
       await startRunContainer({
         ...PREPARED_REDIS,
-        scratch: mine,
+        scratch: my.mine,
         prepared: {
           data: "/data",
           from: [],
-          folder,
+          folder: my.folder,
           build: async (socket) => {
             builds += 1;
             await asked(socket, "SET", "built", "whole");
@@ -248,7 +250,7 @@ describe("a run on prepared data", () => {
         },
       });
     await (await start())[Symbol.asyncDispose]();
-    const copy = join(folder, only(await readdir(folder)));
+    const copy = join(my.folder, only(await readdir(my.folder)));
     await truncate(copy, 1000);
     const { message } = await rejectionOf(start(), Error);
     expect(message).toContain("ended with status 1 before it was ready");
@@ -267,16 +269,16 @@ describe("a run on prepared data", () => {
     ["cannot be made", "ENOTDIR", false, ["s", "tar"]],
     ["has no room", "No space left on device", true, ["kept", "s", "tar"]],
   ])("builds for itself, and says so, where the folder %s", async (_, why, full, left) => {
-    const { root, mine, folder } = await folders();
-    const tar = join(root, "tar");
+    await using my = await folders();
+    const tar = join(my.root, "tar");
     await writeFile(tar, "#!/bin/sh\necho tar: write error: No space left on device\nexit 1\n");
     await chmod(tar, 0o755);
-    const { PATH } = await standIn(`
+    await using fake = await standIn(`
       if [ "$1" = run ]; then shift; set -- run --mount=type=bind,source=${tar},target=/usr/local/bin/tar "$@"; fi
       exec ${must(Bun.which("docker"))} "$@"
     `);
-    const place = full ? folder : join(tar, "kept");
-    await using run = child(mine, place, "", full ? { PATH } : {});
+    const place = full ? my.folder : join(tar, "kept");
+    await using run = child(my.mine, place, "", full ? { PATH: fake.PATH } : {});
     const builds = full ? ["building", "building"] : ["building"];
     expect(await heard(run.running.stdout, builds.length + 1)).toEqual([...builds, "by the child"]);
     const said = await heard(run.running.stderr, full ? 2 : 1);
@@ -284,7 +286,7 @@ describe("a run on prepared data", () => {
       "Building the data of redis:7.0.15-alpine for this run alone: ",
     );
     expect(said.at(-1)).toContain(why);
-    const files = await readdir(root, { recursive: true });
+    const files = await readdir(my.root, { recursive: true });
     expect(files.filter((file) => !file.startsWith("s/")).toSorted()).toEqual(left);
   });
 
@@ -303,16 +305,16 @@ describe("a run on prepared data", () => {
   ])(
     "fails with the server's output where `build` %s, and keeps nothing",
     async (_, build, why) => {
-      const { mine, folder } = await folders();
-      using _temp = setting("TMPDIR", mine);
+      await using my = await folders();
+      using _temp = setting("TMPDIR", my.mine);
       let builds = 0;
       const started = startRunContainer({
         ...PREPARED_REDIS,
-        scratch: mine,
+        scratch: my.mine,
         prepared: {
           data: "/data",
           from: [],
-          folder,
+          folder: my.folder,
           build: async (socket) => {
             builds += 1;
             await build(socket);
@@ -323,9 +325,9 @@ describe("a run on prepared data", () => {
       expect(message).toContain(why);
       expect(message).toContain("ready to accept connections at /run/sockets/redis.sock");
       expect(builds).toBe(1);
-      expect(await readdir(folder)).toEqual([]);
-      expect(await readdir(mine)).toEqual([]);
-      expect(await containers(mine)).toEqual([]);
+      expect(await readdir(my.folder)).toEqual([]);
+      expect(await readdir(my.mine)).toEqual([]);
+      expect(await containers(my.mine)).toEqual([]);
     },
   );
 
@@ -334,25 +336,25 @@ describe("a run on prepared data", () => {
   // has, a `dist/` without this, and a container that holds a Node script open or
   // outlives it.
   test("works under Node, and its container ends with the Node process that is done or killed", async () => {
-    const { mine, folder } = await folders();
-    const node = () => child(mine, folder, "", {}, NODE_CHILD);
+    await using my = await folders();
+    const node = () => child(my.mine, my.folder, "", {}, NODE_CHILD);
     await using first = node();
     expect(await heard(first.running.stdout, 2)).toEqual(["building", "by the child"]);
     await first.running.stdin.end();
     expect(await first.running.exited).toBe(0);
-    await until(async () => (await containers(mine)).length === 0);
+    await until(async () => (await containers(my.mine)).length === 0);
 
     await using second = node();
     expect(await heard(second.running.stdout, 1)).toEqual(["by the child"]);
-    expect(await containers(mine)).toHaveLength(1);
+    expect(await containers(my.mine)).toHaveLength(1);
     second.running.kill("SIGKILL");
-    await until(async () => (await containers(mine)).length === 0);
+    await until(async () => (await containers(my.mine)).length === 0);
   });
 
   test("is refused where its data folder is not in memory", async () => {
-    const { mine, folder } = await folders();
-    const prepared = { data: "/date", from: [], folder, build: async () => {} };
-    const started = startRunContainer({ ...PREPARED_REDIS, scratch: mine, prepared });
+    await using my = await folders();
+    const prepared = { data: "/date", from: [], folder: my.folder, build: async () => {} };
+    const started = startRunContainer({ ...PREPARED_REDIS, scratch: my.mine, prepared });
     expect((await rejectionOf(started, Error)).message).toContain("`prepared.data` is /date");
   });
 });
@@ -489,7 +491,7 @@ describe("a server on prepared data", () => {
   ])(
     "%s has the schema, data, users and rights that were built, and nothing to recover",
     async (_, engineOf) => {
-      const { mine, folder } = await folders();
+      await using my = await folders();
       await using clients = new AsyncDisposableStack();
       const { input, data, build, dump } = engineOf(clients);
       const dumped = async (name: string) => await lines("docker", "exec", name, ...dump);
@@ -497,11 +499,11 @@ describe("a server on prepared data", () => {
       const start = async () =>
         await startRunContainer({
           ...input,
-          scratch: mine,
+          scratch: my.mine,
           prepared: {
             data,
             from: [],
-            folder,
+            folder: my.folder,
             build: async (socket) => {
               await build(socket);
               const [name = ""] = only(await containers(dirname(socket))).split(" ");

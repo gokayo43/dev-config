@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { shellScripts } from "../.github/actions/shell-scripts/shell-scripts.ts";
 import { containing } from "./matchers.ts";
-import { materialise, type Tree } from "./tree.ts";
+import { materialise, owning, type Tree } from "./tree.ts";
 
 /**
  * The shellcheck the shipped action fetches, resolved through the shipped
@@ -39,8 +39,8 @@ printf %s "$SHELLCHECK"`;
 })();
 
 async function messagesOf(tree: Tree): Promise<string[]> {
-  const root = await materialise(tree);
-  return (await shellScripts(root, SHELLCHECK)).map(
+  await using repo = await materialise(tree);
+  return (await shellScripts(repo.root, SHELLCHECK)).map(
     ({ file, message }) => `${file ?? ""}: ${message}`,
   );
 }
@@ -140,12 +140,9 @@ dropdb "$drill_databse"
   // empty report on stdout while doing it, which is byte for byte a clean tree.
   // The status is the only thing that tells them apart.
   test("a script shellcheck could not read is not a clean tree", async () => {
-    const root = await materialise({ "scripts/locked.sh": "#!/usr/bin/env bash\necho ok\n" });
-    await chmod(join(root, "scripts/locked.sh"), 0o000);
-    const failure = await shellScripts(root, SHELLCHECK).catch((error: unknown) => error);
-    // Restored before the assertion, so a failing case still leaves a tree the
-    // suite's own cleanup can remove.
-    await chmod(join(root, "scripts/locked.sh"), 0o644);
+    await using repo = await materialise({ "scripts/locked.sh": "#!/usr/bin/env bash\necho ok\n" });
+    await chmod(join(repo.root, "scripts/locked.sh"), 0o000);
+    const failure = await shellScripts(repo.root, SHELLCHECK).catch((error: unknown) => error);
 
     expect(failure).toBeInstanceOf(Error);
     expect(String(failure)).toContain("shellcheck exited 2 without reading the scripts");
@@ -153,11 +150,16 @@ dropdb "$drill_databse"
   });
 
   /** A stand-in for the pinned binary, for the runs where what it wrote is the subject. */
-  async function shellcheckWriting(stdout: string): Promise<string> {
-    const root = await materialise({ "fake.sh": `#!/bin/sh\nprintf %s '${stdout}'\n` });
+  async function shellcheckWriting(
+    stdout: string,
+  ): Promise<{ readonly path: string } & AsyncDisposable> {
+    await using making = new AsyncDisposableStack();
+    const { root } = making.use(
+      await materialise({ "fake.sh": `#!/bin/sh\nprintf %s '${stdout}'\n` }),
+    );
     const path = join(root, "fake.sh");
     await chmod(path, 0o755);
-    return path;
+    return owning(making, { path });
   }
 
   // Read as a clean tree, each of these is the gate passing by having been
@@ -172,13 +174,12 @@ dropdb "$drill_databse"
       "reported something this cannot read",
     ],
   ])("%s fails loudly rather than passing", async (_, wrote, said) => {
-    const root = await materialise(CLEAN);
+    await using repo = await materialise(CLEAN);
+    await using fake = await shellcheckWriting(wrote);
     // Awaited rather than left as a floating `.rejects` chain: a case that
     // finishes before the assertion resolves reports an unhandled rejection
     // instead of the run that was asked.
-    const failure = await shellScripts(root, await shellcheckWriting(wrote)).catch(
-      (error: unknown) => error,
-    );
+    const failure = await shellScripts(repo.root, fake.path).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(Error);
     expect(String(failure)).toContain(said);
   });

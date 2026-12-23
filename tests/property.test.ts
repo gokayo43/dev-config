@@ -33,8 +33,7 @@ const REPO = dirname(import.meta.dir);
  * This repo's own install, linked into each fixture: `bun test` resolves
  * `fast-check` out of the tree it is pointed at, and what a consumer has is
  * exactly this — the version this lockfile pins. `property.ts` itself is
- * reached by path, since a fixture is not an install of this package and
- * `@gokayo43/dev-config` resolves nowhere from inside one.
+ * reached by path, since a fixture is not an install of this package.
  */
 const NODE_MODULES = join(REPO, "node_modules");
 
@@ -49,10 +48,10 @@ interface Ran {
 }
 
 async function run(body: string, environment: Record<string, string> = {}): Promise<Ran> {
-  const root = await materialise({ "budget.test.ts": body });
-  await symlink(NODE_MODULES, join(root, "node_modules"));
+  await using repo = await materialise({ "budget.test.ts": body });
+  await symlink(NODE_MODULES, join(repo.root, "node_modules"));
   const proc = Bun.spawn(["bun", "test", "--timeout", `${SPAWNED_CASE_MS}`], {
-    cwd: root,
+    cwd: repo.root,
     env: { ...plainly(process.env), ...environment },
     stdout: "pipe",
     stderr: "pipe",

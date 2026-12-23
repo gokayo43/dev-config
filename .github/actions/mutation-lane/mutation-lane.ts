@@ -284,7 +284,7 @@ const CASE_TIMEOUT_INPUT = "mutation-case-timeout";
  * How long one test case may run in the lane before bun fails it, in
  * milliseconds, when the repo names no other. Stryker's deadline for a mutant
  * is built from it (`strykerConfig`), so it decides what a timeout means here:
- * a mutant that hangs. Measured on A1M4N3/wmstcs (dev-config#203): with bun's
+ * a mutant that hangs. Measured on a consuming repo (dev-config#203): with bun's
  * own five seconds, a property test that takes 1.4 s alone crossed it beside
  * the lane's parallel runs and the repo's suite, which failed the unmutated
  * run on a busy runner and "killed" mutants a hand run shows surviving.

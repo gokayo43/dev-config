@@ -1,16 +1,15 @@
-// oxlint-disable-next-line eslint/no-restricted-imports -- scratch databases dropped after each case, not setup it hides — an afterAll would keep one alive per case on a server two runs share; the await using migration is dev-config#85
-import { afterEach, describe, expect, test } from "bun:test";
-import { chmod, rm } from "node:fs/promises";
+import { describe, expect, test } from "bun:test";
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { SQL } from "bun";
 
 import type { Event, Verdict } from "../.github/actions/_lib/gate.ts";
-import { beside, rows } from "../.github/actions/db-gate/database.ts";
+import { rows } from "../.github/actions/db-gate/database.ts";
 import { replayGate, upgradeDatabase } from "../.github/actions/db-gate/replay.ts";
 
 import { containing } from "./matchers.ts";
-import { SERVER } from "./postgres.ts";
+import { dropped, emptyDatabase, onServer, SERVER } from "./postgres.ts";
 import { lineage, type Migration, migratesFrom, scripted } from "./lineage.ts";
 import { git, history, IDENTITY, type Repo, under } from "./tree.ts";
 
@@ -23,9 +22,10 @@ import { git, history, IDENTITY, type Repo, under } from "./tree.ts";
  *
  * Every repo in the suite is a real git repository with a real migrator, so
  * what the gate reads is a history and a lineage rather than a description of
- * one. Nothing here clears the database the gate builds between cases: the gate
- * drops it, and a suite that tidied up after it would be the reason nobody
- * noticed it had stopped.
+ * one. A case drops the database the gate builds for it, for the run that is
+ * killed inside the gate. The gate drops it too, and the case about that looks
+ * before anything here has: a suite that only tidied up after it would be the
+ * reason nobody noticed it had stopped.
  *
  * Every name this suite puts on the server carries the process it came from, and
  * the gate's own carries the checkout it is replaying — so a second run of this
@@ -35,42 +35,6 @@ import { git, history, IDENTITY, type Repo, under } from "./tree.ts";
 
 const JOURNALLED = new URL("./journalled-migrator.ts", import.meta.url).pathname;
 const REPLAYING = new URL("./replaying-migrator.ts", import.meta.url).pathname;
-
-async function onServer(statements: readonly string[]): Promise<void> {
-  const server = new SQL(SERVER);
-  for (const statement of statements) await server.unsafe(statement);
-  await server.close();
-}
-
-const databases: string[] = [];
-
-afterEach(async () => {
-  await onServer(
-    databases.splice(0).map((name) => `drop database if exists "${name}" with (force)`),
-  );
-});
-
-/**
- * How many this suite has asked for. Counted rather than read off `databases`,
- * whose length is only true until the first `await` below: two cases running at
- * once both see the same length and ask for the same name, and the second is a
- * 23505 on `pg_database` rather than a database.
- */
-let asked = 0;
-
-/**
- * An empty database of this case's own — and of this process's, so that two
- * runs of the suite against one server never name the same database. Dropped
- * before it is created for the reason the gate drops its own first: a run killed
- * mid-case leaves databases behind, and a pid the kernel has since handed out
- * again would otherwise meet them as a name it cannot use.
- */
-async function emptyDatabase(): Promise<string> {
-  const name = `replay_${process.pid}_${asked++}`;
-  await onServer([`drop database if exists "${name}" with (force)`, `create database "${name}"`]);
-  databases.push(name);
-  return beside(SERVER, name);
-}
 
 async function exists(database: string): Promise<boolean> {
   const server = new SQL(SERVER);
@@ -124,7 +88,14 @@ async function replay(repo: Repo, upgrade: Event | undefined): Promise<Verdict> 
  * replay they ride on.
  */
 async function replayIn(root: string, upgrade: Event | undefined): Promise<Verdict> {
-  return await replayGate({ root, url: await emptyDatabase(), upgrade, fixtures: "" });
+  await using _built = await dropped(upgradeDatabase(root));
+  return await gated(root, upgrade);
+}
+
+/** The gate alone, for the case about the database it builds and whether it drops it. */
+async function gated(root: string, upgrade: Event | undefined): Promise<Verdict> {
+  await using declared = await emptyDatabase("replay");
+  return await replayGate({ root, url: declared.url, upgrade, fixtures: "" });
 }
 
 /** git with something on stdin, for the plumbing that builds a tree by hand. */
@@ -178,7 +149,7 @@ describe("a lineage this branch stops migrating", () => {
     ["a clock of its own", 3_000],
     ["a clock the other lineage already has", 1_000],
   ])("is refused when its journal has %s", async (_label, when) => {
-    const repo = await history(
+    await using repo = await history(
       {
         ...scripted(`bun run ${PER_SCHEMA} ./drizzle ./extra`),
         ...lineage("drizzle", CREATES_THING, ADDS_SLUG),
@@ -210,7 +181,7 @@ describe("a lineage this branch stops migrating", () => {
       ...lineage("drizzle", CREATES_THING, ADDS_SLUG),
       ...lineage("extra", { ...CREATES_NOTE, when: 1_000 }),
     };
-    const repo = await history(tree, tree);
+    await using repo = await history(tree, tree);
 
     const verdict = await replay(repo, pushedOver(repo.revs[0] ?? ""));
     expect(messages(verdict)).toEqual([]);
@@ -220,7 +191,7 @@ describe("a lineage this branch stops migrating", () => {
 
 describe("replay gate", () => {
   test("a history that rebuilds the schema from empty, twice, passes", async () => {
-    const repo = await history({
+    await using repo = await history({
       ...migratesFrom(JOURNALLED, "drizzle"),
       ...lineage("drizzle", CREATES_THING, ADDS_SLUG),
     });
@@ -236,7 +207,7 @@ describe("replay gate", () => {
   // against a table an earlier migration has since dropped, and aborts the
   // first time the history runs onto nothing.
   test("a history that cannot rebuild from empty says which replay failed", async () => {
-    const repo = await history({
+    await using repo = await history({
       ...migratesFrom(JOURNALLED, "drizzle"),
       ...lineage(
         "drizzle",
@@ -257,7 +228,7 @@ describe("replay gate", () => {
   // place: the second replay leaves a second constraint. An exit code says
   // nothing about it, which is the whole reason the dump is what is compared.
   test("a second replay that changes the schema is refused", async () => {
-    const repo = await history({
+    await using repo = await history({
       ...migratesFrom(REPLAYING, "drizzle"),
       ...lineage("drizzle", {
         ...THING,
@@ -277,7 +248,7 @@ describe("replay gate", () => {
   // what this asserts is that the upgrade path did not run — which no query
   // could tell afterwards, since the gate drops the database it builds.
   test("the upgrade path is not replayed unless it is asked for", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING_WITH_SLUG) },
     );
@@ -290,7 +261,7 @@ describe("replay gate", () => {
   });
 
   test("a forward migration reaches the schema a fresh database gets", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       {
         ...migratesFrom(JOURNALLED, "drizzle"),
@@ -309,7 +280,7 @@ describe("replay gate", () => {
   // applied. The migrator recognises an applied migration by the journal's
   // clock alone, so a deployed database never sees the edit.
   test("rewriting an applied migration is refused", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING_WITH_SLUG) },
     );
@@ -328,7 +299,7 @@ describe("replay gate", () => {
   // produces. Nothing errors: it is simply never applied anywhere but on a
   // fresh database.
   test("a migration inserted behind an applied one is refused", async () => {
-    const repo = await history(
+    await using repo = await history(
       {
         ...migratesFrom(JOURNALLED, "drizzle"),
         ...lineage("drizzle", CREATES_THING, CREATES_OTHER),
@@ -351,7 +322,7 @@ describe("replay gate", () => {
   // against anything at the base ref, and pass on the strength of a lineage
   // nobody looked for — with the rewritten migration inside it.
   test("relocating a lineage is refused, rewrite and all", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       {
         ...migratesFrom(JOURNALLED, "migrations"),
@@ -367,7 +338,7 @@ describe("replay gate", () => {
   });
 
   test("deleting one of two lineages is refused", async () => {
-    const repo = await history(
+    await using repo = await history(
       {
         ...migratesFrom(JOURNALLED, "db/thing", "db/note"),
         ...lineage("db/thing", CREATES_THING),
@@ -386,7 +357,7 @@ describe("replay gate", () => {
   // branch's own, and replaying it from empty is exactly what a deploy does
   // with it. Nothing is swapped, and the gate still holds the pair.
   test("a lineage the base ref never had is replayed from empty", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "db/thing"), ...lineage("db/thing", CREATES_THING) },
       {
         ...migratesFrom(JOURNALLED, "db/thing", "db/note"),
@@ -404,7 +375,7 @@ describe("replay gate", () => {
   // one would mean replacing the checkout. Refused where it is read, before
   // anything is moved: the tree is still the branch's afterwards.
   test("a lineage at the project root is refused rather than replaced", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "."), ...lineage(".", CREATES_THING) },
       { ...migratesFrom(JOURNALLED, "."), ...lineage(".", CREATES_THING, ADDS_SLUG) },
     );
@@ -422,7 +393,7 @@ describe("replay gate", () => {
   // would take it with it. Without that read the swap deletes it and the
   // migrator reports a missing journal for a file the author never touched.
   test("a lineage this branch nests inside a base one is refused", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "db"), ...lineage("db", CREATES_THING) },
       {
         ...migratesFrom(JOURNALLED, "db", "db/note"),
@@ -438,7 +409,7 @@ describe("replay gate", () => {
   });
 
   test("a lineage inside another lineage is refused", async () => {
-    const repo = await history(
+    await using repo = await history(
       {
         ...migratesFrom(JOURNALLED, "db", "db/note"),
         ...lineage("db", CREATES_THING),
@@ -458,21 +429,23 @@ describe("replay gate", () => {
   });
 
   test("the database the gate builds is gone whichever way it went", async () => {
-    const converges = await history(
+    await using converges = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       {
         ...migratesFrom(JOURNALLED, "drizzle"),
         ...lineage("drizzle", CREATES_THING, ADDS_SLUG),
       },
     );
-    await replay(converges, pushedOver(converges.revs[0] ?? ""));
+    await using _converges = await dropped(upgradeDatabase(converges.root));
+    await gated(converges.root, pushedOver(converges.revs[0] ?? ""));
     expect(await exists(upgradeDatabase(converges.root))).toBe(false);
 
-    const diverges = await history(
+    await using diverges = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING_WITH_SLUG) },
     );
-    await replay(diverges, pushedOver(diverges.revs[0] ?? ""));
+    await using _diverges = await dropped(upgradeDatabase(diverges.root));
+    await gated(diverges.root, pushedOver(diverges.revs[0] ?? ""));
     expect(await exists(upgradeDatabase(diverges.root))).toBe(false);
   });
 
@@ -486,7 +459,8 @@ describe("replay gate", () => {
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING, ADDS_SLUG) },
     ];
-    const [one, other] = await Promise.all([history(...tree), history(...tree)]);
+    await using one = await history(...tree);
+    await using other = await history(...tree);
 
     const verdicts = await Promise.all(
       [one, other].map(async (repo) => await replay(repo, pushedOver(repo.revs[0] ?? ""))),
@@ -503,13 +477,14 @@ describe("replay gate", () => {
   // derived from the checkout rather than from a clock is for: this is the same
   // checkout, so this is the same name.
   test("a database left by a killed run does not fail the next one", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       {
         ...migratesFrom(JOURNALLED, "drizzle"),
         ...lineage("drizzle", CREATES_THING, ADDS_SLUG),
       },
     );
+    await using _left = await dropped(upgradeDatabase(repo.root));
     await onServer([`create database "${upgradeDatabase(repo.root)}"`]);
 
     const verdict = await replay(repo, pushedOver(repo.revs[0] ?? ""));
@@ -519,7 +494,7 @@ describe("replay gate", () => {
   });
 
   test("a pull request upgrades from where the branch left the base", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       {
         ...migratesFrom(JOURNALLED, "drizzle"),
@@ -537,7 +512,7 @@ describe("replay gate", () => {
   // No `before` and no base ref is a merge queue or a workflow_dispatch: the
   // parent commit is the same statement about what is deployed.
   test("with no event to read, the parent commit is the base", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING_WITH_SLUG) },
     );
@@ -549,7 +524,7 @@ describe("replay gate", () => {
   });
 
   test("a first commit has nothing to upgrade from", async () => {
-    const repo = await history({
+    await using repo = await history({
       ...migratesFrom(JOURNALLED, "drizzle"),
       ...lineage("drizzle", CREATES_THING),
     });
@@ -560,7 +535,7 @@ describe("replay gate", () => {
   });
 
   test("a base ref that carries no lineage has nothing to upgrade from", async () => {
-    const repo = await history(migratesFrom(JOURNALLED, "drizzle"), {
+    await using repo = await history(migratesFrom(JOURNALLED, "drizzle"), {
       ...migratesFrom(JOURNALLED, "drizzle"),
       ...lineage("drizzle", CREATES_THING),
     });
@@ -574,7 +549,7 @@ describe("replay gate", () => {
   // script that migrates. Both halves skip it, so the schemas match — while a
   // database deployed from the base ref keeps everything it built.
   test("a base lineage this branch stopped migrating is refused", async () => {
-    const repo = await history(
+    await using repo = await history(
       {
         ...migratesFrom(JOURNALLED, "db/thing", "db/note"),
         ...lineage("db/thing", CREATES_THING),
@@ -596,7 +571,7 @@ describe("replay gate", () => {
   // exist at the base ref. Its lineage is one path over, and every database
   // built from it is stranded — the same fact a moved lineage carries.
   test("a project that moved takes its lineage with it, and is refused", async () => {
-    const repo = await history(
+    await using repo = await history(
       under("apps/api", {
         ...migratesFrom(JOURNALLED, "drizzle"),
         ...lineage("drizzle", CREATES_THING),
@@ -617,7 +592,7 @@ describe("replay gate", () => {
   // The other cell: the directory did not exist at the base ref because the
   // project is new here. Nothing moved into it, so nothing is stranded.
   test("a project this branch adds has nothing to upgrade from", async () => {
-    const repo = await history(under("apps/web", { "index.ts": "export {};\n" }), {
+    await using repo = await history(under("apps/web", { "index.ts": "export {};\n" }), {
       ...under("apps/web", { "index.ts": "export {};\n" }),
       ...under("apps/api", {
         ...migratesFrom(JOURNALLED, "drizzle"),
@@ -634,7 +609,7 @@ describe("replay gate", () => {
   // repository answers nothing, and reading that as "no base ref" is the same
   // hole a shallow clone would be.
   test("a root that is not a git repository is refused", async () => {
-    const repo = await history({
+    await using repo = await history({
       ...migratesFrom(JOURNALLED, "drizzle"),
       ...lineage("drizzle", CREATES_THING),
     });
@@ -649,7 +624,7 @@ describe("replay gate", () => {
   // about `..` — and these paths become files. One that escapes the lineage
   // directory is not part of a lineage, and the restore would not put it back.
   test("a base tree naming a file outside the lineage is refused", async () => {
-    const repo = await history({
+    await using repo = await history({
       ...migratesFrom(JOURNALLED, "drizzle"),
       ...lineage("drizzle", CREATES_THING),
     });
@@ -676,7 +651,7 @@ describe("replay gate", () => {
   // The first replay succeeded, so blaming a migration that "only applies to an
   // already-migrated database" would be the exact inverse of what happened.
   test("the second replay's failure is not the first replay's diagnosis", async () => {
-    const repo = await history({
+    await using repo = await history({
       ...migratesFrom(REPLAYING, "drizzle"),
       ...lineage("drizzle", { ...THING, sql: `CREATE TABLE "thing" ("id" integer);\n` }),
     });
@@ -697,7 +672,7 @@ describe("replay gate", () => {
     const locking = scripted(
       `bun run ${JOURNALLED} ./drizzle; status=$?; [ -f ${marked} ] && chmod 500 .; exit $status`,
     );
-    const repo = await history(
+    await using repo = await history(
       { ...locking, ...lineage("drizzle", CREATES_THING), [marked]: "the base ref's copy\n" },
       { ...locking, ...lineage("drizzle", CREATES_THING, ADDS_SLUG) },
     );
@@ -709,7 +684,6 @@ describe("replay gate", () => {
     expect(copy).toBeDefined();
     expect(await Bun.file(join(copy ?? "", `drizzle/${SLUG.tag}.sql`)).text()).toBe(ADDS_SLUG.sql);
 
-    await chmod(repo.root, 0o700);
     await rm(copy ?? "", { recursive: true, force: true });
   });
 
@@ -718,7 +692,7 @@ describe("replay gate", () => {
   // there would send the author looking through migrations they just wrote.
   test("a failure in the base replay says whose migration it was", async () => {
     const broken = { ...SLUG, sql: `ALTER TABLE "missing" ADD COLUMN "x" text;\n` };
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING, broken) },
       {
         ...migratesFrom(JOURNALLED, "drizzle"),
@@ -736,7 +710,7 @@ describe("replay gate", () => {
   // The one way this gate could pass by having been given nothing: a checkout
   // with no history reads as a repo with no base ref.
   test("a shallow checkout is refused rather than skipped", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       {
         ...migratesFrom(JOURNALLED, "drizzle"),
@@ -746,10 +720,11 @@ describe("replay gate", () => {
     const shallow = join(repo.root, "shallow");
     await git(repo.root, ["clone", "--quiet", "--depth", "1", `file://${repo.root}`, shallow]);
 
+    await using declared = await emptyDatabase("replay");
     const refused = await refusal(
       replayGate({
         root: shallow,
-        url: await emptyDatabase(),
+        url: declared.url,
         upgrade: { baseRef: "", before: "" },
         fixtures: "",
       }),
@@ -759,7 +734,7 @@ describe("replay gate", () => {
   });
 
   test("a base ref that is not in the checkout is refused", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       {
         ...migratesFrom(JOURNALLED, "drizzle"),
@@ -775,7 +750,7 @@ describe("replay gate", () => {
   // The tree the later steps of the gate — the boot, the fuzzer — run against has
   // to be the one the branch committed, whichever way the comparison went.
   test("the working tree is the branch's own again afterwards", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
       { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING_WITH_SLUG) },
     );

@@ -180,7 +180,7 @@ export const id = randomUUID;
 async function typeAware(
   files: Record<string, string>,
 ): Promise<ReadonlyMap<string, readonly Diagnostic[]>> {
-  const root = await materialise({
+  await using repo = await materialise({
     ".oxlintrc.json": JSON.stringify({
       extends: [BASE],
       ignorePatterns: ["node_modules/**"],
@@ -200,8 +200,8 @@ async function typeAware(
     }),
     ...files,
   });
-  await symlink(join(REPO, "node_modules"), join(root, "node_modules"));
-  return byFile(await lintAt(root));
+  await symlink(join(REPO, "node_modules"), join(repo.root, "node_modules"));
+  return byFile(await lintAt(repo.root));
 }
 
 /**

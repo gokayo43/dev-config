@@ -11,10 +11,10 @@ among them, is outside the seal: [What the seal costs](#what-the-seal-costs).
 The `test` script the repo's `package.json` declares, run through `bun run`;
 bare `bun test` where no script is declared. A repo whose tests need a bootstrap
 around them puts it there — containers to start, a stray env file to refuse,
-fixtures to build — and `nfp-elysia`'s bare `bun test` is _designed_ to die,
-on dead-port sentinels its wrapper replaces. A gate running `bun test` regardless
-was grading a command that repo has never asked anyone to run, and there is
-nothing a repo could have written to say so.
+fixtures to build — and one consuming repo's bare `bun test` is _designed_ to
+die, on dead-port sentinels its wrapper replaces. A gate running `bun test`
+regardless was grading a command that repo has never asked anyone to run, and
+there is nothing a repo could have written to say so.
 
 The flags this step adds — `--coverage`, the two `--reporter` flags and, where
 [the limit a test is given](#the-limit-a-test-is-given) applies, `--timeout` —
@@ -179,10 +179,10 @@ Five seconds is too short for a correct test on a busy runner. A test's wall
 time is its CPU time over the share of a core it gets: a case needing about 0.1
 seconds of CPU took 3.9 seconds at a 3% quota, and timed out at five seconds in
 a full run at a load of 40 on 16 cores (measured in this repo's own suite,
-2026-11-19). A minute is the ceiling `wmstcs`'s wrapper and `nfp-elysia`'s
-script each chose for their own suites under that load. A test needing up to 1.8
-seconds of CPU still passes at a 3% share, and a hung test costs one minute of
-the job's bound, fifteen unless the caller passes `static-timeout-minutes`.
+2026-11-19). A minute is the ceiling two consuming repos each chose for their
+own suites under that load. A test needing up to 1.8 seconds of CPU still passes
+at a 3% share, and a hung test costs one minute of the job's bound, fifteen
+unless the caller passes `static-timeout-minutes`.
 
 There is no input for the number. A repo that wants another limit states it in
 one of three places:

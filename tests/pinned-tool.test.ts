@@ -84,20 +84,20 @@ describe("a pinned tool that did not arrive verified", () => {
   ] as const)(
     "fails by itself, leaving nothing it vouches for, when %s",
     async (_, served, status) => {
-      const root = await scratch();
-      const pinned = await archive(root, "pinned", "the pinned tool");
-      const substituted = await archive(root, "substituted", "not the pinned tool");
-      const memberless = await archive(root, "memberless", null);
+      await using folder = await scratch();
+      const pinned = await archive(folder.root, "pinned", "the pinned tool");
+      const substituted = await archive(folder.root, "substituted", "not the pinned tool");
+      const memberless = await archive(folder.root, "memberless", null);
       const files = { pinned, substituted, memberless };
       // The pin is the archive the row expects to be served, so the memberless
       // archive passes its checksum and fails only its extract.
       const sha256 = sha256Of(
         await Bun.file(served === "memberless" ? memberless : pinned).arrayBuffer(),
       );
-      const curl = await standInCurl(root, files[served], status);
+      const curl = await standInCurl(folder.root, files[served], status);
 
       for (const form of ["statement", "and-list"] as const) {
-        const dir = join(root, form);
+        const dir = join(folder.root, form);
         await mkdir(dir);
         const { status: loader, ran } = await loaded(form, dir, sha256, curl);
         expect(loader).not.toBe(0);
@@ -111,20 +111,30 @@ describe("a pinned tool that did not arrive verified", () => {
   // written only once the tool is in place: the case above is the wrong half,
   // and this is the half that must keep working.
   test("a verified tool lands with its receipt and is reused without a fetch", async () => {
-    const root = await scratch();
-    const pinned = await archive(root, "pinned", "the pinned tool");
+    await using folder = await scratch();
+    const pinned = await archive(folder.root, "pinned", "the pinned tool");
     const sha256 = sha256Of(await Bun.file(pinned).arrayBuffer());
-    const dir = join(root, "tools");
+    const dir = join(folder.root, "tools");
     await mkdir(dir);
 
-    const fetched = await loaded("and-list", dir, sha256, await standInCurl(root, pinned, 0));
+    const fetched = await loaded(
+      "and-list",
+      dir,
+      sha256,
+      await standInCurl(folder.root, pinned, 0),
+    );
     expect(fetched.status).toBe(0);
     expect(fetched.ran).toEndWith("loaded\n");
     expect((await readdir(dir)).toSorted()).toEqual(["tool", "tool.pinned"]);
     expect(await Bun.file(join(dir, "tool.pinned")).text()).toBe(sha256);
 
     // A curl that fails every call: the second load is the receipt's alone.
-    const reused = await loaded("and-list", dir, sha256, await standInCurl(root, pinned, 22));
+    const reused = await loaded(
+      "and-list",
+      dir,
+      sha256,
+      await standInCurl(folder.root, pinned, 22),
+    );
     expect(reused).toEqual({ status: 0, ran: "loaded\n" });
     const tool = Bun.spawn([join(dir, "tool")], { stdout: "pipe" });
     expect(await new Response(tool.stdout).text()).toBe("the pinned tool\n");
@@ -140,11 +150,15 @@ describe("the k6 the capacity-ramp command runs", () => {
   // substituted release is an archive at the pinned name whose k6 is
   // something else.
   test("a download that fails its checksum is refused, and nothing is left to trust", async () => {
-    const root = await scratch();
+    await using folder = await scratch();
     const { version } = await pinnedK6(Bun.env, signal);
     const member = `k6-${version}-linux-amd64/k6`;
-    const curl = await standInCurl(root, await archive(root, "k6", "not k6", member), 0);
-    const cache = join(root, "cache");
+    const curl = await standInCurl(
+      folder.root,
+      await archive(folder.root, "k6", "not k6", member),
+      0,
+    );
+    const cache = join(folder.root, "cache");
     const refused = pinnedK6({ PATH: `${curl}:${PATH}`, XDG_CACHE_HOME: cache }, signal);
     await expect(refused).rejects.toThrow(Unmeasured);
     await expect(refused).rejects.toThrow("did NOT match");

@@ -31,19 +31,25 @@ async function written(root: string): Promise<Map<string, string>> {
 
 describe("the committed dist", () => {
   test("is what the build writes", async () => {
-    const fresh = await scratch();
-    const build = Bun.spawn([join(HERE, "node_modules", ".bin", "tsdown"), "--out-dir", fresh], {
-      cwd: HERE,
-      env: plainly(Bun.env),
-      // The build's own progress is not this case's evidence, and what it writes
-      // to the directory is; only what it says when it fails is kept.
-      stdout: "ignore",
-      stderr: "pipe",
-    });
+    await using fresh = await scratch();
+    const build = Bun.spawn(
+      [join(HERE, "node_modules", ".bin", "tsdown"), "--out-dir", fresh.root],
+      {
+        cwd: HERE,
+        env: plainly(Bun.env),
+        // The build's own progress is not this case's evidence, and what it writes
+        // to the directory is; only what it says when it fails is kept.
+        stdout: "ignore",
+        stderr: "pipe",
+      },
+    );
     const said = await new Response(build.stderr).text();
     expect(await build.exited, said).toBe(0);
 
-    const [built, committed] = await Promise.all([written(fresh), written(join(HERE, "dist"))]);
+    const [built, committed] = await Promise.all([
+      written(fresh.root),
+      written(join(HERE, "dist")),
+    ]);
     expect(
       [...committed.keys()].toSorted(),
       `dist/ holds other files than the build writes — ${REFRESH}`,

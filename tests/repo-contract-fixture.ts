@@ -108,8 +108,10 @@ export const DEFAULTS: Contract = {
 };
 
 export async function contract(tree: Tree, overrides: Partial<Contract> = {}): Promise<string[]> {
-  const root = await materialise(tree, [".env.example"]);
-  return (await repoContract(root, { ...DEFAULTS, ...overrides })).map(({ message }) => message);
+  await using repo = await materialise(tree, [".env.example"]);
+  return (await repoContract(repo.root, { ...DEFAULTS, ...overrides })).map(
+    ({ message }) => message,
+  );
 }
 
 /**

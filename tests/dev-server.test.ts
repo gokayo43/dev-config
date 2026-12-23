@@ -16,8 +16,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { basePort, type Boot, inBlock } from "../dev-server-derive.ts";
@@ -45,7 +44,9 @@ import {
   testRegistry,
   unreaped,
 } from "./dev-server-fixture.ts";
+import { FOLDER_VARIABLE } from "./leftovers.ts";
 import { besideAHiddenProcess, runningIn } from "./proc-reading.ts";
+import { materialise, outside } from "./tree.ts";
 
 /** A worktree on a branch, as the two derivations take one. */
 const named = (worktree: string, branch: string) => ({ worktree, branch, detached: false });
@@ -542,32 +543,28 @@ describe("the other commands", () => {
     // a checkout it never uses, and refuses with git's complaint outside one.
     await using scratch = await scratchRepo({ dev: SERVES });
     expect((await scratch.devServer(scratch.root, "up")).code).toBe(0);
-    const outside = await mkdtemp(join(tmpdir(), "dev-server-nowhere-"));
-    try {
-      const run = async (command: string) => {
-        const proc = Bun.spawn(
-          [process.execPath, join(import.meta.dir, "..", "dev-server.ts"), command],
-          {
-            cwd: outside,
-            env: scratch.environment,
-            stdout: "pipe",
-            stderr: "pipe",
-          },
-        );
-        const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-        return { stdout, code };
-      };
+    await using nowhere = await outside();
+    const run = async (command: string) => {
+      const proc = Bun.spawn(
+        [process.execPath, join(import.meta.dir, "..", "dev-server.ts"), command],
+        {
+          cwd: nowhere.root,
+          env: scratch.environment,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+      return { stdout, code };
+    };
 
-      const listed = await run("status");
-      const swept = await run("sweep");
+    const listed = await run("status");
+    const swept = await run("sweep");
 
-      expect(listed.code).toBe(0);
-      expect(listed.stdout).toContain(scratch.root);
-      expect(swept.code).toBe(0);
-      expect(await answers((await scratch.record("main")).port)).toBe(true);
-    } finally {
-      await rm(outside, { recursive: true, force: true });
-    }
+    expect(listed.code).toBe(0);
+    expect(listed.stdout).toContain(scratch.root);
+    expect(swept.code).toBe(0);
+    expect(await answers((await scratch.record("main")).port)).toBe(true);
   });
 
   test("a failed `up` shows its own run's log, whatever the runs before it printed", async () => {
@@ -680,8 +677,13 @@ describe("a server that has died and is not yet reaped", () => {
     // listed and its read refused. The wrong implementation fails on that
     // refusal and keeps the record of a server that is gone. The whole case
     // runs in the namespace, since a server started outside it is not listed
-    // by the `/proc` it mounts.
-    const probe = `const fixture = await import(${JSON.stringify(join(import.meta.dir, "dev-server-fixture.ts"))});
+    // by the `/proc` it mounts, and so in a process that takes a fixture folder
+    // of its own, beside this run's.
+    await using own = await materialise({});
+    const probe = `process.env[${JSON.stringify(FOLDER_VARIABLE)}] = ${JSON.stringify(join(own.root, "fixtures"))};
+const { takeFolder } = await import(${JSON.stringify(join(import.meta.dir, "leftovers.ts"))});
+await takeFolder();
+const fixture = await import(${JSON.stringify(join(import.meta.dir, "dev-server-fixture.ts"))});
 await using scratch = await fixture.scratchRepo({ dev: fixture.SERVES });
 await using started = await scratch.devServerUnreaped(scratch.root, "up");
 if (started.code !== 0) throw new Error("up exited " + started.code + ": " + started.stderr);
@@ -821,25 +823,21 @@ describe("the argument list", () => {
     // The wrong implementation asks git, reads a manifest and makes a directory
     // before it has looked at the command word — so outside a repository the
     // usage never prints, and a typo leaves a state directory behind.
-    const outside = await mkdtemp(join(tmpdir(), "dev-server-nowhere-"));
-    try {
-      const proc = Bun.spawn(
-        [process.execPath, "run", join(import.meta.dir, "..", "dev-server.ts"), "restart"],
-        {
-          cwd: outside,
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-      const stderr = await new Response(proc.stderr).text();
+    await using nowhere = await outside();
+    const proc = Bun.spawn(
+      [process.execPath, "run", join(import.meta.dir, "..", "dev-server.ts"), "restart"],
+      {
+        cwd: nowhere.root,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const stderr = await new Response(proc.stderr).text();
 
-      expect(await proc.exited).toBe(1);
-      expect(stderr).toContain("no such command");
-      expect(stderr).not.toContain("git ");
-    } finally {
-      await rm(outside, { recursive: true, force: true });
-    }
+    expect(await proc.exited).toBe(1);
+    expect(stderr).toContain("no such command");
+    expect(stderr).not.toContain("git ");
   });
 });
 

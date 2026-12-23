@@ -700,7 +700,6 @@ not "don't use X" but "use `mysqlAffectedRows()` from `~/lib/db-result` — read
 predate the lock go in a per-file `overrides` whitelist, so a new one fails
 immediately while the old ones drain, and the whitelist going empty is what
 deletes the block — a ratchet, tracked by an issue, not a permanent carve-out.
-The reference example for the choke messages is nfp-elysia's `.oxlintrc.json`.
 
 A lock like that is **per-repo**: a decision settled for one repo's stack is not
 settled for another's, and a base that carried it would be answering a question
@@ -1663,6 +1662,8 @@ The gates are TypeScript under `.github/actions/*/`, and `bun run test` is what
 proves each one refuses a violating tree and passes a clean one — the suites
 build a real git repository per case, because the gates ask git what is tracked
 and what is ignored. Every other repo's gate is only as honest as that suite.
+The repositories lie in the checkout's own `.test-scratch/`, which a run empties
+when it starts, so a checkout takes one run at a time and refuses a second.
 
 The replay suite needs a real Postgres, since what it asserts is what two
 databases end up holding, and so do the request-timing Bun.sql and TanStack
@@ -2703,7 +2704,7 @@ dependency's userinfo:
 
 ```
 execve("/usr/bin/git", ["git", "clone", …, "--bare",
-  "https://git@github.com/gokayo43/nfp-elysia-storefront-types.git", …])
+  "https://git@github.com/gokayo43/private-types.git", …])
 ```
 
 which the bare base does not match. `git ls-remote --get-url` answers that URL

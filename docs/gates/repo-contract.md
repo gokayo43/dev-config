@@ -570,8 +570,8 @@ been reviewed against and no rebuild reproduces. So a live repo tracks a
 `.timer` and the `.service` it activates under `scripts/`, per job.
 
 **The names are the repo's.** systemd's unit namespace is the whole box, so
-every stack deployed beside another prefixes — `/opt/postpad/scripts/` holds
-`postpad-backup.timer`, not `backup.timer` — and a gate demanding a fixed
+every stack deployed beside another prefixes — `/opt/billing/scripts/` holds
+`billing-backup.timer`, not `backup.timer` — and a gate demanding a fixed
 filename would be one no repo on this box could satisfy while remaining
 installable. What the gate looks for is a **pair**: any `scripts/*.service`
 whose `ExecStart` runs `scripts/<job>.sh`, with a `scripts/*.timer` of the same
@@ -604,8 +604,8 @@ decide whether the job ever runs:
   The **path** matters as well as the name: `/usr/local/bin/backup.sh` is not
   this repo's script. What is checked is the trailing segments, `scripts/<job>.sh`,
   because that is the most a checkout can honestly assert — the unit on the box
-  says `/opt/postpad/scripts/backup.sh` and the gate is looking at
-  `/home/runner/work/postpad/postpad`, so "is this path inside the repo" has no
+  says `/opt/billing/scripts/backup.sh` and the gate is looking at
+  `/home/runner/work/billing/billing`, so "is this path inside the repo" has no
   answer here. What it cannot catch on its own is another stack's copy of the
   same relative path; see below.
 
@@ -619,7 +619,7 @@ is a schedule no diff of the unit file shows.
 
 **The two jobs have to agree about where the repo lives.** A unit copied from
 the stack next door keeps its neighbour's path, and that is the one wrong
-location a checkout _can_ catch: `backup` pointing at `/opt/postpad/scripts/`
+location a checkout _can_ catch: `backup` pointing at `/opt/billing/scripts/`
 and `restore-drill` at `/opt/other/scripts/` means one of them is scheduling
 somebody else's data. Nothing else here can see it, since a checkout has no idea
 what directory it will be deployed into.

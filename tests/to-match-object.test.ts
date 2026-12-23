@@ -222,15 +222,15 @@ const TWO_DATES = "two dates";
 
 /** The cases as a consuming repo's own `bun test` answers them, under the bunfig given. */
 async function consumerSays(bunfig: string): Promise<Map<string, string>> {
-  const root = await scratch();
-  const scope = join(root, "node_modules", "@gokayo43");
+  await using repo = await scratch();
+  const scope = join(repo.root, "node_modules", "@gokayo43");
   await mkdir(scope, { recursive: true });
   await symlink(dirname(import.meta.dir), join(scope, "dev-config"));
-  await Bun.write(join(root, "package.json"), "{}");
-  await Bun.write(join(root, "bunfig.toml"), bunfig);
-  await Bun.write(join(root, "consumer.test.ts"), SUITE);
+  await Bun.write(join(repo.root, "package.json"), "{}");
+  await Bun.write(join(repo.root, "bunfig.toml"), bunfig);
+  await Bun.write(join(repo.root, "consumer.test.ts"), SUITE);
   const proc = Bun.spawn([process.execPath, "test"], {
-    cwd: root,
+    cwd: repo.root,
     env: plainly(process.env),
     stdout: "pipe",
     stderr: "pipe",

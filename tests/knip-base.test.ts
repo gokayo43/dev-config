@@ -10,7 +10,7 @@ const REPO = dirname(import.meta.dir);
 // contract refuses. The likeliest wrong implementation leaves knip to that
 // default, and it then reports the plugin and its dependency as unused.
 test("a repo's own lint plugin is in use, with what it imports", async () => {
-  const root = await materialise({
+  await using repo = await materialise({
     "package.json": JSON.stringify({
       name: "a-repo",
       type: "module",
@@ -26,15 +26,15 @@ test("a repo's own lint plugin is in use, with what it imports", async () => {
     "src/main.ts": "export {};\n",
     ".gitignore": "node_modules\n",
   });
-  await mkdir(join(root, "node_modules/@gokayo43"), { recursive: true });
-  await mkdir(join(root, "node_modules/@oxlint"));
-  await symlink(REPO, join(root, "node_modules/@gokayo43/dev-config"));
+  await mkdir(join(repo.root, "node_modules/@gokayo43"), { recursive: true });
+  await mkdir(join(repo.root, "node_modules/@oxlint"));
+  await symlink(REPO, join(repo.root, "node_modules/@gokayo43/dev-config"));
   await symlink(
     join(REPO, "node_modules/@oxlint/plugins"),
-    join(root, "node_modules/@oxlint/plugins"),
+    join(repo.root, "node_modules/@oxlint/plugins"),
   );
   const knip = Bun.spawn([process.execPath, join(REPO, "node_modules/knip/bin/knip-bun.js")], {
-    cwd: root,
+    cwd: repo.root,
     stdout: "pipe",
     stderr: "pipe",
   });

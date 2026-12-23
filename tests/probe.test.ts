@@ -255,8 +255,8 @@ describe("the post-boot probe", () => {
   });
 
   test("the command runs in the project the caller declared", async () => {
-    const root = await materialise({ "marker.txt": "here" });
-    const verdict = await ran("ls marker.txt; exit 1", DEFAULT_SECONDS, root);
+    await using repo = await materialise({ "marker.txt": "here" });
+    const verdict = await ran("ls marker.txt; exit 1", DEFAULT_SECONDS, repo.root);
 
     expect(messages(verdict)).toEqual(["marker.txt"]);
   });

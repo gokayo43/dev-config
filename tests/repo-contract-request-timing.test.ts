@@ -198,13 +198,13 @@ describe("a test meets the rule by importing the kit", () => {
   // evaluates a Bun macro, and a macro in the gate's realm can forge every
   // contract verdict, since they are reported in one batch.
   test("and reading the imports runs no macro the test file names", async () => {
-    const outside = await scratch();
-    const marker = join(outside, "ran");
+    await using outside = await scratch();
+    const marker = join(outside.root, "ran");
     await Bun.write(
-      join(outside, "macro.ts"),
+      join(outside.root, "macro.ts"),
       `import { writeFileSync } from "node:fs";\nexport function f() { writeFileSync(${JSON.stringify(marker)}, "ran"); return 1; }\n`,
     );
-    const macro = `import { f } from ${JSON.stringify(join(outside, "macro.ts"))} with { type: "macro" };\nexport const x = f();\n`;
+    const macro = `import { f } from ${JSON.stringify(join(outside.root, "macro.ts"))} with { type: "macro" };\nexport const x = f();\n`;
     expect(await graded(OWES, { [TIMING_TEST]: macro })).toEqual([containing(OWED)]);
     expect(await Bun.file(marker).exists()).toBe(false);
   });

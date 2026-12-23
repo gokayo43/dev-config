@@ -2,7 +2,7 @@
  * The suite, run the way a git hook runs it, against a repository it must not
  * touch. git hands every hook the location of the repository it is acting on,
  * so under any hook the fixtures' own `git init` / `git add` / `git commit`
- * land in that repository instead of in the temp directory they were given,
+ * land in that repository instead of in the folder they were given,
  * which is how a push once rewrote its own branch into `commit 0`, `commit 1`
  * and flipped `core.bare` to `true`.
  *
@@ -18,7 +18,8 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { plainly } from "../.github/actions/_lib/gate.ts";
-import { IDENTITY, SPAWNED_CASE_MS, git, scratch } from "./tree.ts";
+import { FOLDER_VARIABLE } from "./leftovers.ts";
+import { IDENTITY, SPAWNED_CASE_MS, git, owning, scratch } from "./tree.ts";
 
 const HERE = join(import.meta.dir, "..");
 
@@ -38,7 +39,7 @@ function reads(cwd: string, args: readonly string[]): string {
 /** Asked rather than written down: the value is this machine's, and a fixture stating one states a lie on the next. */
 const EXEC_PATH = reads(HERE, ["--exec-path"]);
 
-interface Sacrificial {
+interface Sacrificial extends AsyncDisposable {
   /** What a hook puts in `GIT_DIR`: a linked worktree's git dir, which is where the incident's was. */
   readonly gitDir: string;
   readonly worktree: string;
@@ -47,7 +48,8 @@ interface Sacrificial {
 
 /** A repository with one commit and a linked worktree, which is the shape a hook is run from. */
 async function sacrificial(): Promise<Sacrificial> {
-  const root = await scratch();
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await scratch());
   const main = join(root, "main");
   const worktree = join(root, "probe");
   await mkdir(main, { recursive: true });
@@ -56,7 +58,7 @@ async function sacrificial(): Promise<Sacrificial> {
   await git(main, [...IDENTITY, "add", "--all"]);
   await git(main, [...IDENTITY, "commit", "--quiet", "--message", "the one commit"]);
   await git(main, [...IDENTITY, "worktree", "add", "--quiet", "-b", "probe", worktree, "main"]);
-  return { gitDir: join(main, ".git", "worktrees", "probe"), worktree, main };
+  return owning(making, { gitDir: join(main, ".git", "worktrees", "probe"), worktree, main });
 }
 
 /** Everything the acceptance contract says a run must leave alone. */
@@ -103,7 +105,7 @@ function ranSync(options) {
 }
 
 test("the fixture builder commits into its own root, under the identity it states", async () => {
-  const repo = await history({ "one.txt": "one" }, { "two.txt": "two" });
+  await using repo = await history({ "one.txt": "one" }, { "two.txt": "two" });
   expect(repo.revs).toHaveLength(2);
   expect(await Bun.file(join(repo.root, ".git", "HEAD")).exists()).toBe(true);
   // Where the commits landed is only half of it. A hook's GIT_AUTHOR_* outranks
@@ -124,44 +126,41 @@ test("the fixture builder commits into its own root, under the identity it state
 });
 
 test("a spawn that states no env commits into its own root", async () => {
-  const root = await scratch();
-  await Bun.write(join(root, "raw.txt"), "raw");
+  await using fixture = await scratch();
+  await Bun.write(join(fixture.root, "raw.txt"), "raw");
   // The array call form, which every git in this suite that omits \`env\` uses.
-  await ran({ cmd: ["git", "init", "--quiet", "--initial-branch=main"], cwd: root, stderr: "pipe" });
-  await ran({ cmd: ["git", ...WHO, "add", "--all"], cwd: root, stderr: "pipe" });
-  await ran({ cmd: ["git", ...WHO, "commit", "--quiet", "--message", "raw"], cwd: root, stderr: "pipe" });
+  await ran({ cmd: ["git", "init", "--quiet", "--initial-branch=main"], cwd: fixture.root, stderr: "pipe" });
+  await ran({ cmd: ["git", ...WHO, "add", "--all"], cwd: fixture.root, stderr: "pipe" });
+  await ran({ cmd: ["git", ...WHO, "commit", "--quiet", "--message", "raw"], cwd: fixture.root, stderr: "pipe" });
   // The object call form, which is the other half of the same public API.
-  const log = Bun.spawn({ cmd: ["git", "log", "--oneline"], cwd: root, stdout: "pipe" });
+  const log = Bun.spawn({ cmd: ["git", "log", "--oneline"], cwd: fixture.root, stdout: "pipe" });
   expect(await new Response(log.stdout).text()).toContain("raw");
 });
 
 test("a synchronous spawn that states no env commits into its own root", async () => {
-  const root = await scratch();
-  await Bun.write(join(root, "sync.txt"), "sync");
-  ranSync({ cmd: ["git", "init", "--quiet", "--initial-branch=main"], cwd: root, stderr: "pipe" });
-  ranSync({ cmd: ["git", ...WHO, "add", "--all"], cwd: root, stderr: "pipe" });
+  await using fixture = await scratch();
+  await Bun.write(join(fixture.root, "sync.txt"), "sync");
+  ranSync({ cmd: ["git", "init", "--quiet", "--initial-branch=main"], cwd: fixture.root, stderr: "pipe" });
+  ranSync({ cmd: ["git", ...WHO, "add", "--all"], cwd: fixture.root, stderr: "pipe" });
   // The array form of the synchronous spawn, so both of its call forms are driven.
   const done = Bun.spawnSync(["git", ...WHO, "commit", "--quiet", "--message", "sync"], {
-    cwd: root,
+    cwd: fixture.root,
     stderr: "pipe",
   });
   expect(done.exitCode, done.stderr.toString()).toBe(0);
-  const log = Bun.spawnSync(["git", "log", "--oneline"], { cwd: root, stdout: "pipe" });
+  const log = Bun.spawnSync(["git", "log", "--oneline"], { cwd: fixture.root, stdout: "pipe" });
   expect(log.stdout.toString()).toContain("sync");
 });
 `;
 
 /** The `bun test` a hook runs, given the variables git exports to one. */
 async function runs(exported: Record<string, string>): Promise<{ code: number; said: string }> {
-  const home = await scratch();
-  const file = join(home, "committing.test.ts");
+  await using home = await scratch();
+  const file = join(home.root, "committing.test.ts");
   await Bun.write(file, COMMITTING);
   const proc = Bun.spawn([process.execPath, "test", "--timeout", `${SPAWNED_CASE_MS}`, file], {
     cwd: HERE,
-    // `TMPDIR` because the fixture registry derives its root from this worktree
-    // and nothing else: without it the child reuses the roots the parent run is
-    // using, and the two delete each other's fixtures.
-    env: { ...plainly(process.env), TMPDIR: home, ...exported },
+    env: { ...plainly(process.env), [FOLDER_VARIABLE]: join(home.root, "fixtures"), ...exported },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -225,7 +224,7 @@ const HOOKS = [
 
 describe("a suite git runs", () => {
   test.each(HOOKS)("leaves the repository it is acting on untouched: %s", async (_, set, kills) => {
-    const repository = await sacrificial();
+    await using repository = await sacrificial();
     const before = state(repository);
 
     const { code, said } = await runs(set(repository));

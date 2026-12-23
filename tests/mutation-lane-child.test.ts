@@ -49,9 +49,9 @@ describe("the child the lane runs", () => {
   test.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
     "%s to the lane's group ends the child's group, and then the lane by the same signal",
     async (signal) => {
-      const dir = await scratch();
-      const lane = laneRunning(dir, "echo $$ > pid; exec sleep 41.7");
-      const child = await pidIn(dir);
+      await using dir = await scratch();
+      const lane = laneRunning(dir.root, "echo $$ > pid; exec sleep 41.7");
+      const child = await pidIn(dir.root);
 
       process.kill(-lane.pid, signal);
       await lane.exited;
@@ -64,9 +64,9 @@ describe("the child the lane runs", () => {
   // A child that ignores the interrupt is killed by the next one, as a second
   // Ctrl-C ends a run that would not stop.
   test("a second interrupt kills a group the first did not stop", async () => {
-    const dir = await scratch();
-    const lane = laneRunning(dir, "trap '' INT; echo $$ > pid; exec sleep 41.7");
-    const child = await pidIn(dir);
+    await using dir = await scratch();
+    const lane = laneRunning(dir.root, "trap '' INT; echo $$ > pid; exec sleep 41.7");
+    const child = await pidIn(dir.root);
 
     process.kill(-lane.pid, "SIGINT");
     // oxlint-disable-next-line anti-slop/no-real-timers -- the subject is a real SIGINT reaching a real process group; there is no virtual clock a signal is delivered on
@@ -82,12 +82,12 @@ describe("the child the lane runs", () => {
   // The deadline asks the group to stop; a child that ignores the request is
   // killed at the grace, which nothing else would end before its own minute.
   test("a child that ignores the request to stop is killed at the grace", async () => {
-    const dir = await scratch();
+    await using dir = await scratch();
     const deadline = Date.now() + 1_000;
 
     const run = await ran(
       ["sh", "-c", "trap '' TERM; echo $$ > pid; exec sleep 60"],
-      dir,
+      dir.root,
       deadline,
     );
     const finished = Date.now();
@@ -96,6 +96,6 @@ describe("the child the lane runs", () => {
     expect(run.ended).toBe(true);
     expect(finished).toBeGreaterThanOrEqual(deadline + GRACE_MS);
     expect(finished).toBeLessThan(deadline + GRACE_MS + 1_000);
-    expect(groupAlive(await pidIn(dir))).toBe(false);
+    expect(groupAlive(await pidIn(dir.root))).toBe(false);
   }, 15_000);
 });

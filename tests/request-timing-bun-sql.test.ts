@@ -15,8 +15,6 @@
  * started, so each is handed the connection by another's release.
  */
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SQL } from "bun";
 import { eq } from "drizzle-orm";
@@ -29,6 +27,7 @@ import { timedSql } from "../request-timing-bun-sql.ts";
 import { OperationName, requestTiming, type TimingRecord, within } from "../request-timing.ts";
 import { counted, NONE, outcome } from "./request-timing-oracle.ts";
 import { scratchPostgres } from "./request-timing-postgres.ts";
+import { materialise } from "./tree.ts";
 
 const presets = pgTable("presets", {
   id: serial().primaryKey(),
@@ -208,14 +207,8 @@ describe("the Bun.sql connector", () => {
     [
       "a query read from a file",
       async (client) => {
-        const directory = await mkdtemp(join(tmpdir(), "request-timing-"));
-        try {
-          const path = join(directory, "query.sql");
-          await Bun.write(path, "select 1");
-          await client.file(path);
-        } finally {
-          await rm(directory, { recursive: true });
-        }
+        await using repo = await materialise({ "query.sql": "select 1" });
+        await client.file(join(repo.root, "query.sql"));
       },
       1,
     ],

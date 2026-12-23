@@ -164,8 +164,8 @@ describe("the files read", () => {
   };
 
   test("both spellings, at any depth, and the extra paths", async () => {
-    const root = await materialise(CLEAN);
-    const problems = (await workflowGate(root, ["setup/*.yml"], noVolumes)).map(
+    await using repo = await materialise(CLEAN);
+    const problems = (await workflowGate(repo.root, ["setup/*.yml"], noVolumes)).map(
       ({ file }) => file ?? "",
     );
     expect(problems.toSorted((a, b) => (a < b ? -1 : 1))).toEqual([
@@ -193,47 +193,30 @@ describe("the files read", () => {
       ].join("\n"),
     });
 
-    const mutable = await workflowGate(
-      await materialise(workflow("postgres:16-alpine")),
-      [],
-      noVolumes,
-    );
+    await using tagged = await materialise(workflow("postgres:16-alpine"));
+    await using pinned = await materialise(workflow(`postgres:16-alpine@${DIGEST}`));
+    const mutable = await workflowGate(tagged.root, [], noVolumes);
     expect(mutable.map(({ file, message }) => `${file ?? ""}: ${message}`)).toEqual([
       containing(".github/workflows/db.yml: postgres:16-alpine is a mutable image tag"),
     ]);
-    expect(
-      await workflowGate(
-        await materialise(workflow(`postgres:16-alpine@${DIGEST}`)),
-        [],
-        noVolumes,
-      ),
-    ).toEqual([]);
+    expect(await workflowGate(pinned.root, [], noVolumes)).toEqual([]);
   });
 
   test("a docker action's image is refused by the file that declares it", async () => {
-    const mutable = await workflowGate(
-      await materialise(dockerActionTree("docker://alpine:3.22")),
-      [],
-      noVolumes,
-    );
+    await using tagged = await materialise(dockerActionTree("docker://alpine:3.22"));
+    await using pinned = await materialise(dockerActionTree(`docker://alpine@${DIGEST}`));
+    await using built = await materialise(dockerActionTree("Dockerfile"));
+    const mutable = await workflowGate(tagged.root, [], noVolumes);
     expect(mutable.map(({ file, message }) => `${file ?? ""}: ${message}`)).toEqual([
       containing(".github/actions/dockery/action.yml: docker://alpine:3.22 is a mutable image tag"),
     ]);
-    expect(
-      await workflowGate(
-        await materialise(dockerActionTree(`docker://alpine@${DIGEST}`)),
-        [],
-        noVolumes,
-      ),
-    ).toEqual([]);
-    expect(
-      await workflowGate(await materialise(dockerActionTree("Dockerfile")), [], noVolumes),
-    ).toEqual([]);
+    expect(await workflowGate(pinned.root, [], noVolumes)).toEqual([]);
+    expect(await workflowGate(built.root, [], noVolumes)).toEqual([]);
   });
 
   test("an extra path that matches nothing is how a renamed file stops being checked", async () => {
-    const root = await materialise(CLEAN);
-    const messages = (await workflowGate(root, ["setup/renamed-*.yml"], noVolumes)).map(
+    await using repo = await materialise(CLEAN);
+    const messages = (await workflowGate(repo.root, ["setup/renamed-*.yml"], noVolumes)).map(
       ({ message }) => message,
     );
     expect(messages[0]).toEqual(containing("matched no file"));
@@ -243,25 +226,25 @@ describe("the files read", () => {
   // One unparseable workflow used to reject the batch, taking every finding the
   // other files had already produced with it and naming no file at all.
   test("a workflow that will not parse is named, and the rest are still read", async () => {
-    const root = await materialise({
+    await using repo = await materialise({
       ...CLEAN,
       ".github/workflows/broken.yml": "jobs:\n  a:\n   - oops\n  b: [",
     });
-    const problems = (await workflowGate(root, [], noVolumes)).map(({ file }) => file ?? "");
+    const problems = (await workflowGate(repo.root, [], noVolumes)).map(({ file }) => file ?? "");
     expect(problems).toContain(".github/workflows/broken.yml");
     expect(problems).toContain(".github/workflows/lighthouse.yaml");
   });
 
   test("node_modules is never walked, whatever the repo ignores", async () => {
-    const root = await materialise({
+    await using repo = await materialise({
       ...CLEAN,
       ".gitignore": "dist\n",
       "node_modules/some-action/.github/workflows/ci.yml":
         "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v5\n",
     });
-    expect((await workflowGate(root, [], noVolumes)).map(({ file }) => file ?? "")).not.toContain(
-      "node_modules/some-action/.github/workflows/ci.yml",
-    );
+    expect(
+      (await workflowGate(repo.root, [], noVolumes)).map(({ file }) => file ?? ""),
+    ).not.toContain("node_modules/some-action/.github/workflows/ci.yml");
   });
 });
 

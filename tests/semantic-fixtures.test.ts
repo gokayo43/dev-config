@@ -1,17 +1,16 @@
-// oxlint-disable-next-line eslint/no-restricted-imports -- scratch databases dropped after each case, not setup it hides — an afterAll would keep one alive per case on a server two runs share; the await using migration is dev-config#85
-import { afterEach, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { SQL } from "bun";
 
 import type { Verdict } from "../.github/actions/_lib/gate.ts";
-import { beside, rows } from "../.github/actions/db-gate/database.ts";
+import { rows } from "../.github/actions/db-gate/database.ts";
 import { replayGate, upgradeDatabase } from "../.github/actions/db-gate/replay.ts";
 import { fixtureDatabase } from "../.github/actions/db-gate/semantic-fixtures.ts";
 
 import { containing } from "./matchers.ts";
-import { SERVER } from "./postgres.ts";
+import { dropped, emptyDatabase, SERVER } from "./postgres.ts";
 import { lineage, type Migration, migratesFrom } from "./lineage.ts";
 import { history, type Repo, type Tree } from "./tree.ts";
 
@@ -96,29 +95,6 @@ const STILL_NOON_UTC =
   `select 'event ' || "id" || ' is no longer the instant it was written as' as violation\n` +
   `from "event" where "at" <> timestamptz '2026-01-01 12:00:00+00';\n`;
 
-const databases: string[] = [];
-
-afterEach(async () => {
-  const server = new SQL(SERVER);
-  for (const name of databases.splice(0)) {
-    await server.unsafe(`drop database if exists "${name}" with (force)`);
-  }
-  await server.close();
-});
-
-/** How many empty databases this suite has asked for, counted the way replay.test.ts counts them. */
-let asked = 0;
-
-async function emptyDatabase(): Promise<string> {
-  const name = `fixtures_${process.pid}_${asked++}`;
-  const server = new SQL(SERVER);
-  await server.unsafe(`drop database if exists "${name}" with (force)`);
-  await server.unsafe(`create database "${name}"`);
-  await server.close();
-  databases.push(name);
-  return beside(SERVER, name);
-}
-
 /**
  * A repo whose history is the base ref's lineage and then this branch's, with a
  * fixture directory of the caller's choosing. The gate is driven through
@@ -142,19 +118,28 @@ const NOON_UTC_FIXTURE: Tree = {
   [`${FIXTURES}/01-legacy-events.assert.sql`]: STILL_NOON_UTC,
 };
 
+/**
+ * The gate over `repo`, on a declared database of its own. The two the gate
+ * builds are dropped too, for the run in which it left them behind.
+ */
+async function replayed(repo: Repo, dir: string = FIXTURES): Promise<Verdict> {
+  await using _built = await dropped(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
+  await using declared = await emptyDatabase("fixtures");
+  return await replayGate({
+    root: repo.root,
+    url: declared.url,
+    upgrade: { baseRef: "", before: repo.revs[0] ?? "" },
+    fixtures: dir,
+  });
+}
+
 async function ran(
   head: readonly Migration[],
   fixtures: Tree = NOON_UTC_FIXTURE,
   dir: string = FIXTURES,
 ): Promise<Verdict> {
-  const repo = await repoWith(head, fixtures);
-  databases.push(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
-  return await replayGate({
-    root: repo.root,
-    url: await emptyDatabase(),
-    upgrade: { baseRef: "", before: repo.revs[0] ?? "" },
-    fixtures: dir,
-  });
+  await using repo = await repoWith(head, fixtures);
+  return await replayed(repo, dir);
 }
 
 function messages({ problems }: Verdict): string[] {
@@ -239,7 +224,7 @@ describe("the semantic-fixture gate", () => {
   // carries the schema half's finding away with it: the wrong implementation
   // here reports only the migrator, and the divergence vanishes.
   test("a branch that both diverges and breaks its rows reports both faults", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(MIGRATOR, "drizzle"), ...lineage("drizzle", CREATES_EVENT) },
       {
         ...migratesFrom(MIGRATOR, "drizzle"),
@@ -248,13 +233,7 @@ describe("the semantic-fixture gate", () => {
         ...NOON_UTC_FIXTURE,
       },
     );
-    databases.push(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
-    const verdict = await replayGate({
-      root: repo.root,
-      url: await emptyDatabase(),
-      upgrade: { baseRef: "", before: repo.revs[0] ?? "" },
-      fixtures: FIXTURES,
-    });
+    const verdict = await replayed(repo);
 
     expect(messages(verdict)).toEqual([
       containing("does not reach the schema this branch builds from empty"),
@@ -301,17 +280,17 @@ describe("the semantic-fixture gate", () => {
   });
 
   test("the database the caller declared is untouched by any of it", async () => {
-    const url = await emptyDatabase();
-    const repo = await repoWith([READS_THEM_AS_UTC], NOON_UTC_FIXTURE);
-    databases.push(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
+    await using database = await emptyDatabase("fixtures");
+    await using repo = await repoWith([READS_THEM_AS_UTC], NOON_UTC_FIXTURE);
+    await using _built = await dropped(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
     await replayGate({
       root: repo.root,
-      url,
+      url: database.url,
       upgrade: { baseRef: "", before: repo.revs[0] ?? "" },
       fixtures: FIXTURES,
     });
 
-    const declared = new SQL(url);
+    const declared = new SQL(database.url);
     const found = await rows(declared, `select * from "event"`);
     await declared.close();
     expect(found).toEqual([]);
@@ -320,12 +299,13 @@ describe("the semantic-fixture gate", () => {
   // Whichever way it went: a gate that left its database behind on a refusal
   // would leave one per red build on a server two runs share.
   test("the database it builds is gone whichever way it went", async () => {
-    const repo = await repoWith([READS_THEM_AS_AUCKLAND], NOON_UTC_FIXTURE);
+    await using repo = await repoWith([READS_THEM_AS_AUCKLAND], NOON_UTC_FIXTURE);
     const own = fixtureDatabase(repo.root);
-    databases.push(own, upgradeDatabase(repo.root));
+    await using _built = await dropped(own, upgradeDatabase(repo.root));
+    await using declared = await emptyDatabase("fixtures");
     const verdict = await replayGate({
       root: repo.root,
-      url: await emptyDatabase(),
+      url: declared.url,
       upgrade: { baseRef: "", before: repo.revs[0] ?? "" },
       fixtures: FIXTURES,
     });
@@ -343,7 +323,7 @@ describe("the semantic-fixture gate", () => {
  * fail these outright rather than quietly costing a replay.
  */
 async function reading(fixtures: Tree, dir: string = FIXTURES): Promise<Verdict> {
-  const repo = await history({ ...migratesFrom(MIGRATOR, "drizzle"), ...fixtures });
+  await using repo = await history({ ...migratesFrom(MIGRATOR, "drizzle"), ...fixtures });
   return await replayGate({
     root: repo.root,
     url: "postgres://nobody@127.0.0.1:1/no-database-should-be-reached",
@@ -411,7 +391,7 @@ describe("the fixture directory", () => {
   // migrates it and asserts nothing — a pass with no fixture behind it, which
   // is a gate that passed by not having looked.
   test("a directory holding no fixture is refused rather than passed", async () => {
-    const repo = await history({ ...migratesFrom(MIGRATOR, "drizzle") });
+    await using repo = await history({ ...migratesFrom(MIGRATOR, "drizzle") });
     await mkdir(join(repo.root, FIXTURES), { recursive: true });
     const verdict = await replayGate({
       root: repo.root,
@@ -608,7 +588,7 @@ describe("what an assertion answers with", () => {
   // and comes back as a violation about a row the migration never touched — a
   // finding manufactured by the reader. Refused at the file instead.
   test("a fixture that is not UTF-8 is refused rather than repaired", async () => {
-    const repo = await repoWith([READS_THEM_AS_UTC], NOON_UTC_FIXTURE);
+    await using repo = await repoWith([READS_THEM_AS_UTC], NOON_UTC_FIXTURE);
     // A latin-1 'é' inside the string literal, written after the commit.
     await Bun.write(
       join(repo.root, FIXTURES, "01-legacy-events.sql"),
@@ -620,13 +600,7 @@ describe("what an assertion answers with", () => {
         10,
       ]),
     );
-    databases.push(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
-    const verdict = await replayGate({
-      root: repo.root,
-      url: await emptyDatabase(),
-      upgrade: { baseRef: "", before: repo.revs[0] ?? "" },
-      fixtures: FIXTURES,
-    });
+    const verdict = await replayed(repo);
 
     expect(messages(verdict)).toEqual([containing("is not UTF-8")]);
     expect(messages(verdict)[0]).toContain("comes back as a violation");
@@ -636,7 +610,7 @@ describe("what an assertion answers with", () => {
   // fixtures have already been written, so it is refused per file and the
   // fixtures beside it are still graded.
   test("an assertion that is not UTF-8 is refused, and its neighbours are still graded", async () => {
-    const repo = await repoWith([READS_THEM_AS_AUCKLAND], {
+    await using repo = await repoWith([READS_THEM_AS_AUCKLAND], {
       [`${FIXTURES}/01-broken.sql`]: LEGACY_ROW,
       [`${FIXTURES}/01-broken.assert.sql`]: STILL_NOON_UTC,
       [`${FIXTURES}/02-fine.sql`]: `insert into "event" ("id", "at") values (2, '2026-01-01 12:00:00');\n`,
@@ -651,13 +625,7 @@ describe("what an assertion answers with", () => {
         10,
       ]),
     );
-    databases.push(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
-    const verdict = await replayGate({
-      root: repo.root,
-      url: await emptyDatabase(),
-      upgrade: { baseRef: "", before: repo.revs[0] ?? "" },
-      fixtures: FIXTURES,
-    });
+    const verdict = await replayed(repo);
 
     expect(messages(verdict)).toEqual([
       containing("01-broken.assert.sql is not UTF-8"),
@@ -692,7 +660,7 @@ describe("what the fixtures ride on", () => {
   // nothing was written into it. Silence here would read as fixtures that ran
   // and passed.
   test("a lineage this branch's migrator never applies says the fixtures did not run either", async () => {
-    const repo = await history(
+    await using repo = await history(
       {
         ...migratesFrom(MIGRATOR, "drizzle", "extra"),
         ...lineage("drizzle", CREATES_EVENT),
@@ -707,20 +675,14 @@ describe("what the fixtures ride on", () => {
         ...NOON_UTC_FIXTURE,
       },
     );
-    databases.push(fixtureDatabase(repo.root), upgradeDatabase(repo.root));
-    const verdict = await replayGate({
-      root: repo.root,
-      url: await emptyDatabase(),
-      upgrade: { baseRef: "", before: repo.revs[0] ?? "" },
-      fixtures: FIXTURES,
-    });
+    const verdict = await replayed(repo);
 
     expect(messages(verdict)).toEqual([containing("never applied it")]);
     expect(verdict.note).toContain(`neither are the ${FIXTURES} fixtures written into it`);
   });
 
   test("a base ref with no lineage says the fixtures did not run either", async () => {
-    const repo = await history(
+    await using repo = await history(
       { ...migratesFrom(MIGRATOR, "drizzle") },
       {
         ...migratesFrom(MIGRATOR, "drizzle"),
@@ -728,12 +690,7 @@ describe("what the fixtures ride on", () => {
         ...NOON_UTC_FIXTURE,
       },
     );
-    const verdict = await replayGate({
-      root: repo.root,
-      url: await emptyDatabase(),
-      upgrade: { baseRef: "", before: repo.revs[0] ?? "" },
-      fixtures: FIXTURES,
-    });
+    const verdict = await replayed(repo);
 
     expect(messages(verdict)).toEqual([]);
     expect(verdict.note).toContain(`neither are the ${FIXTURES} fixtures written into it`);

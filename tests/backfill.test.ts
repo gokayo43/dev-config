@@ -1,7 +1,4 @@
-// oxlint-disable-next-line eslint/no-restricted-imports -- scratch databases and evidence directories dropped after each case, not setup it hides — the await using migration is dev-config#85
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { SQL } from "bun";
@@ -15,9 +12,9 @@ import {
 import { rows, textColumn } from "../.github/actions/db-gate/database.ts";
 
 import { containing } from "./matchers.ts";
-import { SERVER } from "./postgres.ts";
+import { dropped, SERVER } from "./postgres.ts";
 import { lineage, type Migration, migratesFrom } from "./lineage.ts";
-import { history } from "./tree.ts";
+import { history, owning, scratch } from "./tree.ts";
 
 /**
  * A real Postgres, for the reason the replay suite drives one: what a backfill
@@ -108,51 +105,39 @@ const GUARDED_PAST_DASH =
   `insert into "zzz--audit" ("what") select 'backfilled ' || "id" from "aaa_thing"` +
   ` on conflict ("what") do nothing`;
 
-const temps: string[] = [];
-const databases: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-  const server = new SQL(SERVER);
-  for (const name of databases.splice(0)) {
-    await server.unsafe(`drop database if exists "${name}" with (force)`);
-  }
-  await server.close();
-});
-
-async function evidenceDir(): Promise<Evidence> {
-  const dir = await mkdtemp(join(tmpdir(), "backfill-evidence-"));
-  temps.push(dir);
-  return {
-    seeded: join(dir, "backfill-seeded.rows"),
-    first: join(dir, "backfill-first.rows"),
-    second: join(dir, "backfill-second.rows"),
-  };
+async function evidenceDir(): Promise<Evidence & AsyncDisposable> {
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await scratch());
+  return owning(making, {
+    seeded: join(root, "backfill-seeded.rows"),
+    first: join(root, "backfill-first.rows"),
+    second: join(root, "backfill-second.rows"),
+  });
 }
 
-interface Ran {
+/** One run: the evidence it left and the database it built, both gone once this is disposed. */
+interface Ran extends AsyncDisposable {
   readonly verdict: Verdict;
   readonly evidence: Evidence;
   readonly database: string;
 }
 
-async function running(
-  backfill: string,
-  seed: string = SEEDS,
-  creates: Migration = CREATES_THING,
-): Promise<{ verdict: Promise<Verdict>; evidence: Evidence; database: string }> {
-  const repo = await history({
-    ...migratesFrom(MIGRATOR, "drizzle"),
-    ...lineage("drizzle", creates),
-    "seed.ts": runs([seed]),
-    "backfill.ts": runs([backfill]),
-  });
-  const evidence = await evidenceDir();
-  const database = backfillDatabase(repo.root);
-  databases.push(database);
-  return {
+async function running(backfill: string, seed: string = SEEDS, creates: Migration = CREATES_THING) {
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(
+    await history({
+      ...migratesFrom(MIGRATOR, "drizzle"),
+      ...lineage("drizzle", creates),
+      "seed.ts": runs([seed]),
+      "backfill.ts": runs([backfill]),
+    }),
+  );
+  const evidence = making.use(await evidenceDir());
+  const database = backfillDatabase(root);
+  making.use(await dropped(database));
+  return owning(making, {
     verdict: backfillGate({
-      root: repo.root,
+      root,
       url: SERVER,
       seed: SEEDING,
       command: BACKFILLING,
@@ -160,7 +145,7 @@ async function running(
     }),
     evidence,
     database,
-  };
+  });
 }
 
 /**
@@ -176,8 +161,9 @@ async function ran(
   seed: string = SEEDS,
   creates: Migration = CREATES_THING,
 ): Promise<Ran> {
-  const started = await running(backfill, seed, creates);
-  return { verdict: await started.verdict, evidence: started.evidence, database: started.database };
+  await using making = new AsyncDisposableStack();
+  const { verdict, evidence, database } = making.use(await running(backfill, seed, creates));
+  return owning(making, { verdict: await verdict, evidence, database });
 }
 
 const SEEDING = "bun ./seed.ts";
@@ -196,26 +182,26 @@ async function exists(database: string): Promise<boolean> {
 
 describe("the backfill check", () => {
   test("a backfill guarded on the state it produces passes", async () => {
-    const { verdict } = await ran(GUARDED);
+    await using run = await ran(GUARDED);
 
-    expect(messages(verdict)).toEqual([]);
-    expect(verdict.log).toBeUndefined();
-    expect(verdict.note).toContain("leaves the same data when it runs a second time");
+    expect(messages(run.verdict)).toEqual([]);
+    expect(run.verdict.log).toBeUndefined();
+    expect(run.verdict.note).toContain("leaves the same data when it runs a second time");
   });
 
   // The shape principles.md is written against: an insert with no guard. Run
   // once it is right, run twice it has doubled the rows — and nothing errors,
   // which is why the exit code is not what this gate reads.
   test("a backfill that appends on every run is refused, and says what it added", async () => {
-    const { verdict } = await ran(APPENDS);
+    await using run = await ran(APPENDS);
 
-    expect(messages(verdict)).toEqual([
+    expect(messages(run.verdict)).toEqual([
       containing("running the backfill a second time changed the data"),
     ]);
-    expect(messages(verdict)[0]).toContain("guard each statement on the state it produces");
-    expect(verdict.note).toBeUndefined();
-    expect(verdict.log).toContain("backfilled 1");
-    expect(verdict.log).toContain("the data after a second backfill");
+    expect(messages(run.verdict)[0]).toContain("guard each statement on the state it produces");
+    expect(run.verdict.note).toBeUndefined();
+    expect(run.verdict.log).toContain("backfilled 1");
+    expect(run.verdict.log).toContain("the data after a second backfill");
   });
 
   // The most likely false positive: an unguarded UPDATE. It rewrites every row
@@ -224,10 +210,10 @@ describe("the backfill check", () => {
   // comparison that had drifted into reading anything about the write itself
   // would refuse a backfill nobody should have to defend.
   test("an unguarded update that writes the same values is the same data", async () => {
-    const { verdict } = await ran(`update "thing" set "slug" = lower("name")`);
+    await using run = await ran(`update "thing" set "slug" = lower("name")`);
 
-    expect(messages(verdict)).toEqual([]);
-    expect(verdict.note).toContain("leaves the same data");
+    expect(messages(run.verdict)).toEqual([]);
+    expect(run.verdict.note).toContain("leaves the same data");
   });
 
   // `--inserts` puts raw newlines inside string literals, so a comparison cut
@@ -237,16 +223,16 @@ describe("the backfill check", () => {
   // the second run swaps the two tails: different rows, identical multiset of
   // line fragments, and a line-wise comparison calls it a pass.
   test("rows that share their fragments with each other are not the same rows", async () => {
-    const { verdict } = await ran(
+    await using run = await ran(
       `update "thing" set "note" = case when "note" is null` +
         ` then (case "id" when 1 then 'A\nB' else 'C\nD' end)` +
         ` else (case "id" when 1 then 'A\nD' else 'C\nB' end) end`,
     );
 
-    expect(messages(verdict)).toEqual([
+    expect(messages(run.verdict)).toEqual([
       containing("running the backfill a second time changed the data"),
     ]);
-    expect(verdict.log).toContain("A\nD");
+    expect(run.verdict.log).toContain("A\nD");
   });
 
   // The same class from the other side: the second run drops a blank line from
@@ -254,12 +240,12 @@ describe("the backfill check", () => {
   // what a statement is drops that one too, and reads two different paragraphs
   // as one.
   test("a blank line inside a value is part of the value", async () => {
-    const { verdict } = await ran(
+    await using run = await ran(
       `update "thing" set "note" = case when "note" is null` +
         ` then 'para one\n\npara two' else 'para one\npara two' end`,
     );
 
-    expect(messages(verdict)).toEqual([
+    expect(messages(run.verdict)).toEqual([
       containing("running the backfill a second time changed the data"),
     ]);
   });
@@ -283,9 +269,9 @@ describe("the backfill check", () => {
   // reading, so it corroborates the wrong answer: a reader checking the gate's
   // work sees two files that agree and no sign of the rows that went missing.
   test("an apostrophe in a table name does not hide what a second run changed", async () => {
-    const { verdict } = await ran(APPENDS_PAST_QUOTE, APOSTROPHE_SEEDS, CREATES_APOSTROPHE());
+    await using run = await ran(APPENDS_PAST_QUOTE, APOSTROPHE_SEEDS, CREATES_APOSTROPHE());
 
-    expect(messages(verdict)).toEqual([
+    expect(messages(run.verdict)).toEqual([
       containing("running the backfill a second time changed the data"),
     ]);
   });
@@ -306,14 +292,10 @@ describe("the backfill check", () => {
   // scanner reading `--` inside a name as a comment, this file carries a
   // `SELECT pg_catalog.setval(...)` and the comment block above it.
   test("a double dash in a table name leaves the comparison rows and nothing else", async () => {
-    const { verdict, evidence } = await ran(
-      GUARDED_PAST_DASH,
-      DOUBLE_DASH_SEEDS,
-      CREATES_DOUBLE_DASH(),
-    );
+    await using run = await ran(GUARDED_PAST_DASH, DOUBLE_DASH_SEEDS, CREATES_DOUBLE_DASH());
 
-    expect(messages(verdict)).toEqual([]);
-    const compared = (await Bun.file(evidence.first).text()).trimEnd().split("\n");
+    expect(messages(run.verdict)).toEqual([]);
+    const compared = (await Bun.file(run.evidence.first).text()).trimEnd().split("\n");
     expect(compared.filter((line) => !line.startsWith("INSERT INTO "))).toEqual([]);
   });
 
@@ -321,35 +303,39 @@ describe("the backfill check", () => {
   // find, so it is trivially idempotent — which is exactly the pass that would
   // certify nothing at all.
   test("a seed that writes no rows is refused rather than passed", async () => {
-    const { verdict } = await ran(GUARDED, `select 1`);
+    await using run = await ran(GUARDED, `select 1`);
 
-    expect(messages(verdict)).toEqual([containing("left no rows behind")]);
-    expect(messages(verdict)[0]).toContain("compare two empty databases");
+    expect(messages(run.verdict)).toEqual([containing("left no rows behind")]);
+    expect(messages(run.verdict)[0]).toContain("compare two empty databases");
   });
 
   test("the three dumps it compared are left where the run can publish them", async () => {
-    const { evidence } = await ran(GUARDED);
+    await using run = await ran(GUARDED);
 
-    expect(await Bun.file(evidence.seeded).text()).toContain(`'One Thing'`);
-    expect(await Bun.file(evidence.seeded).text()).not.toContain(`'one thing'`);
-    expect(await Bun.file(evidence.first).text()).toContain(`'one thing'`);
-    expect(await Bun.file(evidence.second).text()).toBe(await Bun.file(evidence.first).text());
+    expect(await Bun.file(run.evidence.seeded).text()).toContain(`'One Thing'`);
+    expect(await Bun.file(run.evidence.seeded).text()).not.toContain(`'one thing'`);
+    expect(await Bun.file(run.evidence.first).text()).toContain(`'one thing'`);
+    expect(await Bun.file(run.evidence.second).text()).toBe(
+      await Bun.file(run.evidence.first).text(),
+    );
   });
 
   // A refused run read all three and is refused on what they say, so all three
   // are there: failing is not a reason to discard the evidence for it.
   test("a refused run still leaves what it had read", async () => {
-    const { evidence } = await ran(APPENDS);
+    await using run = await ran(APPENDS);
 
-    expect(await Bun.file(evidence.seeded).text()).toContain(`'One Thing'`);
-    expect(await Bun.file(evidence.first).text()).not.toBe(await Bun.file(evidence.second).text());
+    expect(await Bun.file(run.evidence.seeded).text()).toContain(`'One Thing'`);
+    expect(await Bun.file(run.evidence.first).text()).not.toBe(
+      await Bun.file(run.evidence.second).text(),
+    );
   });
 
   // The run that stopped partway is the other half, and the one the evidence is
   // worth most on: the backfill died on its first run, so the state it was
   // handed is on disk and the two dumps the comparison would have made are not.
   test("a run that stopped partway leaves what it had already read", async () => {
-    const started = await running(`select * from "nothing_here"`);
+    await using started = await running(`select * from "nothing_here"`);
     expect(await refusal(started.verdict)).toContain("backfill-command");
 
     expect(await Bun.file(started.evidence.seeded).text()).toContain(`'One Thing'`);
@@ -358,10 +344,10 @@ describe("the backfill check", () => {
   });
 
   test("the database it builds is gone whichever way it went", async () => {
-    const clean = await ran(GUARDED);
+    await using clean = await ran(GUARDED);
     expect(await exists(clean.database)).toBe(false);
 
-    const dirty = await ran(APPENDS);
+    await using dirty = await ran(APPENDS);
     expect(await exists(dirty.database)).toBe(false);
   });
 
@@ -369,19 +355,20 @@ describe("the backfill check", () => {
   // the seed's rows have no business being in it.
   test("the database the caller declared is untouched", async () => {
     const before = await tables();
-    await ran(GUARDED);
+    await using _run = await ran(GUARDED);
     expect(await tables()).toEqual(before);
   });
 
   // Half a pair is a caller who asked for this and would not get it. Silence is
   // the failure mode every input guard in check.yml exists to prevent.
   test("a seed with no backfill beside it is refused", async () => {
+    await using evidence = await evidenceDir();
     const verdict = await backfillGate({
       root: ".",
       url: SERVER,
       seed: SEEDING,
       command: "",
-      evidence: await evidenceDir(),
+      evidence,
     });
 
     expect(messages(verdict)).toEqual([
@@ -390,12 +377,13 @@ describe("the backfill check", () => {
   });
 
   test("a backfill with no seed beside it is refused", async () => {
+    await using evidence = await evidenceDir();
     const verdict = await backfillGate({
       root: ".",
       url: SERVER,
       seed: "",
       command: BACKFILLING,
-      evidence: await evidenceDir(),
+      evidence,
     });
 
     expect(messages(verdict)).toEqual([

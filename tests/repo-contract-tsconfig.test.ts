@@ -139,12 +139,14 @@ describe("a check of the base a tsconfig sets back", () => {
   // The likeliest wrong implementation reads the root `tsconfig.json` alone,
   // which every split config of a Vite or a monorepo tree walks straight past.
   test("a nested tsconfig of another name is read", async () => {
-    const root = await materialise(
+    await using repo = await materialise(
       withTsconfig(`    "strict": false`, "apps/web/tsconfig.app.json"),
       [".env.example"],
     );
     expect(
-      (await repoContract(root, DEFAULTS)).map(({ file, message }) => `${file ?? ""}: ${message}`),
+      (await repoContract(repo.root, DEFAULTS)).map(
+        ({ file, message }) => `${file ?? ""}: ${message}`,
+      ),
     ).toEqual([containing("apps/web/tsconfig.app.json: strict: false sets back a check")]);
   });
 
@@ -155,9 +157,13 @@ describe("a check of the base a tsconfig sets back", () => {
   });
 
   test("the finding names the file and the line the entry sits on", async () => {
-    const root = await materialise(withTsconfig(`    "noImplicitAny": false`), [".env.example"]);
+    await using repo = await materialise(withTsconfig(`    "noImplicitAny": false`), [
+      ".env.example",
+    ]);
     expect(
-      (await repoContract(root, DEFAULTS)).map(({ file, line }) => `${file ?? ""}:${line ?? 0}`),
+      (await repoContract(repo.root, DEFAULTS)).map(
+        ({ file, line }) => `${file ?? ""}:${line ?? 0}`,
+      ),
     ).toEqual(["tsconfig.json:4"]);
   });
 
@@ -188,7 +194,7 @@ describe("a check of the base a tsconfig sets back", () => {
   // implementation hands the text to the reason reader unparsed, which throws
   // out of the whole contract on the first bad string with no file named.
   test("an unparseable nested tsconfig is a named problem, never a crash of the whole contract", async () => {
-    const root = await materialise(
+    await using repo = await materialise(
       {
         ...CLEAN,
         "packages/x/tsconfig.json":
@@ -197,7 +203,7 @@ describe("a check of the base a tsconfig sets back", () => {
       },
       [".env.example"],
     );
-    const outcome = await repoContract(root, DEFAULTS).then(
+    const outcome = await repoContract(repo.root, DEFAULTS).then(
       (problems) => ({
         problems: problems.map(({ file, message }) => `${file ?? ""}: ${message}`),
       }),

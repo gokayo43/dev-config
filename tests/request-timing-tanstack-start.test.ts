@@ -28,6 +28,7 @@ import { check } from "../property.ts";
 import { requestTimingConforms } from "../request-timing-conformance.ts";
 import { nameServerFunction, timedStartHandler } from "../request-timing-tanstack-start.ts";
 import { requestTiming, type TimingRecord } from "../request-timing.ts";
+import { FIXTURES } from "./leftovers.ts";
 import { read, recordsFrom } from "./request-timing-fixture.ts";
 import { countsOf } from "./request-timing-oracle.ts";
 import { LANES } from "./request-timing-start-app/src/lanes.ts";
@@ -141,6 +142,12 @@ const script = (): readonly [string, RequestInit][] => [
 ];
 
 describe("the TanStack Start connector", () => {
+  // The wrong implementation builds into a folder of its own that no run clears,
+  // which a killed run then leaves for good.
+  test("is graded on a build in the folder the next run clears", () => {
+    expect(must(setup.built).server).toStartWith(`${FIXTURES}/`);
+  });
+
   test("changes no response the app gives", async () => {
     const answered = { on: [] as unknown[], off: [] as unknown[] };
     for (const [path, init] of script()) {
