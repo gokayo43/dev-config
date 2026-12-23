@@ -7,8 +7,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { chmod, mkdir, readdir, stat, utimes, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { type Boot, RECORD_FORMAT } from "../dev-server-derive.ts";
@@ -26,16 +26,13 @@ import {
   startLog,
   writeRecord,
 } from "../dev-server-registry.ts";
+import { owning, scratch } from "./tree.ts";
 
 /** A directory of the case's own, with the registry inside it not yet made. */
-async function scratch(): Promise<{ readonly registry: string } & AsyncDisposable> {
-  const home = await mkdtemp(join(tmpdir(), "dev-server-store-"));
-  return {
-    registry: join(home, "dev-server"),
-    async [Symbol.asyncDispose](): Promise<void> {
-      await rm(home, { recursive: true, force: true });
-    },
-  };
+async function unmade(): Promise<{ readonly registry: string } & AsyncDisposable> {
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await scratch());
+  return owning(making, { registry: join(root, "dev-server") });
 }
 
 function boot(worktree: string): Boot {
@@ -81,7 +78,7 @@ describe("the registry's place", () => {
   test("is made owner-only, also where it already exists more open", async () => {
     // `mkdir` applies a mode only when it creates: a registry made 0755 by
     // hand would otherwise keep every log and values file readable by others.
-    await using made = await scratch();
+    await using made = await unmade();
     await mkdir(made.registry, { mode: 0o755 });
     await chmod(made.registry, 0o755);
 
@@ -96,7 +93,7 @@ describe("reading a file in the registry", () => {
     // Two wrong implementations. One reads another release's record as junk,
     // which `sweep` then deletes while its boot runs on; the other reads a
     // record with no `format` as this release's.
-    await using made = await scratch();
+    await using made = await unmade();
     await ensureRegistry(made.registry);
     const at = (name: string): string => join(made.registry, `${name}.json`);
     await writeFile(at("mine"), JSON.stringify(boot("/w/mine")));
@@ -117,7 +114,7 @@ describe("reading a file in the registry", () => {
   test("lists every record in a stable order, and nothing where the registry was never made", async () => {
     // The wrong implementation makes the registry to list it, which a command
     // on a machine where nothing has booted must not do.
-    await using made = await scratch();
+    await using made = await unmade();
     expect(await entries(made.registry)).toEqual([]);
     expect(existsSync(made.registry)).toBe(false);
     await ensureRegistry(made.registry);
@@ -137,7 +134,7 @@ describe("reading a file in the registry", () => {
     // The wrong implementations act on a record that is not this release's or
     // not this worktree's: the first stops a boot it cannot read, the second
     // stops a boot in a checkout it is not standing in.
-    await using made = await scratch();
+    await using made = await unmade();
     await ensureRegistry(made.registry);
     const files = filesOf(made.registry, "/w/here");
     expect(await recordHere(made.registry, "/w/here")).toEqual({ kind: "none" });
@@ -163,7 +160,7 @@ describe("writing", () => {
   test("a record lands whole and owner-only, with nothing left beside it", async () => {
     // The wrong implementation writes in place, so a reader can see half a
     // record, or leaves its temporary file for `entries` to misread.
-    await using made = await scratch();
+    await using made = await unmade();
     await ensureRegistry(made.registry);
     const files = filesOf(made.registry, "/w/here");
 
@@ -176,7 +173,7 @@ describe("writing", () => {
   test("renewing moves the lease to now, and a worktree with no record has none to move", async () => {
     // The wrong implementation creates a record to renew, which then counts as
     // a boot nobody started.
-    await using made = await scratch();
+    await using made = await unmade();
     await ensureRegistry(made.registry);
     const files = filesOf(made.registry, "/w/here");
     await writeRecord(files, boot("/w/here"));
@@ -193,7 +190,7 @@ describe("writing", () => {
   test("forgetting a boot removes its record, values and state, and keeps its log", async () => {
     // The wrong implementation removes the log too, which is what somebody
     // came to read about why the boot stopped.
-    await using made = await scratch();
+    await using made = await unmade();
     await ensureRegistry(made.registry);
     const files = filesOf(made.registry, "/w/here");
     await writeRecord(files, boot("/w/here"));
@@ -214,7 +211,7 @@ describe("a boot's log", () => {
     // The wrong implementation takes the byte offset as a character index into
     // the decoded text: after 5,000 two-byte characters it lands past the end,
     // and a failed run shows nothing of what it printed.
-    await using made = await scratch();
+    await using made = await unmade();
     await ensureRegistry(made.registry);
     const { log } = filesOf(made.registry, "/w/here");
     await writeFile(log, `${"é".repeat(5000)}\n`, { mode: 0o644 });

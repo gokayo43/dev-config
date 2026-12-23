@@ -10,12 +10,13 @@
  * at a scratch directory holding only a root route, and what it writes there
  * is read by nothing.
  */
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import { createBuilder } from "vite";
+
+import { scratch } from "./tree.ts";
 
 const FIXTURE = join(import.meta.dir, "request-timing-start-app");
 
@@ -28,7 +29,8 @@ export async function builtStartFixture() {
     ".cache",
     `request-timing-start-${process.pid}`,
   );
-  const generated = await mkdtemp(join(tmpdir(), "request-timing-start-routes-"));
+  await using fixture = await scratch();
+  const generated = fixture.root;
   await mkdir(join(generated, "routes"));
   await writeFile(
     join(generated, "routes", "__root.ts"),
@@ -51,7 +53,6 @@ export async function builtStartFixture() {
     ],
   });
   await builder.buildApp();
-  await rm(generated, { recursive: true });
   return {
     server: join(out, "server", "server.js"),
     [Symbol.asyncDispose]: () => rm(out, { recursive: true }),

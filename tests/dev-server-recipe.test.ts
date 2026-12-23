@@ -8,8 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { asyncProperty, array, constantFrom, string } from "fast-check";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -29,6 +28,7 @@ import {
 import type { RecipeContext } from "../dev-server-recipe.ts";
 import { check } from "../property.ts";
 import { answers, docker, POSTGRES, scratchRepo } from "./dev-server-fixture.ts";
+import { materialise } from "./tree.ts";
 
 /**
  * What a shell between the tool and the app adds to the environment by itself:
@@ -205,37 +205,33 @@ describe("the recipe", () => {
     ]) {
       expect(readsBack(value)).toBe(true);
     }
-    const scratch = await mkdtemp(join(tmpdir(), "dev-server-values-"));
-    try {
-      const reader = join(scratch, "read.ts");
-      await Bun.write(reader, "console.log(JSON.stringify(process.env));\n");
-      const alphabet = constantFrom(..."ab 1=#$\"'`\\{}%!;:/\t-_.@".split(""));
-      await check(
-        asyncProperty(
-          array(string({ unit: alphabet, maxLength: 8 }), { maxLength: 30 }),
-          async (values) => {
-            const kept = values.filter(readsBack);
-            const variables = Object.fromEntries(kept.map((value, at) => [`V${at}`, value]));
-            await Bun.write(join(scratch, "values.env"), valuesText(variables));
-            const proc = Bun.spawn(
-              [process.execPath, "--env-file", join(scratch, "values.env"), reader],
-              {
-                cwd: scratch,
-                env: { PATH: process.env["PATH"] ?? "" },
-                stdout: "pipe",
-                stderr: "pipe",
-              },
-            );
-            const read: unknown = JSON.parse(await new Response(proc.stdout).text());
-            expect(await proc.exited).toBe(0);
-            expect(read).toMatchObject(variables);
-          },
-        ),
-        { numRuns: 40 },
-      );
-    } finally {
-      await rm(scratch, { recursive: true, force: true });
-    }
+    await using fixture = await materialise({
+      "read.ts": "console.log(JSON.stringify(process.env));\n",
+    });
+    const alphabet = constantFrom(..."ab 1=#$\"'`\\{}%!;:/\t-_.@".split(""));
+    await check(
+      asyncProperty(
+        array(string({ unit: alphabet, maxLength: 8 }), { maxLength: 30 }),
+        async (values) => {
+          const kept = values.filter(readsBack);
+          const variables = Object.fromEntries(kept.map((value, at) => [`V${at}`, value]));
+          await Bun.write(join(fixture.root, "values.env"), valuesText(variables));
+          const proc = Bun.spawn(
+            [process.execPath, "--env-file", join(fixture.root, "values.env"), "read.ts"],
+            {
+              cwd: fixture.root,
+              env: { PATH: process.env["PATH"] ?? "" },
+              stdout: "pipe",
+              stderr: "pipe",
+            },
+          );
+          const read: unknown = JSON.parse(await new Response(proc.stdout).text());
+          expect(await proc.exited).toBe(0);
+          expect(read).toMatchObject(variables);
+        },
+      ),
+      { numRuns: 40 },
+    );
   });
 });
 

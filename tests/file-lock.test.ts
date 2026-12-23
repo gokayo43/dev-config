@@ -6,8 +6,7 @@
  * holder text naming another boot, or this pid with another start tick.
  */
 import { describe, expect, test } from "bun:test";
-import { link, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { link, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { array, asyncProperty, constantFrom, integer, nat } from "fast-check";
@@ -15,6 +14,7 @@ import { array, asyncProperty, constantFrom, integer, nat } from "fast-check";
 import { bootId, lock, parseStat, procStat } from "../file-lock.ts";
 import { check } from "../property.ts";
 import { besideAHiddenProcess, exits, heard, orphaned, reaches } from "./proc-reading.ts";
+import { owning, scratch } from "./tree.ts";
 
 /** More waiting than any schedule here asks for, since waiting costs no time under one. */
 const PATIENT = 1_000_000_000;
@@ -57,12 +57,8 @@ interface Worker {
   failure: unknown;
 }
 
-/**
- * A directory holding a lock and a counter, and the waiters that take the lock
- * to add one to the counter, each stopped before every step until the case
- * runs it.
- */
-async function arena(): Promise<{
+/** A directory holding a lock and a counter, and the waiters at that lock. */
+interface Arena {
   readonly path: string;
   readonly lockPath: string;
   readonly workers: Worker[];
@@ -71,9 +67,15 @@ async function arena(): Promise<{
   step(worker: Worker): Promise<void>;
   until(worker: Worker, reached: (at: Stop | undefined, worker: Worker) => boolean): Promise<void>;
   counted(): Promise<number>;
-  [Symbol.asyncDispose](): Promise<void>;
-}> {
-  const path = await mkdtemp(join(tmpdir(), "file-lock-"));
+}
+
+/**
+ * An arena whose waiters take the lock to add one to the counter, each stopped
+ * before every step until the case runs it.
+ */
+async function arena(): Promise<Arena & AsyncDisposable> {
+  await using making = new AsyncDisposableStack();
+  const { root: path } = making.use(await scratch());
   const lockPath = join(path, "ceilings.lock");
   const counter = join(path, "counter");
   await writeFile(counter, "0");
@@ -99,7 +101,7 @@ async function arena(): Promise<{
     at.go();
     await settled();
   };
-  return {
+  return owning<Arena>(making, {
     path,
     lockPath,
     workers,
@@ -142,14 +144,11 @@ async function arena(): Promise<{
       }
     },
     counted: async () => Number(await readFile(counter, "utf8")),
-    async [Symbol.asyncDispose](): Promise<void> {
-      await rm(path, { recursive: true, force: true });
-    },
-  };
+  });
 }
 
 /** Steps every stopped worker in turn until none is left stopped. */
-async function finish(ground: Awaited<ReturnType<typeof arena>>): Promise<void> {
+async function finish(ground: Arena): Promise<void> {
   for (let turn = 0; ; turn++) {
     const stopped = ground.workers.filter((worker) => worker.at !== undefined);
     if (stopped.length === 0) return;
@@ -345,10 +344,10 @@ describe("a holder's process, by the state the kernel has it in", () => {
     // Where `/proc` is mounted `hidepid=1`, another user's entry is listed and
     // its read refused. The wrong implementation reads the refusal as no
     // process, judges the live holder gone and takes its lock.
+    await using ground = await scratch();
     const probe = `const { bootId, lock } = await import(${JSON.stringify(join(dirname(import.meta.dir), "file-lock.ts"))});
-const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
-const ground = await mkdtemp("${join(tmpdir(), "file-lock-hidden-")}");
-const path = ground + "/lock";
+const { readFile, writeFile } = await import("node:fs/promises");
+const path = ${JSON.stringify(join(ground.root, "lock"))};
 const holder = JSON.stringify({ pid: Number(process.env.OTHER), bootId: await bootId(), startTicks: Number(process.env.OTHER_TICKS) }) + "\\n";
 await writeFile(path, holder);
 let outcome = "taken";
@@ -359,7 +358,6 @@ try {
   outcome = error.message.replaceAll("/proc/" + process.env.OTHER + "/", "/proc/<other>/");
 }
 const kept = (await readFile(path, "utf8").catch(() => "")) === holder;
-await rm(ground, { recursive: true, force: true });
 console.log(kept ? "kept" : "replaced");
 console.log(outcome);`;
 

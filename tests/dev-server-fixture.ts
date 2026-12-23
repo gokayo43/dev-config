@@ -18,7 +18,6 @@
  */
 import { existsSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rm, utimes } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import {
@@ -33,6 +32,7 @@ import {
 import { type Files, filesOf } from "../dev-server-registry.ts";
 import { bootId, procStat } from "../file-lock.ts";
 import { heard } from "./proc-reading.ts";
+import { owning, scratch } from "./tree.ts";
 
 /** The CLI under test, reached the way a consuming repo reaches it. */
 const CLI = join(dirname(import.meta.dir), "dev-server.ts");
@@ -218,40 +218,38 @@ export interface Registry extends AsyncDisposable {
 /**
  * A registry of a case's own. Its machine file allows eight boots, so a case is
  * capped only where it says so. Disposal removes every container labelled with
- * it and nothing else, then the directory.
+ * it and nothing else, then the directory. A run killed outright leaves its
+ * containers, and this one's registry then has the name theirs had, so they go
+ * before a case counts any.
  */
 export async function testRegistry(): Promise<Registry> {
-  const home = join(tmpdir(), `dev-server-registry-${process.pid}-${crypto.randomUUID()}`);
+  await using making = new AsyncDisposableStack();
+  const { root: home } = making.use(await scratch());
   const dir = join(home, "dev-server");
   const machineFile = join(home, "machine.json");
-  await mkdir(home, { recursive: true });
-  const registry: Registry = {
-    home,
-    dir,
-    machineFile,
-    async machine(limits): Promise<void> {
-      if (limits === null) await rm(machineFile, { force: true });
-      else await Bun.write(machineFile, JSON.stringify(limits));
-    },
-    async containers(): Promise<string[]> {
-      const listed = await docker(
-        "ps",
-        "--all",
-        "--quiet",
-        "--no-trunc",
-        "--filter",
-        `label=${REGISTRY_LABEL}=${dir}`,
-      );
-      return listed === "" ? [] : listed.split("\n");
-    },
-    async [Symbol.asyncDispose](): Promise<void> {
-      const left = await registry.containers();
-      if (left.length > 0) await docker("rm", "--force", "--volumes", ...left);
-      await rm(home, { recursive: true, force: true });
-    },
+  const containers = async (): Promise<string[]> => {
+    const listed = await docker(
+      "ps",
+      "--all",
+      "--quiet",
+      "--no-trunc",
+      "--filter",
+      `label=${REGISTRY_LABEL}=${dir}`,
+    );
+    return listed === "" ? [] : listed.split("\n");
   };
-  await registry.machine({ maxBoots: 8, leaseMinutes: 60 });
-  return registry;
+  const removed = async (): Promise<void> => {
+    const left = await containers();
+    if (left.length > 0) await docker("rm", "--force", "--volumes", ...left);
+  };
+  await removed();
+  making.defer(removed);
+  const machine: Registry["machine"] = async (limits) => {
+    if (limits === null) await rm(machineFile, { force: true });
+    else await Bun.write(machineFile, JSON.stringify(limits));
+  };
+  await machine({ maxBoots: 8, leaseMinutes: 60 });
+  return owning(making, { home, dir, machineFile, machine, containers });
 }
 
 /** What a fixture repository holds besides its package manifest, and how its CLI is run. */
@@ -385,11 +383,8 @@ function slay(pid: number): void {
 export async function scratchRepo(shape: Shape): Promise<Scratch> {
   const claim = claimBlocks("dev-server-fixture");
   const { name } = claim;
-  const home = join(tmpdir(), name);
-  // Whatever a killed run left at this exact path, rather than a sweep of the
-  // directory: a sweep is how two runs sharing a machine delete each other's
-  // work. The claim makes the path this run's alone.
-  await rm(home, { recursive: true, force: true });
+  await using making = new AsyncDisposableStack();
+  const { root: home } = making.use(await scratch());
   const root = join(home, "repo");
   await mkdir(root, { recursive: true });
   await Bun.write(
@@ -410,8 +405,7 @@ export async function scratchRepo(shape: Shape): Promise<Scratch> {
   await git(root, ["add", "--all"]);
   await git(root, ["commit", "--quiet", "--message", "fixture"]);
 
-  const owned = shape.registry === undefined;
-  const registry = shape.registry ?? (await testRegistry());
+  const registry = shape.registry ?? making.use(await testRegistry());
   const seen = new Set<number>();
   const worktrees = new Map<Branch, string>([["main", root]]);
 
@@ -487,7 +481,16 @@ export async function scratchRepo(shape: Shape): Promise<Scratch> {
     return read(JSON.parse(await readFile(file, "utf8")));
   }
 
-  return {
+  making.defer(async () => {
+    await remember();
+    for (const pid of seen) slay(pid);
+    for (const pid of seen) {
+      if (!(await settles(() => !exists(-real(pid))))) {
+        throw new Error(`process group ${pid} outlived SIGKILL, so its blocks stay claimed`);
+      }
+    }
+  });
+  const held = owning(making, {
     name,
     root,
     registry,
@@ -583,18 +586,13 @@ export async function scratchRepo(shape: Shape): Promise<Scratch> {
       await mkdir(registry.dir, { recursive: true });
       await Bun.write(paths(branch).lock, contents);
     },
+  });
+  return {
+    ...held,
     async [Symbol.asyncDispose](): Promise<void> {
-      await remember();
-      for (const pid of seen) slay(pid);
-      // The name goes back last. The next run to claim it reuses its ports and
-      // its directory, so nothing of this fixture may still hold either.
-      for (const pid of seen) {
-        if (!(await settles(() => !exists(-real(pid))))) {
-          throw new Error(`process group ${pid} outlived SIGKILL, so its blocks stay claimed`);
-        }
-      }
-      if (owned) await registry[Symbol.asyncDispose]();
-      await rm(home, { recursive: true, force: true });
+      await held[Symbol.asyncDispose]();
+      // The name goes back last, and not at all where the rest failed. The next run
+      // to claim it reuses its ports, so nothing of this fixture may still hold one.
       claim[Symbol.dispose]();
     },
   };

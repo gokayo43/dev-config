@@ -20,12 +20,12 @@
  * rather than typed: the shape of that answer is GitHub's, not this repo's.
  */
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { type ConfigObject, isList, record } from "../.github/actions/_lib/gate.ts";
 import { knownHosts } from "../.github/actions/install/known-hosts.ts";
+import { owning, scratch } from "./tree.ts";
 
 const CHECK = new URL("../.github/workflows/check.yml", import.meta.url).pathname;
 
@@ -156,7 +156,8 @@ type Secret = "a real key" | "whitespace" | "none";
  * `RUNNER_TEMP` where the runner's is.
  */
 async function installed(secret: Secret, published: Meta = META): Promise<Install> {
-  const directory = await mkdtemp(join(tmpdir(), "private-git-dependency-"));
+  await using making = new AsyncDisposableStack();
+  const { root: directory } = making.use(await scratch());
   const recordDirectory = join(directory, "record");
   const bin = join(directory, "bin");
   await mkdir(recordDirectory);
@@ -169,6 +170,7 @@ async function installed(secret: Secret, published: Meta = META): Promise<Instal
     hostname: "127.0.0.1",
     fetch: () => Response.json(published),
   });
+  making.defer(async () => await server.stop(true));
 
   const generated = join(directory, "generated");
   await ran(["ssh-keygen", "-t", "ed25519", "-N", "", "-C", "fixture", "-q", "-f", generated], {});
@@ -208,7 +210,7 @@ async function installed(secret: Secret, published: Meta = META): Promise<Instal
 
   const environmentText = (await readOptional(join(recordDirectory, "environment"))) ?? "";
 
-  return {
+  return owning(making, {
     status,
     output,
     environment: Object.fromEntries(
@@ -230,11 +232,7 @@ async function installed(secret: Secret, published: Meta = META): Promise<Instal
         return false;
       }
     },
-    async [Symbol.asyncDispose](): Promise<void> {
-      await server.stop(true);
-      await rm(directory, { recursive: true, force: true });
-    },
-  };
+  });
 }
 
 /** The `GIT_CONFIG_*` family alone, which is what a git child reads the rewrite out of. */
