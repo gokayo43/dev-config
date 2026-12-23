@@ -1731,8 +1731,8 @@ with:
 bunx playwright install chromium-headless-shell
 ```
 
-No `--with-deps`: it shells out to `sudo apt-get`, which the CI runner's account
-may not run, and the shared libraries it installs are already on the box.
+Where the browser then misses a shared library, `--with-deps` installs it, with
+`sudo apt-get`.
 
 The test-suite gate's own suite needs bubblewrap, allowed to create a user
 namespace, because what it grades is the network namespace the gate seals a run
@@ -2236,7 +2236,7 @@ the whole of its CI, as the example after "Where it runs" shows.
 Every job in `check.yml` and in `nightly-issue.yml` runs on the runner its
 caller names in the `runner` input, one label for every job of the file, and on
 the fleet's own runners, the two labels `self-hosted` and `linux`, when the
-caller names none. This repo's own `ci.yml` runs on `[self-hosted, linux]`. **A
+caller names none. This repo's own `ci.yml` names GitHub's. **A
 caller needs a runner carrying the label it names, or both labels when it names
 none, or its jobs queue until GitHub cancels them after 24 hours**, so the
 symptom is a run that does not start for a day rather than one that fails.
