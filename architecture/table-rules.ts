@@ -160,7 +160,7 @@ function judgeWrite(
       },
     ];
   }
-  const cut = typeof owner === "string" && map.subjects[owner]?.uncut === undefined;
+  const cut = typeof owner === "string" && !map.subjects[owner]?.uncut;
   if (!cut || (place?.in === "subject" && place.part === "store")) return [];
   return [
     {

@@ -24,7 +24,8 @@ export type Subject = {
 interface Cut {
   /** One folder, which holds the parts. */
   readonly paths: readonly [PathPattern];
-  readonly uncut?: never;
+  // `never` here leaves a program without strict null checks no way to tell this kind from the next.
+  readonly uncut?: false;
   readonly fronts?: never;
 }
 
@@ -342,7 +343,7 @@ export function placed(map: Architecture, files: readonly string[]): Placement {
     } else if (best.owner.in !== "subject") places.set(file, { in: best.owner.in });
     else {
       const { subject } = best.owner;
-      if (map.subjects[subject]?.uncut !== undefined) {
+      if (map.subjects[subject]?.uncut) {
         places.set(file, { in: "subject", subject, open: isFront.get(subject)?.(file) ?? true });
         continue;
       }
@@ -381,7 +382,7 @@ function subjectErrors(map: Architecture, name: string, subject: Subject): MapEr
       errors.push({ message: `the subject ${name} uses ${used}, which is no subject of the map` });
     }
   }
-  if (subject.uncut !== undefined) return errors;
+  if (subject.uncut) return errors;
   const [folder] = subject.paths;
   if (kindOf(slashed(folder)) !== "folder") {
     errors.push({

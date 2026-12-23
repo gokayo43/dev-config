@@ -19,7 +19,7 @@ type Subject = {
 interface Cut {
   /** One folder, which holds the parts. */
   readonly paths: readonly [PathPattern];
-  readonly uncut?: never;
+  readonly uncut?: false;
   readonly fronts?: never;
 }
 /** A subject whose files are not yet in the parts. */
