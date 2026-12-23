@@ -160,6 +160,11 @@ describe("a Prisma sample", () => {
       "let store = new PrismaClient(); store = store.$extends({ result: {} }); save(store.loan);",
       ["unread store.loan"],
     ],
+    [
+      "beside a function that goes on to itself thirty times",
+      `const prisma = new PrismaClient(); const fold = (n) => { ${Array.from({ length: 30 }, (_, at) => `if (n.f${at}) return fold(n.a${at});`).join(" ")} return n; }; run(fold(tree)[name]); prisma[name].delete({});`,
+      ["unread prisma[name].delete"],
+    ],
     ["by a name its type denies", "const f = (client: { loan: string }) => save(client.loan);", []],
   ])("a client %s", (_, source, expected) => {
     expect(seen("prisma", TYPES + source)).toEqual(expected);
