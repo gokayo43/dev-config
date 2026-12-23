@@ -5,5 +5,11 @@
     "allowJs": true,
     "checkJs": true
   },
-  "include": ["*.ts", ".github/actions/**/*.ts", "anti-slop/**/*.js", "tests/**/*.ts"]
+  "include": [
+    "*.ts",
+    "architecture/**/*.ts",
+    ".github/actions/**/*.ts",
+    "anti-slop/**/*.js",
+    "tests/**/*.ts"
+  ]
 }

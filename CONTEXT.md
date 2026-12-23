@@ -21,18 +21,41 @@ tree and passes a clean one. A check that cannot fail is a report.
 as against a gate, which runs over that repo from CI. The distinction is not
 packaging: a gate reads a tree from outside and can be pinned to a commit, and
 an export is for the facts only visible from inside a running repo — its own
-route table, its own limiter, its own browser. Gate code is deliberately not
-importable, so anything a repo imports from this package is an export.
+route table, its own limiter, its own browser. A gate is no export, with one
+exception: a repo's own test may ask `checkArchitecture` for the verdict of the
+`architecture` gate.
 `to-match-object` is the one a repo loads rather than imports: its bunfig's
 `[test] preload` names it, and loading it repairs `toMatchObject` for the run.
 
 **Command** — a module in this package that a consuming repo runs rather than
 imports: installing the package puts it in `node_modules/.bin`, and
 `bun run <command>` reaches it with no script of the repo's own. Distinct from
-a gate, since nothing in CI runs it, and from an export, since nothing imports
-it. `duplicate-code` is the one command whose module is a gate's: it runs the
+an export, which a repo imports, and in all but two cases from a gate, since a
+person or an agent runs it and no build fails by it. `duplicate-code` runs the
 duplicate-code gate in a checkout, and CI runs that gate as a step, never the
-command.
+command. `architecture` is how its gate runs everywhere, in a checkout and in
+the repo's CI.
+
+**Map** — what a repo says of its own shape in `architecture.ts`: the place of
+every file, the subjects, which of them may use which, and who owns each table.
+It says how things are meant to be, and never excuses that they are not.
+
+**Subject** — one thing a program is about, such as the loans of a library: a
+folder with everything that is known and done about it, and the owner of its
+tables. A subject is _cut_ once its files lie in the layers, and _uncut_ until
+then.
+
+**Front** — the files of a subject that other subjects may import. What a front
+does not export is the subject's own business, a table included.
+
+**Layer** — one part of a cut subject, named for what its code may know: from
+the doors, which a caller comes in by, down to the model, which knows nothing
+but itself. An import runs down the layers and never up.
+
+**Exception** — a breach of the architecture that was there when the map was
+drawn and is still accepted, as one line of a list that only gets shorter.
+Distinct from an exemption, which lasts, and from a ratchet, which is a lint
+rule's: an exception is held against the list the branch started from.
 
 **Conformance suite** — an export that registers tests rather than answering
 with problems, because what it grades is a sequence rather than a value. It

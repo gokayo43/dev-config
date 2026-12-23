@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { constants as constants$1 } from "node:os";
-import { dirname, join } from "node:path";
 // bun-tools.ts
 /**
 * Runs `lint`, `fmt` or `check` of the Bun this package pins, whichever
