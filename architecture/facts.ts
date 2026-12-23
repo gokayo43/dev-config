@@ -77,6 +77,8 @@ export interface Module {
   readonly top: Scope;
   /** Each function handed to `$transaction` or `transaction`, which calls it with a client. */
   readonly transactions: readonly Omit<At, "module">[];
+  /** Each call that is given something. */
+  readonly calls: readonly { readonly scope: Scope; readonly call: Call }[];
 }
 
 /** An expression in its file, with the names it sees. */
@@ -362,6 +364,7 @@ export function opened(
     words.add(CHOSEN).add(`${of ?? ""}${CHOSEN}`);
   };
   const transactions: Omit<At, "module">[] = [];
+  const calls: { readonly scope: Scope; readonly call: Call }[] = [];
   let holdsSql = false;
 
   const typeImports = (node: Node): void => {
@@ -382,7 +385,9 @@ export function opened(
     else written.push({ specifier, runtime: true, names: [{ name: "*", runtime: true }], line });
   };
 
-  const called = (node: Extract<Node, { type: "CallExpression" }>, scope: Scope): void => {
+  const called = (node: Call, scope: Scope): void => {
+    if (node.arguments.length > 0) calls.push({ scope, call: node });
+    if (node.type === "NewExpression") return;
     const callee = bare(node.callee);
     const [first] = node.arguments;
     if (callee.type === "Identifier") {
@@ -436,6 +441,7 @@ export function opened(
         loaded(node, node.source);
         return;
       case "CallExpression":
+      case "NewExpression":
         called(node, scope);
         break;
       case "TSExternalModuleReference":
@@ -491,7 +497,7 @@ export function opened(
   }
   for (const { names } of written) for (const { name } of names) words.add(name);
   return {
-    module: { file, text, program, top, transactions },
+    module: { file, text, program, top, transactions, calls },
     facts: {
       written,
       exports: exportsOf(program, top),

@@ -174,7 +174,7 @@ class Prisma {
     });
     visitEach(this.#values, modules, (at, around) => {
       this.#visit(at, around, clients);
-      this.#inputs.visit(at, around);
+      this.#inputs.visit(at);
       texts.visit(at, around.at(-1));
     });
     for (const { at, typed } of this.#inputs.objects()) {
@@ -199,7 +199,7 @@ class Prisma {
     };
   }
 
-  /** The files that use a word this reader knows, and those that may call a function which takes one of Prisma's inputs. */
+  /** The files that use a word this reader knows, and those that name one of Prisma's inputs. */
   #opened(): Module[] {
     const words = [...READS, ...WRITES, ...this.#delegates.keys(), "$extends", "$transaction"];
     const { facts, sql } = this.#program;
@@ -237,9 +237,6 @@ class Prisma {
   #visit(at: At, around: readonly Node[], clients: Clients): void {
     const { node } = at;
     switch (node.type) {
-      case "NewExpression":
-        this.#inputs.call(at, node);
-        return;
       case "CallExpression":
         this.#operate(at, node, clients);
         return;
@@ -316,10 +313,8 @@ class Prisma {
       });
       if (isOfClient || TELLING.test(method)) {
         this.#tally.stop(at, said(bare(node.callee)));
-        return;
       }
     }
-    this.#inputs.call(at, node);
   }
 
   /** What a call does to a model: an operation on its delegate, or `.member()` on the row such a one answers with. */

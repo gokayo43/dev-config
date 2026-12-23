@@ -286,19 +286,17 @@ row is passed over, such as a column taken from a table, a comparison and
 - part of a Prisma query, or an object given to a parameter typed as one of
   Prisma's inputs, whose fields are out of sight, where the model has a relation
   those fields may name
-- a function with such a parameter, where it is handed on and not called: write
-  the call out, as in `rows.map((row) => save(row))`
 - SQL that cannot be followed to its text, that the gate cannot classify, or
   that names a table the program does not declare, such as one of
   `information_schema`
 - `$queryRawTyped`, whose text is in a `.sql` file
 - a file that does not parse
 
-Three kinds of `unread` ask for different things, and the finding says which.
+Two kinds of `unread` ask for different things, and the finding says which.
 Where the gate cannot tell which table, write the table out or name the function
 in `helpers`. Where it cannot tell which fields, write the fields out, or give
 the parameter one of Prisma's input types so that they are read where the object
-is made. Where it cannot see the calls of a function, call it by its name.
+is made.
 
 It errs on naming too much. A `createInsertSchema(books)`, a `Map` with tables
 for keys, a loop over a list of tables and a sentence that reads as SQL are each
@@ -315,9 +313,13 @@ is no `unread`: it exits 2.
 
 - a client handed on under a name that is not a usual one, to a parameter
   without a type; `Reflect.get(prisma, name)` and `Object.values(prisma)`
-- what a package calls of an instance or a class it is handed, or of an object of
-  functions that another function answers with, where such a method takes one of
-  Prisma's inputs
+- an object given to a function that takes one of Prisma's inputs, where neither
+  the text nor a type leads from the call to that function: one that is handed on
+  (`rows.map(save)`, `save.bind(null)`, a `mutationFn`, `onSave={save}`) or
+  handed back, one kept in a list or taken by a key worked out as the program
+  runs, a method of something out of sight, and one whose own type is a
+  package's (`SubmitHandler<Prisma.BookUpdateInput>`). Write the call out, as in
+  `rows.map((row) => save(row))`, and it is read
 - a table taken back out of a column or a client, as `books.id.table` or
   `db._.fullSchema.loans`
 - SQL that shows and changes nothing (`SHOW …`); a fragment in small letters

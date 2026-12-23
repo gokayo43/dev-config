@@ -281,13 +281,6 @@ function unreadOf(stopped: Stopped): Finding {
       "name the table where it is used; a function that is handed a table belongs in the map's `helpers`, a file that works on any table in its `handlers`",
     );
   }
-  if (lacks === "calls") {
-    return unread(
-      stopped,
-      "this function takes one of Prisma's inputs and is handed on, so the check does not see what it is called with",
-      "call it by its name where the object is written, or give it the fields one by one and write the object inside it",
-    );
-  }
   return unread(
     stopped,
     `the check cannot tell which fields this gives a query of ${lacks.of}, and one of them may read or write another table`,

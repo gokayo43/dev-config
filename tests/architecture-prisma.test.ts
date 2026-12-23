@@ -366,8 +366,6 @@ describe("a Prisma sample", () => {
   const UPDATE = "data: Prisma.BookUpdateInput";
   const SAVE = `const save = (${UPDATE}) => prisma.book.update({ data });`;
   const LOAN = "{ loans: { create: {} } }";
-  // A function that is handed on is told at its own place, where its calls cannot be listed.
-  const HANDED = [`unread save(${UPDATE})`, "write Book"];
   test.each<[string, string, string[]]>([
     [
       "a method only its class knows",
@@ -395,25 +393,8 @@ describe("a Prisma sample", () => {
       ["write Loan"],
     ],
     [
-      "a call back of a type out of sight",
-      `import type { Handler } from "forms"; const f = (save: Handler<Prisma.BookUpdateInput>) => save(${LOAN});`,
-      ["unread save"],
-    ],
-    ["each of a list", `${SAVE} [${LOAN}].map(save);`, HANDED],
-    ["one called by `call`", `${SAVE} save.call(null, ${LOAN});`, HANDED],
-    ["one that is bound", `${SAVE} const go = save.bind(null); go(${LOAN});`, HANDED],
-    ["one handed on", `${SAVE} wrap(save)(${LOAN});`, HANDED],
-    ["one handed back", `${SAVE} const f = () => save; f()(${LOAN});`, HANDED],
-    ["one in a list", `${SAVE} const all = [save]; all[0](${LOAN});`, [...HANDED, "write Loan"]],
-    ["one in an object that is handed on", `${SAVE} run({ save });`, HANDED],
-    [
-      "one written where it is handed on",
-      `const change = useMutation({ mutationFn: (${UPDATE}) => prisma.book.update({ data }) }); change.mutate(${LOAN});`,
-      [`unread mutationFn(${UPDATE})`, "write Book"],
-    ],
-    [
       "one that takes a row, told by the query it is of",
-      `const card = { id: true } satisfies Prisma.BookSelect; const print = (row: Prisma.BookGetPayload<{ select: typeof card }>) => row; rows.map(print);`,
+      `const card = { id: true } satisfies Prisma.BookSelect; const print = (row: Prisma.BookGetPayload<{ select: typeof card }>) => row; const f = (row) => print(row);`,
       [],
     ],
     [
@@ -453,18 +434,8 @@ describe("a Prisma sample", () => {
       ["write Book", "write Loan"],
     ],
     [
-      "a method of a store out of sight",
-      `class Store { saveBook(${UPDATE}) { return prisma.book.update({ data }); } } const f = (store, input) => store.saveBook(input);`,
-      ["unread data: input", "write Book"],
-    ],
-    [
-      "a method of a package's by the same name",
-      `import { store } from "stores"; class Store { saveBook(${UPDATE}) { return prisma.book.update({ data }); } } const f = (input) => { store.saveBook(input); store.at(1).saveBook(input); };`,
-      ["write Book"],
-    ],
-    [
-      "one whose input holds no relation",
-      "const save = (data: Prisma.NoteUpdateInput) => prisma.note.update({ data }); list.map(save);",
+      "an object that holds one without a relation, out of sight",
+      "const save = ({ data }: { data: Prisma.NoteUpdateInput }) => prisma.note.update({ data }); const f = (input) => save(input);",
       ["write Note"],
     ],
   ])("an input given to %s", (_, source, expected) => {
@@ -472,43 +443,29 @@ describe("a Prisma sample", () => {
   });
 
   test.each([
-    [
-      "given to a component",
-      `import { save } from "./sample"; const page = <Form onSave={save} />;`,
-    ],
-    ["with all of its file", `import * as desk from "./sample"; const page = run(desk);`],
-    ["in an object", `import { desk } from "./sample"; const page = run(desk);`],
-    ["out of an answer", `import { open } from "./sample"; const page = run(open().save);`],
-    ["out of an instance", `import { Desk } from "./sample"; const page = run(new Desk().save);`],
-  ])(
-    "a function that takes an input and is handed on in another file is told where it stands: %s",
-    (_, page) => {
-      const tree = { "src/desk/page.tsx": page };
-      const source = `${PRISMA} export ${SAVE} export const desk = { save }; export const open = () => ({ save }); export class Desk { save = save; }`;
-      expect(seen("prisma", source, { tree })).toEqual(HANDED);
-    },
-  );
-
-  test.each([
     ["by a file that hands it on", `export type { Change } from "./types";`],
     [
       "as a function of another file takes it",
       `import { put } from "./types"; export type Change = Parameters<typeof put>[0];`,
     ],
-  ])("a function whose input is named %s is told where it is handed on", (_, index) => {
+  ])("an input is given to a function whose type is named %s", (_, index) => {
     const tree = {
       "src/library/types.ts": `import { type Prisma } from "@prisma/client"; export type Change = Prisma.BookUpdateInput; export const put = (data: Change) => {};`,
       "src/library/index.ts": index,
     };
-    const source = `import type { Change } from "~/library/index"; const save = (data: Change) => {}; list.map(save);`;
-    expect(seen("prisma", source, { tree })).toEqual(["unread save(data: Change)"]);
+    const source = `import type { Change } from "~/library/index"; const save = (data: Change) => {}; save(${LOAN});`;
+    expect(seen("prisma", source, { tree })).toEqual(["write Loan"]);
   });
 
-  test("a function that takes an input is followed to the file that calls it by another name", () => {
+  test.each([
+    ["under another name", "export { save as keep };"],
+    ["in an object of a file between", "export const desk = { save };"],
+  ])("a function that takes an input is followed to the file that calls it %s", (_, handed) => {
     const tree = {
-      "src/library/save.ts": `import { type Prisma } from "@prisma/client"; const save = (${UPDATE}) => {}; export { save as keep };`,
+      "src/library/save.ts": `import { type Prisma } from "@prisma/client"; export const save = (${UPDATE}) => {};`,
+      "src/library/index.ts": `import { save } from "./save"; ${handed}`,
     };
-    const source = `import { keep } from "~/library/save"; keep(${LOAN});`;
+    const source = `import * as library from "~/library/index"; library.keep?.(${LOAN}); library.desk?.save(${LOAN});`;
     expect(seen("prisma", source, { tree })).toEqual(["write Loan"]);
   });
 

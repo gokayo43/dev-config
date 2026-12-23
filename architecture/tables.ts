@@ -51,8 +51,8 @@ export interface Stopped {
   readonly lacks: Lack;
 }
 
-/** Which table is meant, which fields a query of the table `of` holds, or where a function is called that takes some. */
-type Lack = "table" | "calls" | { readonly of: string };
+/** Which table is meant, or which fields a query of the table `of` holds. */
+type Lack = "table" | { readonly of: string };
 
 export interface TableReading {
   readonly tables: ReadonlySet<string>;

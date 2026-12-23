@@ -47,8 +47,8 @@ const SILENT: readonly (readonly [string, readonly Held[]])[] = [
   ["□.fields", ["delegate"]],
 ];
 
-/** Places a value may stand in and be the whole of what stands there. */
-const AS_IT_IS = [
+/** Places a value may stand in and be what stands there, by the text alone. */
+const LED_TO = [
   "(□ as never)",
   "□!",
   "(□ satisfies unknown)",
@@ -57,16 +57,23 @@ const AS_IT_IS = [
   "(□ ?? none)",
   "(none || □)",
   "(late && □)",
-  "(0, □)",
   "(held = □)",
+  "({ a: □ }).a",
+  '({ a: □ })["a"]',
+  "({ ...{ a: □ } }).a",
+  "({ a: { b: □ } }).a.b",
+  "(class { static a = □; }).a",
+  "new (class { a = □; })().a",
+] as const;
+
+/** Places a value may stand in and be the whole of what stands there. */
+const AS_IT_IS = [
+  ...LED_TO,
+  "(0, □)",
   "[□][0]",
   "[□][name]",
   "[□].at(0)",
-  "({ a: □ }).a",
-  '({ a: □ })["a"]',
   "({ a: □ })[name]",
-  "({ ...{ a: □ } }).a",
-  "({ a: { b: □ } }).a.b",
   "({ get a() { return □; } }).a",
   "({ a: () => □ }).a()",
   "(() => □)()",
@@ -76,8 +83,6 @@ const AS_IT_IS = [
   "((each: Kept) => each)(□)",
   "((each: typeof none) => each)(□)",
   "(({ a }) => a)({ a: □ })",
-  "(class { static a = □; }).a",
-  "new (class { a = □; })().a",
   "new (class { #a = □; at() { return this.#a; } })().at()",
   "new (class { #a() { return □; } at() { return this.#a(); } })().at()",
   "new Map([[name, □]]).get(name)",
@@ -144,24 +149,18 @@ const TAKEN_APART = [
   "let a; ({ a } = □); run(a);",
 ] as const;
 
-/** What it does with a function that takes an input, whose calls are to be seen or said to be out of sight. */
+/** How it calls a function that takes an input, where the text or a type leads from the call to it. */
 const CALLED = [
   "□({ loans: { create: {} } });",
   "const one = □; one({ loans: { create: {} } });",
   "let one = none; one = □; one({ loans: { create: {} } });",
   "const { a } = { a: □ }; a({ loans: { create: {} } });",
   "const all = { a: □ }; all.a({ loans: { create: {} } });",
-  "const all = { a: □ }; all[name]({ loans: { create: {} } });",
-  "const f = (one) => one({ loans: { create: {} } }); f(□);",
   "const f = (one = □) => one({ loans: { create: {} } });",
   "const f = (): Save => □; f()({ loans: { create: {} } });",
   "const f = (one: Save) => one({ loans: { create: {} } });",
   "const f = ({ one }: { one: typeof save }) => one({ loans: { create: {} } });",
   "class Shelf { #a = □; run() { this.#a({ loans: { create: {} } }); } }",
-  "[{ loans: { create: {} } }].map(□);",
-  "□.call(null, { loans: { create: {} } });",
-  "const one = □.bind(null); one({ loans: { create: {} } });",
-  "useMutation({ mutationFn: □ }).mutate({ loans: { create: {} } });",
 ] as const;
 
 const put = (into: string, what: string): string => into.replaceAll("□", what);
@@ -221,12 +220,12 @@ describe("a table, a list of tables, a client's queries or a delegate", () => {
     );
   });
 
-  test("and a function that takes an input is not either, wherever it is called", () => {
+  test("and what is given to a function that takes an input is not either, wherever the call leads to it", () => {
     check(
       property(
         constantFrom(...HELD.filter(([held]) => held === "input")),
         constantFrom(...CALLED),
-        array(constantFrom(...AS_IT_IS), { maxLength: 3 }),
+        array(constantFrom(...LED_TO), { maxLength: 3 }),
         ([held, start], statement, places) => {
           const expression = places.reduce((inner, place) => put(place, inner), start);
           const source = put(statement, expression);
