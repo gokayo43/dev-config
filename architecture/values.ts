@@ -123,8 +123,8 @@ export class Values {
   /** Everything a place may come to: both sides of a condition, each value a name is given; itself where the text does not say. */
   each(spot: Spot): readonly Found[] {
     if (!leadsOn(spot)) return [written(spot)];
-    const unsaid = unsaidBy(spot);
-    if (unsaid !== undefined) return [unsaid];
+    const once = atOnce(spot);
+    if (once !== undefined) return [once.found];
     const place = placeOf(spot);
     const known = this.#each.get(place);
     if (known !== undefined) return known;
@@ -159,8 +159,8 @@ export class Values {
   /** Every name that leads from a place to what it comes to. */
   names(spot: Spot): readonly Named[] {
     if (!leadsOn(spot)) return [];
-    const unsaid = unsaidBy(spot);
-    if (unsaid !== undefined) return [unsaid];
+    const once = atOnce(spot);
+    if (once !== undefined) return [once.named];
     return this.#question
       .ask(spot)
       .filter((each) => "by" in each)
@@ -474,15 +474,20 @@ function boundBy({ scope, node: whole }: At): Binding | undefined {
   return node.type === "Identifier" ? scope.find(node.name) : undefined;
 }
 
-/** The name a place is, where nothing in the text gives it a value: a parameter, most often. */
-function unsaidBy(spot: Spot): Named | undefined {
+/** What a name comes to where one thing alone may come of it, as of most names: what it was given, or the name itself where nothing in the text gives it a value. */
+function atOnce(spot: Spot): { readonly named: Named; readonly found: Found } | undefined {
   if (!("module" in spot)) return undefined;
+  const { module } = spot;
   const binding = "binding" in spot ? spot.binding : boundBy(spot);
   if (binding === undefined) return undefined;
-  const { from, node, value, changes } = binding;
-  const isSaid =
-    from !== undefined || node !== undefined || value !== undefined || changes.length > 0;
-  return isSaid ? undefined : { binding, module: spot.module };
+  const { kind, from, node, value, path, scope, changes } = binding;
+  const isLed = from !== undefined || node !== undefined;
+  if (isLed || changes.some(({ does }) => does === "set")) return undefined;
+  const named = { binding, module };
+  if (value === undefined) return { named, found: named };
+  const isWhole = path?.length === 0 && kind !== "parameter" && kind !== "other";
+  const given = { module, scope, node: value };
+  return isWhole && !leadsOn(given) ? { named, found: hereOf(given) } : undefined;
 }
 
 /** Whether what a place comes to is anything but what is written there. */
