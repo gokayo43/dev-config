@@ -1,4 +1,4 @@
-import { n as examined } from "./architecture-examine-BWyxD-O0.js";
+import { n as examined } from "./examine-D2ZD0toh.js";
 // architecture.ts
 /**
 * The architecture gate: one folder for each subject of a program, imports

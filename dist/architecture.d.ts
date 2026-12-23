@@ -5,59 +5,75 @@
  * `docs/gates/architecture.md` is the reference.
  */
 import "oxc-parser";
-/**
- * The map a repository draws of itself, and the place it gives each file: the
- * types `architecture.ts` is written in, the patterns it is written with, and
- * the errors a map can hold before any file is read.
- */
 /** A folder (ends in `/`), a file, or a glob: `*` inside one name, `**` across folders, `{a,b}`. */
 type PathPattern = string;
-/** A module of the repository, or a package by name: `drizzle-orm` covers `drizzle-orm/mysql2`, `node:*` every module of Node's. */
+/** A module of the repository, or a package by name with all below it: `drizzle-orm` covers `drizzle-orm/mysql2`, and `fs` or `node:fs` covers `node:fs/promises`. `node:*` is every module of Node's. */
 type Target = {
   readonly file: PathPattern;
 } | {
   readonly package: string;
 };
 /** One subject: its folder, what it may use, and the tables it alone writes. */
-interface Subject {
+type Subject = {
   readonly title: string;
-  readonly paths: readonly PathPattern[];
   /** The subjects it may import. */
   readonly uses: readonly string[];
   /** The tables it owns: a Drizzle table by its name in the database, a Prisma one by its model. */
   readonly tables?: readonly string[];
-  /** While `uncut` alone: the files others may import. Without it every file is open, and no table is handed out. */
+} & (Cut | Uncut);
+/** A subject whose files lie in the parts the check names. */
+interface Cut {
+  /** One folder, which holds the parts. */
+  readonly paths: readonly [PathPattern];
+  readonly uncut?: never;
+  readonly fronts?: never;
+}
+/** A subject whose files are not yet in the parts. */
+interface Uncut {
+  readonly paths: readonly PathPattern[];
+  readonly uncut: true;
+  /** The files others may import. Without it every file is open, and no table is handed out. */
   readonly fronts?: readonly PathPattern[];
-  /** Its files are not yet in the layer folders. */
-  readonly uncut?: true;
 }
 /** A function that takes a table, and what it does with it. Arguments count from 1. */
-interface Helper {
+interface Helper<Given = TableGiven | ColumnGiven> {
   readonly name: string;
-  readonly table: {
-    readonly argument: number;
-  } | {
-    readonly key: string;
-  } | {
-    readonly columnOf: number;
-  };
+  readonly table: Given;
   readonly does: "write" | "read";
 }
+type TableGiven = {
+  readonly argument: number;
+} | {
+  readonly key: string;
+};
+type ColumnGiven = {
+  readonly columnOf: number;
+};
 /** Files that work on any table handed to them at run time. */
 interface Handler {
   readonly paths: readonly PathPattern[];
   readonly why: string;
 }
-interface Tables {
-  readonly reader: "drizzle" | "prisma";
-  /** Prisma's schema, a file or a folder of `.prisma` files; `prisma/schema.prisma` where left out. */
-  readonly schema?: string;
-  /** Tables the base owns: only the base writes them, and anything may read them. */
-  readonly base?: readonly string[];
-  readonly helpers?: readonly Helper[];
+type Tables = {
+  /** Tables the base owns, in groups that each say why: only the base writes them, and anything may read them. */
+  readonly base?: readonly {
+    readonly tables: readonly string[];
+    readonly why: string;
+  }[];
   /** Further functions, by name, whose text is SQL. */
   readonly sql?: readonly string[];
   readonly handlers?: readonly Handler[];
+} & (DrizzleTables | PrismaTables);
+interface DrizzleTables {
+  readonly reader: "drizzle";
+  readonly schema?: never;
+  readonly helpers?: readonly Helper[];
+}
+interface PrismaTables {
+  readonly reader: "prisma";
+  /** The schema, a file or a folder of `.prisma` files; `prisma/schema.prisma` where left out. */
+  readonly schema?: string;
+  readonly helpers?: readonly Helper<TableGiven>[];
 }
 interface Architecture {
   /** What the check leaves alone. */

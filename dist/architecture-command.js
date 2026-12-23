@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { a as plural, c as grouped, i as notice, l as Unable, n as examined, o as report, r as isObject, s as asText, t as EXCEPTIONS } from "./architecture-examine-BWyxD-O0.js";
+import { a as grouped, c as plural, i as asText, l as report, n as examined, o as isObject, r as Unable, s as notice, t as EXCEPTIONS } from "./examine-D2ZD0toh.js";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { pathToFileURL } from "node:url";
 // architecture-command.ts
 /**
 * The architecture gate, run in a repository whose root holds `architecture.ts`.
