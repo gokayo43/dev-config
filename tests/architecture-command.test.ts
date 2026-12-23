@@ -4,7 +4,7 @@
  * file written are only a process's, so each case runs one.
  */
 import { describe, expect, test } from "bun:test";
-import { rm } from "node:fs/promises";
+import { cp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -304,12 +304,11 @@ describe("what is built", () => {
     // Outside this repository's folder, so that no node_modules above it holds the parser.
     const alone = await scratch();
     await Bun.write(join(alone, "package.json"), '{ "type": "module" }');
-    for (const name of await Array.fromAsync(
-      new Bun.Glob("architecture*.js").scan(join(ROOT, "dist")),
-    )) {
-      await Bun.write(join(alone, name), Bun.file(join(ROOT, "dist", name)));
-    }
-    const { said, status } = await spawned(["node", join(alone, "architecture-command.js")], root);
+    await cp(join(ROOT, "dist"), join(alone, "dist"), { recursive: true });
+    const { said, status } = await spawned(
+      ["node", join(alone, "dist/architecture-command.js")],
+      root,
+    );
     expect(said).toContain("npm install -D oxc-parser");
     expect(status).toBe(2);
   });
