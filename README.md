@@ -1730,8 +1730,8 @@ with:
 bunx playwright install chromium-headless-shell
 ```
 
-No `--with-deps`: it shells out to `sudo apt-get`, which the CI runner's account
-may not run, and the shared libraries it installs are already on the box.
+Where the browser then misses a shared library, `--with-deps` installs it, with
+`sudo apt-get`.
 
 The test-suite gate's own suite needs bubblewrap, allowed to create a user
 namespace, because what it grades is the network namespace the gate seals a run
