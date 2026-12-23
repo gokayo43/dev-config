@@ -247,7 +247,7 @@ class Prisma {
         this.#member(at, node, around, clients);
         return;
       case "Identifier":
-        if (names(node, around)) return;
+        if (names(node, around) || rests(at, around)) return;
         for (const model of this.#heldBy(at, node.name, clients)) this.#delegate(at, model, around);
         return;
       case "VariableDeclarator":
@@ -358,7 +358,7 @@ class Prisma {
   #member(at: At, node: MemberNode, around: readonly Node[], clients: Clients): void {
     const key = keyOf(node.property, node.computed);
     const model = key === undefined ? undefined : this.#delegates.get(key);
-    if (model === undefined && key !== undefined) return;
+    if (model === undefined ? key !== undefined : rests(at, around)) return;
     if (clients.is({ ...at, node: node.object })) this.#delegate(at, model, around);
   }
 
@@ -368,7 +368,6 @@ class Prisma {
       if (!isPlainCall(parent, around.slice(0, depth))) this.#tally.stop(at, said(parent));
       return;
     }
-    if (model !== undefined && isKeptAs(at.scope, parent, child, around.slice(0, depth))) return;
     if (parent?.type === "UnaryExpression" || parent?.type === "ExpressionStatement") return;
     const does = helped(this.#program.helpers, givenTo(at.node, around), at);
     if (does !== undefined && model !== undefined) this.#tally.use(at, model.name, does);
@@ -591,6 +590,20 @@ function isPlainCall(member: MemberNode, around: readonly Node[]): boolean {
   const { parent, child } = standing(member, around);
   const isCalled = parent?.type === "CallExpression" && parent.callee === child;
   return isCalled || (!READS.has(method) && !WRITES.has(method));
+}
+
+/** Whether a delegate that stands here is told by another place or reaches no row, whichever it is. Most names stand so, and are then not followed. */
+function rests(at: At, around: readonly Node[]): boolean {
+  const { parent, child, depth } = standing(at.node, around);
+  const outer = around.slice(0, depth);
+  if (parent?.type === "MemberExpression" && parent.object === child) {
+    return isPlainCall(parent, outer);
+  }
+  // A delegate is no function, so what is called is none.
+  const isCalled =
+    (parent?.type === "CallExpression" || parent?.type === "NewExpression") &&
+    parent.callee === child;
+  return isCalled || isKeptAs(at.scope, parent, child, outer);
 }
 
 /** Both sides of a condition as they are written, before any name is followed. */

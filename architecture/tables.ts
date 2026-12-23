@@ -87,6 +87,26 @@ export class Tally {
   }
 }
 
+/** Nodes of which no reader asks a thing: what stands in them is visited by itself. A quarter of a file's are such. */
+const HOLDS_ONLY: ReadonlySet<string> = new Set<Node["type"]>([
+  "BlockStatement",
+  "ExpressionStatement",
+  "IfStatement",
+  "ImportDeclaration",
+  "ImportSpecifier",
+  "JSXAttribute",
+  "JSXClosingElement",
+  "JSXElement",
+  "JSXExpressionContainer",
+  "JSXOpeningElement",
+  "JSXText",
+  "Property",
+  "ReturnStatement",
+  "TemplateElement",
+  "TSTypeAnnotation",
+  "VariableDeclaration",
+]);
+
 /** Walks each of these files with the names every place in it sees. */
 export function visitEach(
   values: Values,
@@ -95,7 +115,7 @@ export function visitEach(
 ): void {
   for (const module of modules) {
     walk(values.parser, module.program, module.top, (node, scope, around) => {
-      visit({ module, scope, node }, around);
+      if (!HOLDS_ONLY.has(node.type)) visit({ module, scope, node }, around);
     });
   }
 }
