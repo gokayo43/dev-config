@@ -1,7 +1,7 @@
 import { i as messageOf, r as hasCode, t as linked } from "./file-lock-jCHmY2IH.js";
 import { must } from "./narrowing.js";
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
 import { access, chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { constants as constants$1, release, tmpdir } from "node:os";

@@ -404,7 +404,7 @@ console.log(outcome);`;
         (error: unknown) => error,
       );
 
-      expect(String(failed)).toContain(`by process ${holder.pid}, which is still running`);
+      expect(String(failed)).toContain(`by process ${holder.pid}, which was still running`);
     } finally {
       holder.kill("SIGKILL");
       await holder.exited;

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { a as grouped, c as plural, i as asText, l as report, n as examined, o as isObject, r as Unable, s as notice, t as EXCEPTIONS } from "./examine-D2ZD0toh.js";
-import { existsSync, writeFileSync } from "node:fs";
+import { a as grouped, c as plural, i as asText, l as report, n as examined, o as isObject, r as Unable, s as notice, t as EXCEPTIONS } from "./examine-Dms0NJto.js";
 import { join } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 // architecture-command.ts

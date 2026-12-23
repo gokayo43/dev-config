@@ -157,6 +157,12 @@ describe("a map is wrong", () => {
       "in none of its parts",
     ],
     [
+      "a file in no part of a subject that says it is not uncut",
+      { subjects: { ...right.subjects, books: { ...books, uncut: false } } },
+      { "src/books/helpers/a.ts": OK },
+      "in none of its parts",
+    ],
+    [
       "a cut subject whose folder is a pattern",
       { subjects: { ...right.subjects, books: { ...books, paths: ["src/book*/"] } } },
       {},

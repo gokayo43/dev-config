@@ -4,7 +4,7 @@
  * file written are only a process's, so each case runs one.
  */
 import { describe, expect, test } from "bun:test";
-import { cp, rm } from "node:fs/promises";
+import { cp, mkdir, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -90,6 +90,27 @@ describe("the command", () => {
     const { said, status } = await command(repo.root);
     expect(said).toBe("::notice::the architecture check passes, with 0 exceptions on the list\n");
     expect(status).toBe(0);
+  });
+
+  // Killed: a map that ends well when `bun run architecture` finds no script of that name and runs the file.
+  test("the map run in place of the command fails, and says which script is missing", async () => {
+    await using repo = await branch({
+      ...CLEAN,
+      "architecture.ts": MAP.replace(
+        "export default {",
+        'import { defineArchitecture } from "@gokayo43/dev-config/architecture";\nexport default defineArchitecture({',
+      ).replace(/\};\n$/, "});\n"),
+    });
+    const { root } = repo;
+    await mkdir(join(root, "node_modules/@gokayo43"), { recursive: true });
+    await symlink(ROOT, join(root, "node_modules/@gokayo43/dev-config"));
+    const { warned, status } = await spawned(["bun", "--no-install", "run", "architecture"], root);
+    expect(warned).toContain('add `"architecture": "architecture"` to `scripts`');
+    expect(status).toBe(1);
+    expect(await command(root)).toMatchObject({ status: 0 });
+    // A program of the repository's own that asks for the verdict may have the map's name.
+    await cp(join(root, "architecture.ts"), join(root, "tools/architecture.ts"));
+    expect((await spawned(["bun", "--no-install", "tools/architecture.ts"], root)).status).toBe(0);
   });
 
   test("refuses with the file, the rule, why, and what to do", async () => {
