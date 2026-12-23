@@ -12,7 +12,16 @@ The gate refuses everything else, and the list only gets shorter.
 ## Running it
 
 The repository runs it itself, as a step of its pull request check. There is no
-composite action and no input of the shared check workflow.
+composite action and no input of the shared check workflow. Its `package.json`
+names the command under `scripts`:
+
+```json
+"architecture": "architecture"
+```
+
+Without that line `bun run architecture` runs the map file, since Bun takes a
+file at the root before a command of a package. The map then says so and the run
+fails.
 
 ```sh
 bun run architecture                     # npx architecture, in a repository without Bun

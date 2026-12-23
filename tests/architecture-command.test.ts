@@ -81,6 +81,19 @@ describe("the command", () => {
     expect(status).toBe(0);
   });
 
+  // Killed: a map that ends well when `bun run architecture` finds no script of that name and runs the file.
+  test("the map run in place of the command fails, and says which script is missing", async () => {
+    const source = `import { defineArchitecture } from ${JSON.stringify(join(ROOT, "architecture.ts"))};\n`;
+    const root = await branch({
+      ...CLEAN,
+      "architecture.ts": `${source}export default defineArchitecture({ base: ["src/", "architecture.ts"], subjects: {} });\n`,
+    });
+    const { warned, status } = await spawned(["bun", "--no-install", "run", "architecture"], root);
+    expect(warned).toContain('add `"architecture": "architecture"` to `scripts`');
+    expect(status).toBe(1);
+    expect((await command(root)).status).toBe(0);
+  });
+
   test("refuses with the file, the rule, why, and what to do", async () => {
     const { said, status } = await command(await branch(CLEAN, { ...CLEAN, ...WRONG }));
     expect(said).toContain(
