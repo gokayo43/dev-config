@@ -83,7 +83,6 @@ interface Operation {
   readonly isMany?: boolean;
 }
 
-/** The method a call is of, and what it is called on. */
 interface Asked {
   readonly method: string;
   readonly on: At;
@@ -117,7 +116,6 @@ class Prisma {
   readonly #relations: ReadonlySet<string>;
   readonly #inputs: Inputs;
   readonly #operations: Operation[] = [];
-  /** The models each name is the delegate of. */
   readonly #held = new Map<Binding, readonly Model[]>();
   /** The models of the row a call answers with. */
   readonly #rows: Question<At, Model>;

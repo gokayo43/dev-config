@@ -20,7 +20,6 @@ import {
 } from "./syntax.ts";
 import { type Asked, markOf, type Place, Question, type Steps } from "./walk.ts";
 
-/** A name, in the file that binds it. */
 export interface Named {
   readonly binding: Binding;
   readonly module: Module;
@@ -564,7 +563,6 @@ function positionOf(answer: Answer): Position {
   return [module.file, (binding.value ?? binding.type ?? binding.node)?.start ?? 0, binding.name];
 }
 
-/** One thing a literal holds. */
 interface Held {
   readonly at: At;
   /** Whether it is all that a value holds, spread out here. */

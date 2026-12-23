@@ -38,13 +38,11 @@ export const isChosen = (each: Node): boolean =>
   (each.type === "Property" && keyOf(each.key, each.computed) === undefined) ||
   (each.type === "MemberExpression" && keyOf(each.property, each.computed) === undefined);
 
-/** An object typed as one of Prisma's inputs. */
 interface Typed {
   readonly at: At;
   readonly typed: PrismaType;
 }
 
-/** What is known of a program before its files are read. */
 interface Known {
   readonly facts: ReadonlyMap<string, ModuleFacts>;
   readonly models: ReadonlyMap<string, Model>;
@@ -209,7 +207,6 @@ export class Inputs {
     }
   }
 
-  /** Notes a call that is no operation of Prisma's own. */
   call(at: At, call: Call): void {
     this.#calls.push({ at, call });
   }
@@ -227,7 +224,6 @@ export class Inputs {
     return this.#typed;
   }
 
-  /** The files that import a file by each file that is imported. */
   #importers(): Map<string, Edge[]> {
     return grouped(
       this.#values.graph.edges,
@@ -303,7 +299,6 @@ export class Inputs {
     this.#called.set(name, (this.#called.get(name) ?? new Set()).add(taker));
   }
 
-  /** The inputs one parameter is or holds. */
   #takes({ params, module, scope }: Signature, index: number): readonly PrismaType[] {
     const type = annotationAt(params, index);
     const typing = type === undefined ? undefined : { type, module, scope };
@@ -343,7 +338,6 @@ export class Inputs {
     return heldBy(at).map((each) => each.at);
   }
 
-  /** The functions with such a parameter that a value is. */
   #takersAt(spot: Spot): readonly Taker[] {
     const mayBe = !("module" in spot) || this.#handing.has(spot.module.file);
     return mayBe ? this.#isTaker.ask({ spot, isWithin: false }) : [];
@@ -408,7 +402,6 @@ export class Inputs {
     for (const answer of this.#values.returned(at)) this.#declare(answer, inputs);
   }
 
-  /** Reads an object by the type it is given, wherever that is written. */
   #declare(at: At, inputs: readonly PrismaType[]): void {
     if (inputs.length > 0) this.#declared.add(bare(at.node));
     for (const typed of inputs) this.#typed.push({ at, typed });
@@ -647,7 +640,6 @@ const BY_RELATION: Partial<Record<PrismaType["kind"], PrismaType["kind"]>> = {
 const mayHide = ({ model, kind }: PrismaType): boolean =>
   kind === "change" || (kind !== "columns" && model.relations.size > 0);
 
-/** The types an object of a type holds under its keys. */
 function propertiesOf(type: Node): readonly Node[] {
   const members =
     type.type === "TSTypeLiteral"

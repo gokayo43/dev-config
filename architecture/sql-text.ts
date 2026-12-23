@@ -55,7 +55,6 @@ type Template = Extract<Node, { type: "TaggedTemplateExpression" }>;
 /** Of what a text is put together: fragments of SQL, or texts of the language. */
 type Of = "fragments" | "texts";
 
-/** One text that is being put together. */
 interface Writing {
   /** What is written at this moment, one inside the other, each with how many it is inside of. */
   readonly open: Map<string, number>;
@@ -77,7 +76,6 @@ interface Back {
   isOther: boolean;
 }
 
-/** One of the values a part of a text may have. */
 interface Way {
   readonly opens: string;
   readonly write: (writing: Writing) => Pieces | undefined;
@@ -388,7 +386,6 @@ export class SqlText {
     return sides;
   }
 
-  /** What each value of an expression writes. */
   #sides(at: At, of: Of, writing: Writing): readonly (Pieces | undefined)[] {
     const to = placeIn(of, placeOf(at));
     const known = this.#ways.get(to);
@@ -660,7 +657,6 @@ function written({ opens, write }: Way, writing: Writing): Pieces | undefined {
   return pieces;
 }
 
-/** The nodes a text is written from. */
 const writersOf = (pieces: Pieces): ReadonlySet<Node> => new Set(pieces.map(({ by }) => by.node));
 
 /** `undefined`, `null` and `false`, which stand for a part that is left out. */

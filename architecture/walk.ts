@@ -18,7 +18,6 @@ export interface Steps {
   taken: number;
 }
 
-/** What the work at one place may do. */
 export interface Asked<On, Answer> {
   readonly tell: (answer: Answer) => void;
   /** Asks the same of another place: what it answers is answered here. */
@@ -27,7 +26,6 @@ export interface Asked<On, Answer> {
   readonly hear: (on: On, heard: (answer: Answer) => void) => void;
 }
 
-/** One place whose answers are being looked for. */
 class Open<Answer> {
   readonly place: Place;
   readonly answers: Answer[] = [];

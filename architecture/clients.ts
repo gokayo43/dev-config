@@ -86,7 +86,6 @@ export class Clients {
     }
   }
 
-  /** Notes the names a function of a transaction gives the client it is called with. */
   #hands(found: Found): void {
     if (!("at" in found) || !isFunction(found.at.node)) return;
     const { node, scope } = found.at;
