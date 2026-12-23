@@ -394,7 +394,26 @@ describe("the files of a program", () => {
           expect({ written, read }).toEqual({ written, read: ORDERS.map(() => read[0] ?? []) });
         },
       ),
-      { numRuns: 150 },
+      {
+        numRuns: 150,
+        // What one place is found to be is handed on while more of it is still to be found.
+        examples: [
+          [
+            [
+              ["□", "a0", "a0"],
+              ["□", "a0", "a0"],
+              ["□.k", "c1", "a0"],
+              ["{ k: books }", "a0", "a0"],
+              ["late ? □ : ◇", "a0", "c1"],
+              ["late ? □ : ◇", "b1", "b0"],
+            ],
+            [
+              ["b", "c1"],
+              ["c", "a0"],
+            ],
+          ],
+        ],
+      },
     );
   });
 });
