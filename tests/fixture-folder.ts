@@ -33,6 +33,6 @@ afterAll(async () => {
   await held[Symbol.asyncDispose]();
   if (left.length === 0) return;
   throw new Error(
-    `this run left ${left.toSorted().join(", ")} in ${FIXTURES}, each named after the test file that made it: hold a fixture with \`await using\`, as in \`await using repo = await materialise(tree)\`, and it is deleted when the case ends`,
+    `this run left ${left.toSorted().join(", ")} in ${FIXTURES}, each named after the test file that made it: hold a fixture with \`await using\`, as in \`await using repo = await materialise(tree)\`, and it is deleted when the case ends, unless the case timed out`,
   );
 });
