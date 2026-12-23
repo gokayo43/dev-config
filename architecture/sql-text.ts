@@ -2,16 +2,27 @@
 import type { Node } from "oxc-parser";
 
 import type { Clients } from "./clients.ts";
-import type { At, Module, ModuleFacts } from "./facts.ts";
-import { beginsStatement, OTHERWISE, type Piece, readsAsSql, readSql, type SqlUse } from "./sql.ts";
+import type { At, ModuleFacts } from "./facts.ts";
+import {
+  ALSO,
+  beginsStatement,
+  OTHERWISE,
+  type Piece,
+  readsAsSql,
+  readSql,
+  type SqlUse,
+} from "./sql.ts";
 import { bare, calledName, type Call, isFunction, keyOf, said } from "./syntax.ts";
 import { isNothing, type Tally } from "./tables.ts";
-import type { Found } from "./answers.ts";
-import type { Values } from "./values.ts";
+import type { Types, Typing } from "./types.ts";
+import { type Found, heldBy, inOrder, type Named, placeOf, type Values } from "./values.ts";
+import { markOf, type Place, Question } from "./walk.ts";
 
 const TEMPLATES: ReadonlySet<string> = new Set(["sql", "$queryRaw", "$executeRaw"]);
 /** Methods whose first argument is SQL and nothing else. */
 const UNSAFE: ReadonlySet<string> = new Set(["$queryRawUnsafe", "$executeRawUnsafe"]);
+/** Runs a statement Prisma keeps in a file of its own, which is in no text of the program. */
+const TYPED = "$queryRawTyped";
 /** Methods many libraries name so: what the text does not say is SQL there only where a database is asked, or a type says it is a text. */
 const RUNS: ReadonlySet<string> = new Set([
   "execute",
@@ -36,28 +47,64 @@ export const mayHoldSql = (
   functions: readonly string[],
 ): boolean =>
   holdsSql ||
-  [...TEMPLATES, ...UNSAFE, ...RUNS, "raw", ...functions].some((word) => words.has(word));
+  [...TEMPLATES, ...UNSAFE, ...RUNS, TYPED, "raw", ...functions].some((word) => words.has(word));
 
 type Pieces = Piece<At>[];
 type Template = Extract<Node, { type: "TaggedTemplateExpression" }>;
 
-/** One text that is put together from what it holds. */
-interface Site {
-  readonly pieces: Pieces;
-  /** The fragments written out in it, which are read as part of it. */
-  readonly holds: Set<Node>;
+/** Of what a text is put together: fragments of SQL, or texts of the language. */
+type Of = "fragments" | "texts";
+
+/** One text that is being put together. */
+interface Writing {
+  /** What is written at this moment, one inside the other, each with how many it is inside of. */
+  readonly open: Map<string, number>;
+  readonly back?: Back;
+  /** How much of it there is, over all its ways, against how much of the program it is written from. */
+  readonly size: { readonly from: Set<string>; written: number; isEndless: boolean };
+  /** What `#again` holds, for this text alone: a name as it is written while certain others are. */
+  readonly again: Map<string, readonly (Pieces | undefined)[]>;
 }
 
-/** What is on the way while one text is put together: the fragments it holds, and those it is inside of. */
-interface Within {
-  readonly holds: Set<Node>;
-  readonly through: readonly Node[];
+/** While a name that led back to itself is written once more: any way that leads back again adds nothing to it. */
+interface Back {
+  readonly to: string;
+  /** How many were open: a way that leads to one of those leads back. */
+  readonly depth: number;
+  readonly outer: Back | undefined;
+  isMet: boolean;
+  /** Whether it was met by another name, so that what is found holds for this text alone. */
+  isOther: boolean;
 }
+
+/** One of the values a part of a text may have. */
+interface Way {
+  readonly opens: string;
+  readonly write: (writing: Writing) => Pieces | undefined;
+}
+
+/** Every way a part of a text may be written, and what each of them opens. */
+interface Ways {
+  readonly all: readonly Way[];
+  readonly opens: ReadonlySet<string>;
+}
+
+/** How many times over a text may write what it is built from: `b = a + a`, `c = b + b` and on doubles without end. */
+const LONGEST = 64;
+
+/** What no function of the library takes for a text or a list; most calls are given one of these, and their function is then not looked up. */
+const NO_TEXT: ReadonlySet<string> = new Set<Node["type"]>([
+  "ArrowFunctionExpression",
+  "FunctionExpression",
+  "ObjectExpression",
+  "JSXElement",
+]);
 
 export interface SqlRules {
   /** The tables an expression stands for; none where it is no table. */
   readonly tablesOf: (at: At) => readonly string[];
   readonly clients: Clients;
+  readonly types: Types;
   /** Further functions whose text is SQL. */
   readonly functions: readonly string[];
 }
@@ -68,11 +115,14 @@ export class SqlText {
   readonly #tally: Tally;
   readonly #functions: ReadonlySet<string>;
   /** Every text known to be SQL, by the node that writes it. */
-  readonly #sites = new Map<Node, Site>();
-  /** Every node already read as part of some SQL. */
-  readonly #taken = new Set<Node>();
+  readonly #sites = new Map<Node, { readonly at: At; readonly pieces: Pieces }>();
+  /** The ways each part of a text may be written, one for each value it may have. */
+  readonly #ways = new Map<string, Ways>();
+  /** What a name that leads back to itself is written as there, by all of its ways that do not. */
+  readonly #again = new Map<string, readonly (Pieces | undefined)[]>();
   /** Every text a database is given whole. */
-  readonly #whole = new Set<Node>();
+  readonly #run = new Set<Node>();
+  readonly #fragments = new Set<At>();
   readonly #strays: At[] = [];
 
   constructor(values: Values, tally: Tally, rules: SqlRules) {
@@ -88,7 +138,7 @@ export class SqlText {
     const isPart = parent?.type === "BinaryExpression" && parent.operator === "+";
     switch (node.type) {
       case "TaggedTemplateExpression":
-        if (this.#isSql(at, node)) this.#fragment(at);
+        if (this.#isSql(at, node)) this.#fragments.add(at);
         else if (textsOf(node.quasi).some(readsAsSql)) this.#strays.push(at);
         return;
       case "NewExpression":
@@ -118,9 +168,15 @@ export class SqlText {
 
   /** Whether an expression is a member the database library names so: `sql`, `sql.raw`, `Prisma.raw`. */
   #isLibrary(at: At, ...names: readonly string[]): boolean {
+    return names.includes(this.#ofLibrary(at) ?? "");
+  }
+
+  /** What the database library names what an expression comes to. */
+  #ofLibrary(at: At): string | undefined {
     const found = this.#values.follow(at);
-    if (!("package" in found) || !LIBRARY.test(found.package)) return false;
-    return names.includes(found.name.split(".").at(-1) ?? "");
+    return "package" in found && LIBRARY.test(found.package)
+      ? found.name.split(".").at(-1)
+      : undefined;
   }
 
   #isRaw(callee: Node, at: At): boolean {
@@ -132,66 +188,76 @@ export class SqlText {
     if (text === undefined) return;
     const callee = bare(node.callee);
     const name = calledName(callee, at.scope) ?? "";
-    if (this.#isLibrary({ ...at, node: callee }, "join")) {
-      this.#fragment(at);
+    const own = NO_TEXT.has(bare(text).type) ? undefined : this.#ofLibrary({ ...at, node: callee });
+    if (own === "join") {
+      this.#fragments.add(at);
       return;
     }
-    const isOnlySql = UNSAFE.has(name) || this.#functions.has(name) || this.#isRaw(callee, at);
+    if (name === TYPED) {
+      this.#tally.stop(at);
+      return;
+    }
+    const isRaw = own === "raw";
+    const isOnlySql = UNSAFE.has(name) || this.#functions.has(name) || isRaw;
     if (!isOnlySql && !RUNS.has(name)) return;
     const isAsked =
       callee.type === "MemberExpression" &&
       this.#rules.clients.is({ ...at, node: callee.object }, "runner");
     const isSql = isOnlySql || isAsked;
-    this.#given({ ...at, node: text }, isSql, isSql && !this.#isRaw(callee, at));
+    this.#given({ ...at, node: text }, isSql, isSql && !isRaw);
   }
 
   /** SQL given to a builder where a table would stand; whether it is SQL at all. */
   table(at: At): boolean {
-    const within: Within = { holds: new Set(), through: [] };
-    const sides = this.#values.each(at).map((found) => this.#side(found, within));
-    const written = sides.filter((side) => side !== undefined);
-    if (written.length === 0 || written.length < sides.length) return false;
-    const pieces = [{ text: "FROM ", by: at }, ...written.flat()];
-    this.#sites.set(at.node, { pieces, holds: within.holds });
+    const pieces = this.#compose(at, (writing) => this.#whole(at, "fragments", writing));
+    if (pieces === undefined) return false;
+    this.#site(at, [{ text: "FROM ", by: at }, ...pieces]);
     return true;
   }
 
   /** An argument that is SQL: a text, an object that holds it, or a fragment; `isWhole` where a database runs it as it is. */
   #given(at: At, isSql: boolean, isWhole = isSql): void {
+    new Question<At, never>(this.#values.steps, {
+      place: placeOf,
+      work: (on, { pass }) => {
+        const held = on === at ? isSql : true;
+        this.#take(on, held, on === at ? isWhole : true, pass);
+      },
+    }).ask(at);
+  }
+
+  #take(at: At, isSql: boolean, isWhole: boolean, pass: (at: At) => void): void {
     const pieces = this.#textAt(at);
-    if (isWhole) this.#whole.add(at.node);
+    if (isWhole) this.#run.add(at.node);
     if (pieces !== undefined) {
-      this.#sites.set(at.node, { pieces, holds: new Set() });
+      this.#site(at, pieces);
       return;
     }
-    for (const found of this.#values.each(at)) {
+    const sides = this.#compose(at, (writing) => this.#sides(at, "texts", writing));
+    for (const [index, found] of this.#values.each(at).entries()) {
       if ("at" in found) {
+        const { node } = found.at;
         if (this.#isFragment(found.at)) {
-          const { node } = found.at;
           const isRaw = node.type === "CallExpression" && this.#isRaw(node.callee, found.at);
           // The text of `sql.raw(…)` is read as what that call is given.
-          if (isWhole) this.#whole.add((isRaw ? node.arguments[0] : undefined) ?? node);
-          this.#fragment(found.at);
+          if (isWhole) this.#run.add((isRaw ? node.arguments[0] : undefined) ?? node);
+          this.#fragments.add(found.at);
           continue;
         }
         // A fragment a function answers with is read where it is written.
-        if (this.#made(found.at, { holds: new Set(), through: [] }) !== undefined) continue;
-        const { node } = found.at;
+        const made = this.#compose(found.at, (writing) =>
+          this.#made(found.at, "fragments", writing),
+        );
+        if (made !== undefined) continue;
         if (node.type === "ObjectExpression") {
-          const held = node.properties.find(
-            (each) => each.type === "Property" && keyOf(each.key, each.computed) === "sql",
-          );
-          if (held?.type === "Property") this.#given({ ...found.at, node: held.value }, true);
+          for (const each of heldBy(found.at).filter(({ key }) => key === "sql")) pass(each.at);
           continue;
         }
       }
-      const written = this.#text(found);
-      if (written !== undefined) {
-        const node = "at" in found ? found.at.node : at.node;
-        this.#sites.set(node, { pieces: written, holds: new Set() });
-      } else if (isSql ? this.#isUnsaid(found) : isString(found)) {
-        this.#tally.stop(at);
-      }
+      const side = sides[index];
+      if (side !== undefined) {
+        this.#site("at" in found ? found.at : at, side);
+      } else if (isSql ? this.#isUnsaid(found) : this.#isString(found)) this.#tally.stop(at);
     }
   }
 
@@ -206,155 +272,254 @@ export class SqlText {
   /** Whether a value may be SQL that nothing here says. A fragment is read where it is written. */
   #isUnsaid(found: Found): boolean {
     if (isNoText(found)) return false;
-    if ("binding" in found) return !isFragmentType(found.binding.type, found.module);
+    if ("binding" in found) return !this.#isTyped(found);
     if (!("at" in found)) return true;
-    if (this.#isFragment(found.at)) return false;
+    if (this.#isFragment(found.at) || this.#isTyped(found.at)) return false;
     if (found.at.node.type !== "CallExpression") return true;
     const fn = this.#values.follow({ ...found.at, node: found.at.node.callee });
     if (!("at" in fn) || !isFunction(fn.at.node)) return true;
-    if (isFragmentType(fn.at.node.returnType?.typeAnnotation, fn.at.module)) return false;
     const answers = this.#values.returned(fn.at).flatMap((answer) => this.#values.each(answer));
     return !answers.every((answer) => "at" in answer && this.#isFragment(answer.at));
   }
 
-  #fragment(at: At): void {
+  /** Whether a type says that a value is a fragment of the library's, or nothing at all. */
+  #isTyped(on: At | Named): boolean {
+    const typings = this.#rules.types.of(on).filter(({ isAlias }) => isAlias !== true);
+    const own = typings.filter(({ type }) => !/^TS(?:Undefined|Null)Keyword$/.test(type.type));
+    return own.length > 0 && own.every((each) => this.#isFragmentType(each));
+  }
+
+  #isFragmentType({ type, module, of }: Typing): boolean {
+    if (type.type !== "TSTypeReference") return false;
+    // `ReturnType<typeof sql>`
+    if (of?.value !== undefined) return this.#isLibrary(of.value, "sql");
+    const { typeName } = type;
+    const name = typeName.type === "TSQualifiedName" ? typeName.left : typeName;
+    const from = name.type === "Identifier" ? module.top.names.get(name.name)?.from : undefined;
+    if (from === undefined || !LIBRARY.test(from.specifier)) return false;
+    return FRAGMENTS.has(typeName.type === "TSQualifiedName" ? typeName.right.name : from.name);
+  }
+
+  #isString(found: Found): boolean {
+    if (!("binding" in found)) return false;
+    const typings = this.#rules.types.of(found);
+    return typings.length > 0 && typings.every(({ type }) => type.type === "TSStringKeyword");
+  }
+
+  #site(at: At, pieces: Pieces): void {
+    this.#sites.set(at.node, { at, pieces });
+  }
+
+  #fragment(at: At): Pieces {
     const { node } = at;
-    if (this.#sites.has(node)) return;
-    const within: Within = { holds: new Set(), through: [node] };
+    const isRaw = node.type === "CallExpression" && this.#isRaw(node.callee, at);
     const pieces =
-      node.type === "TaggedTemplateExpression"
-        ? this.#pieces(at, node, within)
-        : node.type === "CallExpression" && !this.#isRaw(node.callee, at)
-          ? this.#joined(at, node, within)
-          : undefined;
-    this.#sites.set(node, { pieces: pieces ?? [], holds: within.holds });
+      (isRaw ? undefined : this.#compose(at, (writing) => this.#whole(at, "fragments", writing))) ??
+      [];
+    this.#site(at, pieces);
+    return pieces;
+  }
+
+  // --- putting a text together ---
+
+  /** One text with all it is built from written out in it; unread where that has no end. */
+  #compose<Composed>(at: At, write: (writing: Writing) => Composed): Composed | [] {
+    const size = { from: new Set<string>(), written: 0, isEndless: false };
+    const composed = write({ open: new Map(), size, again: new Map() });
+    if (!size.isEndless) return composed;
+    this.#tally.stop(at);
+    return [];
+  }
+
+  /** The text an expression comes to; none where one of its values is no text. */
+  #textAt(at: At): Pieces | undefined {
+    return this.#compose(at, (writing) => this.#whole(at, "texts", writing));
+  }
+
+  /**
+   * Each way a part of a text may be written. Where one of them is being
+   * written already the text leads back to itself, as in `text = text + more`:
+   * there it is written by those of its ways that do not, so that each way
+   * stands in the text once with what may come before it.
+   */
+  #written(to: string, { all, opens }: Ways, writing: Writing): readonly (Pieces | undefined)[] {
+    const { open, back, size, again } = writing;
+    const { steps } = this.#values;
+    steps.taken += 1;
+    size.written += 1;
+    for (const each of opens) size.from.add(each);
+    size.isEndless ||= size.written > LONGEST * (size.from.size + 1);
+    const isLeftOut = (): boolean => size.isEndless || back?.isMet === true;
+    if (isLeftOut()) return [];
+    let outermost = open.get(to);
+    if (outermost === undefined) {
+      // Another name may lead to what is being written as well.
+      const [few, many] = open.size < opens.size ? [open, opens] : [opens, open];
+      steps.taken += few.size;
+      const inside = [...few.keys()].filter((each) => many.has(each));
+      if (inside.length === 0) {
+        open.set(to, open.size);
+        const sides = all.map((way) => written(way, writing));
+        open.delete(to);
+        return sides;
+      }
+      outermost = Math.min(...inside.map((each) => open.get(each) ?? 0));
+    }
+    for (let each = back; each !== undefined && outermost < each.depth; each = each.outer) {
+      each.isMet = true;
+      each.isOther ||= each.to !== to;
+    }
+    if (isLeftOut()) return [];
+    const names = [to, ...open.keys()].filter((each) => this.#ways.has(each));
+    const known = this.#again.get(to) ?? again.get(names.join());
+    if (known !== undefined) {
+      size.written += known.reduce((sum, each) => sum + (each?.length ?? 0), 0);
+      return known;
+    }
+    const tried = all
+      .filter((way) => way.opens === to || !open.has(way.opens))
+      .map((way) => {
+        const inner = { to, depth: open.size, outer: back, isMet: false, isOther: false };
+        return { inner, pieces: written(way, { ...writing, back: inner }) };
+      });
+    const sides = tried.filter(({ inner }) => !inner.isMet).map(({ pieces }) => pieces);
+    if (tried.some(({ inner }) => inner.isOther)) again.set(names.join(), sides);
+    else if (!size.isEndless) this.#again.set(to, sides);
+    return sides;
+  }
+
+  /** What each value of an expression writes. */
+  #sides(at: At, of: Of, writing: Writing): readonly (Pieces | undefined)[] {
+    const to = placeIn(of, placeOf(at));
+    const known = this.#ways.get(to);
+    if (known !== undefined) return this.#written(to, known, writing);
+    const all = this.#values.each(at).map((found) => ({
+      opens: markOf(placeOf(found)),
+      write: (inner: Writing) =>
+        of === "texts" ? this.#text(found, inner) : this.#side(found, inner),
+    }));
+    const ways = { all, opens: new Set(all.map(({ opens }) => opens)) };
+    this.#ways.set(to, ways);
+    return this.#written(to, ways, writing);
+  }
+
+  /** What an expression writes, and for a text what is put behind it later; none where one of its values writes nothing the program says. */
+  #whole(at: At, of: Of, writing: Writing): Pieces | undefined {
+    const to = placeIn(of, placeOf(at));
+    const isInside = writing.open.has(to);
+    const sides = this.#sides(at, of, writing);
+    if (sides.some((side) => side === undefined)) return undefined;
+    const pieces = apart(
+      sides.filter((side) => side !== undefined),
+      at,
+    );
+    if (of === "fragments" || isInside) return pieces;
+    const added = this.#values.changes(at).filter(({ does }) => does === "add");
+    return [
+      ...pieces,
+      ...added.flatMap(
+        (each) =>
+          written({ opens: to, write: (inner) => this.#part(each.at, inner) }, writing) ?? [],
+      ),
+    ];
   }
 
   /** The text of one fragment, the fragments it holds written out in it. */
-  #pieces(at: At, { quasi }: Template, within: Within): Pieces {
-    this.#taken.add(at.node);
+  #pieces(at: At, { quasi }: Template, writing: Writing): Pieces {
     return textsOf(quasi).flatMap((text, index): Pieces => {
       const hole = quasi.expressions[index];
       const piece = { text, by: at };
-      return hole === undefined ? [piece] : [piece, ...this.#hole(at, hole, within)];
+      return hole === undefined ? [piece] : [piece, ...this.#hole(at, hole, writing)];
     });
   }
 
-  #hole(by: At, node: Node, within: Within): Pieces {
+  #hole(by: At, node: Node, writing: Writing): Pieces {
     const hole = { ...by, node };
-    const sides = this.#values.each(hole).map((found) => this.#side(found, within));
-    const written = sides.filter((side) => side !== undefined);
-    return written.length === 0 ? [{ hole, by }] : apart(written, by);
+    const sides = this.#sides(hole, "fragments", writing);
+    const known = sides.filter((side) => side !== undefined);
+    // A value beside a fragment stands in its place as well.
+    return apart(known.length < sides.length ? [[{ hole, by }], ...known] : known, by);
   }
 
   /** What one value of a hole writes into the text; none where it is a parameter, a column or a table. */
-  #side(found: Found, within: Within): Pieces | undefined {
+  #side(found: Found, writing: Writing): Pieces | undefined {
     if ("package" in found) return found.name.endsWith("empty") ? [] : undefined;
+    if (isAbsent(found)) return [];
     if (!("at" in found)) return undefined;
     const { at } = found;
     const { node } = at;
-    if (within.through.includes(node)) return undefined;
-    if (!this.#isFragment(at)) return this.#made(at, within);
-    if (node.type === "TaggedTemplateExpression") {
-      within.holds.add(node);
-      return this.#pieces(at, node, { ...within, through: [...within.through, node] });
-    }
-    if (node.type !== "CallExpression") return undefined;
-    const [first] = node.arguments;
-    if (first === undefined) return undefined;
-    if (this.#isRaw(node.callee, at)) return this.#textAt({ ...at, node: first });
+    if (!this.#isFragment(at)) return this.#made(at, "fragments", writing);
+    if (node.type === "TaggedTemplateExpression") return this.#pieces(at, node, writing);
+    const [first] = node.type === "CallExpression" ? node.arguments : [];
+    if (node.type !== "CallExpression" || first === undefined) return undefined;
+    const text = { ...at, node: first };
+    if (this.#isRaw(node.callee, at)) return this.#whole(text, "texts", writing);
     if (this.#isLibrary({ ...at, node: node.callee }, "identifier")) {
-      const text = this.#textAt({ ...at, node: first });
+      const name = this.#whole(text, "texts", writing);
       const quote = { text: "`", by: at };
-      return text === undefined ? undefined : [quote, ...text, quote];
+      return name === undefined ? undefined : [quote, ...name, quote];
     }
-    within.holds.add(node);
-    return this.#joined(at, node, within);
+    return this.#joined(at, node, writing);
   }
 
   /** `sql.join([…], …)`, written out where the list is. */
-  #joined(at: At, node: Call, within: Within): Pieces | undefined {
+  #joined(at: At, node: Call, writing: Writing): Pieces | undefined {
     const [first, second] = node.arguments;
     if (first === undefined) return undefined;
     const between: Pieces =
-      second === undefined ? [{ text: ", ", by: at }] : this.#hole(at, second, within);
-    return this.#listed({ ...at, node: first }, between, (each) =>
-      this.#hole({ ...each }, each.node, within),
+      second === undefined ? [{ text: ", ", by: at }] : this.#hole(at, second, writing);
+    const listed = this.#listed({ ...at, node: first }, between, (each) =>
+      this.#hole(each, each.node, writing),
     );
+    return listed === undefined ? undefined : [{ text: "", by: at }, ...listed];
   }
 
   /** The parts of a list with something between them, what is pushed to it later among them. */
   #listed(list: At, between: Pieces, part: (each: At) => Pieces): Pieces | undefined {
     const found = this.#values.follow(list);
     if (!("at" in found) || found.at.node.type !== "ArrayExpression") return undefined;
-    const written = found.at.node.elements
-      .filter((each) => each !== null)
-      .map((node) => ({ ...found.at, node }));
-    const added = this.#values.changes(found).filter(({ does }) => does === "add");
-    return [...written, ...added.map(({ at }) => at)].flatMap((each, index): Pieces => [
+    const added = this.#values.changes(list).filter(({ does }) => does === "add");
+    return [...heldBy(found.at), ...added].flatMap(({ at }, index): Pieces => [
       ...(index === 0 ? [] : between),
-      ...part(each),
+      ...part(at),
     ]);
   }
 
-  /** The fragment a function of the program answers with. */
-  #made(at: At, within: Within): Pieces | undefined {
+  /** What a function of the program that is called here answers with. */
+  #made(at: At, of: Of, writing: Writing): Pieces | undefined {
     if (at.node.type !== "CallExpression") return undefined;
     const fn = this.#values.follow({ ...at, node: at.node.callee });
-    if (!("at" in fn) || !isFunction(fn.at.node) || within.through.includes(fn.at.node)) {
-      return undefined;
-    }
-    const inner = { holds: new Set<Node>(), through: [...within.through, fn.at.node] };
-    const sides = this.#values
-      .returned(fn.at)
-      .flatMap((answer) => this.#values.each(answer))
-      .map((found) => this.#side(found, inner));
-    if (sides.length === 0 || !sides.every((side) => side !== undefined)) return undefined;
-    for (const each of inner.holds) within.holds.add(each);
-    return apart(sides, at);
-  }
-
-  /** The text an expression comes to, with what is put behind it later; none where one of its values is no text. */
-  #textAt(at: At, through: readonly Node[] = []): Pieces | undefined {
-    // What a text is built from again, as in `text = text + more`, adds nothing to it.
-    const founds = this.#values
-      .each(at)
-      .filter((found) => !("at" in found && through.includes(found.at.node)));
-    const sides = founds.map((found) => this.#text(found, through));
-    if (sides.length === 0 || !sides.every((side) => side !== undefined)) return undefined;
-    const inside = [...through, at.node];
-    const added = new Map(
-      founds
-        .flatMap((found) => this.#values.changes(found))
-        .filter(({ does }) => does === "add")
-        .map((change) => [change.at.node, change.at]),
-    );
-    for (const node of inside) added.delete(node);
-    return [
-      ...apart(sides, at),
-      ...[...added.values()].flatMap((each) => this.#part(each, inside)),
-    ];
+    const answers = "at" in fn ? this.#values.returned(fn.at) : [];
+    if (!("at" in fn) || answers.length === 0) return undefined;
+    const to = placeIn(of, placeOf(fn));
+    const all = answers.map((answer) => ({
+      opens: to,
+      write: (inner: Writing) => this.#whole(answer, of, inner),
+    }));
+    const sides = this.#written(to, { all, opens: new Set([to]) }, writing);
+    return sides.some((side) => side === undefined)
+      ? undefined
+      : apart(
+          sides.filter((side) => side !== undefined),
+          at,
+        );
   }
 
   /** A part of a text: what it spells, or a hole. */
-  #part(at: At, through: readonly Node[]): Pieces {
-    return this.#textAt(at, through) ?? [{ hole: at, by: at }];
+  #part(at: At, writing: Writing): Pieces {
+    return this.#whole(at, "texts", writing) ?? [{ hole: at, by: at }];
   }
 
   /** The text an expression spells, with a hole for each part it does not; none where it is no text at all. */
-  #text(found: Found, within: readonly Node[] = []): Pieces | undefined {
-    if (!("at" in found) || within.length > DEEPEST) return undefined;
+  #text(found: Found, writing: Writing): Pieces | undefined {
+    if (!("at" in found)) return undefined;
     const { at } = found;
     const { node } = at;
-    const through = [...within, node];
-    const inner = (each: Node): Pieces => this.#part({ ...at, node: each }, through);
+    const inner = (each: Node): Pieces => this.#part({ ...at, node: each }, writing);
     switch (node.type) {
       case "Literal":
-        if (typeof node.value !== "string") return undefined;
-        this.#taken.add(node);
-        return [{ text: node.value, by: at }];
+        return typeof node.value === "string" ? [{ text: node.value, by: at }] : undefined;
       case "TemplateLiteral":
-        this.#taken.add(node);
         return textsOf(node).flatMap((text, index): Pieces => {
           const hole = node.expressions[index];
           return hole === undefined ? [{ text, by: at }] : [{ text, by: at }, ...inner(hole)];
@@ -362,66 +527,71 @@ export class SqlText {
       case "BinaryExpression": {
         if (node.operator !== "+") return undefined;
         const sides = [...inner(node.left), ...inner(node.right)];
-        if (!sides.some((piece) => "text" in piece)) return undefined;
-        this.#taken.add(node);
-        return sides;
+        return sides.some((piece) => "text" in piece)
+          ? [{ text: "", by: at }, ...sides]
+          : undefined;
       }
       case "CallExpression":
-        return this.#textCall(at, node, through);
+        return this.#textCall(at, node, writing);
       default:
         return undefined;
     }
   }
 
-  #textCall(at: At, node: Call, through: readonly Node[]): Pieces | undefined {
+  #textCall(at: At, node: Call, writing: Writing): Pieces | undefined {
+    const made = this.#made(at, "texts", writing);
     const callee = bare(node.callee);
-    const fn = this.#values.follow({ ...at, node: callee });
-    if ("at" in fn && isFunction(fn.at.node)) {
-      const answers = this.#values.returned(fn.at).map((answer) => this.#textAt(answer, through));
-      return answers.length > 0 && answers.every((answer) => answer !== undefined)
-        ? apart(answers, at)
-        : undefined;
-    }
-    if (callee.type !== "MemberExpression") return undefined;
+    if (made !== undefined || callee.type !== "MemberExpression") return made;
     const method = keyOf(callee.property, callee.computed);
     const text = { ...at, node: callee.object };
-    if (method === "trim") return this.#part(text, through);
+    if (method === "trim") return this.#part(text, writing);
     if (method !== "join") return undefined;
     const [separator] = node.arguments;
     const between =
       separator === undefined
         ? [{ text: ",", by: at }]
-        : this.#part({ ...at, node: separator }, through);
-    return this.#listed(text, between, (each) => this.#part(each, through));
+        : this.#part({ ...at, node: separator }, writing);
+    return this.#listed(text, between, (each) => this.#part(each, writing));
   }
 
   /** Reads all the SQL, now that `named` holds every table by its name in the database, in lower case. */
   finish(named: ReadonlyMap<string, string>): void {
-    for (const at of this.#strays) {
-      if (this.#taken.has(at.node)) continue;
+    const taken = new Set(
+      [...this.#sites.values()].flatMap(({ pieces }) => [...writersOf(pieces)]),
+    );
+    // The last one written holds most of those before it, which are then written out no more.
+    for (const at of [...this.#fragments].toSorted(inSource).toReversed()) {
+      if (taken.has(at.node)) continue;
+      for (const node of writersOf(this.#fragment(at))) taken.add(node);
+    }
+    for (const at of this.#strays.toSorted(inSource).toReversed()) {
+      if (taken.has(at.node)) continue;
       const isTemplate = at.node.type === "TaggedTemplateExpression";
-      const pieces = isTemplate ? undefined : this.#textAt(at);
-      if (isTemplate) this.#fragment(at);
-      const written = this.#sites.get(at.node)?.pieces ?? pieces ?? [];
-      const isKnown = readSql(written).uses.some(
+      const pieces = isTemplate ? this.#fragment(at) : (this.#textAt(at) ?? []);
+      for (const node of writersOf(pieces)) taken.add(node);
+      const isKnown = readSql(pieces).uses.some(
         (use) => (this.#tables(use, named) ?? []).length > 0,
       );
       if (isTemplate && !isKnown) this.#sites.delete(at.node);
       else if (!isTemplate && isKnown) this.#tally.stop(at);
     }
     // A text another one holds is read there, with what stands around it.
-    const held = new Set([...this.#sites.values()].flatMap(({ holds }) => [...holds]));
+    const held = new Set(
+      [...this.#sites].flatMap(([node, { pieces }]) =>
+        [...writersOf(pieces)].filter((each) => each !== node),
+      ),
+    );
     const read = new Set<Node>();
-    const cover = (node: Node, site: Site): void => {
+    // Of two that hold each other the one written first is read, whichever was met first.
+    const sites = [...this.#sites.values()].toSorted((one, other) => inSource(one.at, other.at));
+    const cover = ({ node }: At, pieces: Pieces): void => {
       if (read.has(node)) return;
       read.add(node);
-      for (const each of site.holds) {
-        read.add(each);
-      }
-      this.#read(site.pieces, named, this.#whole.has(node));
+      for (const each of writersOf(pieces)) read.add(each);
+      this.#read(pieces, named, this.#run.has(node));
     };
-    for (const [node, site] of this.#sites) if (!held.has(node)) cover(node, site);
-    for (const [node, site] of this.#sites) cover(node, site);
+    for (const { at, pieces } of sites) if (!held.has(at.node)) cover(at, pieces);
+    for (const { at, pieces } of sites) cover(at, pieces);
   }
 
   #read(pieces: Pieces, named: ReadonlyMap<string, string>, isWhole: boolean): void {
@@ -473,7 +643,32 @@ export class SqlText {
   }
 }
 
-const DEEPEST = 16;
+/** The fragments' types: Drizzle's own and what all of them are to it, and Prisma's. */
+const FRAGMENTS: ReadonlySet<string> = new Set(["SQL", "SQLWrapper", "Sql"]);
+
+const inSource = inOrder<At>(({ module, node }) => [module.file, node.start, ""]);
+
+const placeIn = (of: Of, place: Place): string => `${of} ${markOf(place)}`;
+
+/** Writes one way of a part, which is open until it is written. */
+function written({ opens, write }: Way, writing: Writing): Pieces | undefined {
+  const { open } = writing;
+  if (open.has(opens)) return write(writing);
+  open.set(opens, open.size);
+  const pieces = write(writing);
+  open.delete(opens);
+  return pieces;
+}
+
+/** The nodes a text is written from. */
+const writersOf = (pieces: Pieces): ReadonlySet<Node> => new Set(pieces.map(({ by }) => by.node));
+
+/** `undefined`, `null` and `false`, which stand for a part that is left out. */
+function isAbsent(found: Found): boolean {
+  if (!("at" in found)) return isNothing(found);
+  const { node } = found.at;
+  return node.type === "Literal" && (node.value === null || node.value === false);
+}
 
 /** The texts an expression is written with, a template's holes and a sum's other parts left out. */
 function textsOf(node: Node): string[] {
@@ -495,7 +690,7 @@ const apart = (sides: readonly Pieces[], by: At): Pieces =>
     if (index === 0) return side;
     const first = side.find((piece) => !("text" in piece) || piece.text.trim() !== "");
     const isStatement = first !== undefined && "text" in first && beginsStatement(first.text);
-    return [{ text: isStatement ? `\n${OTHERWISE}` : "\n", by }, ...side];
+    return [{ text: `\n${isStatement ? OTHERWISE : ALSO}`, by }, ...side];
   });
 
 /** Whether a value can be no text: a number, a literal of another kind, a query a builder makes. */
@@ -513,17 +708,3 @@ function isNoText(found: Found): boolean {
   }
   return at.type === "Identifier" && (at.name === "String" || at.name === "Number") && at !== node;
 }
-
-/** Whether a type is a fragment of the library's. */
-function isFragmentType(type: Node | undefined, { text, top }: Module): boolean {
-  if (type?.type !== "TSTypeReference") return false;
-  if (type.typeName.type !== "Identifier") return text.slice(type.start, type.end) === "Prisma.Sql";
-  const from = top.names.get(type.typeName.name)?.from;
-  return (
-    (from?.name === "SQL" && LIBRARY.test(from.specifier)) ||
-    text.slice(type.start, type.end) === "ReturnType<typeof sql>"
-  );
-}
-
-const isString = (found: Found): boolean =>
-  "binding" in found && found.binding.type?.type === "TSStringKeyword";

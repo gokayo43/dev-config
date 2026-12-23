@@ -19,6 +19,7 @@ import {
   topScope,
   walk,
 } from "./syntax.ts";
+import { Question, type Steps } from "./walk.ts";
 
 /** One name an import takes: `*` for the whole module. */
 export interface TakenName {
@@ -170,43 +171,66 @@ function nodesOwn(specifier: string, name: string): string | undefined {
 }
 
 /** The global an expression comes to, `Date` or `Date.now`, whichever name the file has for it. */
-function globalName(node: Node, scope: Scope, depth = 0): string | undefined {
-  if (depth > 8) return undefined;
-  if (node.type === "MemberExpression") {
-    const key = keyOf(node.property, node.computed);
-    const owner = globalName(node.object, scope, depth + 1);
-    if (owner === undefined || key === undefined) return undefined;
-    return GLOBALS.has(owner) || owner === "crypto.webcrypto" ? key : `${owner}.${key}`;
-  }
-  if (node.type !== "Identifier") return undefined;
-  const bound = scope.find(node.name);
-  if (bound === undefined) return node.name;
-  if (bound.from !== undefined) return nodesOwn(bound.from.specifier, bound.from.name);
-  const { kind, value, path } = bound;
-  if (kind !== "const" || value === undefined || path === undefined) return undefined;
-  const owner = globalName(value, bound.scope, depth + 1);
-  return owner === undefined ? undefined : [owner, ...path].join(".").replace(/^globalThis\./, "");
-}
+type Globals = Question<Omit<At, "module">, string>;
 
-const isClock = (name = ""): boolean => {
+const memberOf = (owner: string, key: string): string => {
+  if (GLOBALS.has(owner)) return key;
+  return owner === "crypto.webcrypto" ? `crypto.${key}` : `${owner}.${key}`;
+};
+
+const globalsOf = (steps: Steps): Globals =>
+  new Question<Omit<At, "module">, string>(steps, {
+    place: ({ node, scope }) =>
+      (node.type === "Identifier" ? scope.find(node.name) : undefined) ?? node,
+    work: ({ node: written, scope }, { tell, hear }) => {
+      const node = bare(written);
+      if (node.type === "MemberExpression") {
+        const key = keyOf(node.property, node.computed);
+        if (key === undefined) return;
+        hear({ node: node.object, scope }, (owner) => {
+          tell(memberOf(owner, key));
+        });
+        return;
+      }
+      if (node.type !== "Identifier") return;
+      const bound = scope.find(node.name);
+      if (bound === undefined) {
+        tell(node.name);
+        return;
+      }
+      const { kind, value, path, from } = bound;
+      const own = from === undefined ? undefined : nodesOwn(from.specifier, from.name);
+      if (own !== undefined) tell(own);
+      if (kind !== "const" || value === undefined || path === undefined) return;
+      hear({ node: value, scope: bound.scope }, (owner) => {
+        tell(path.reduce(memberOf, owner));
+      });
+    },
+  });
+
+const isClock = (name: string): boolean => {
   const [owner = "", member = "", ...more] = name.split(".");
   return more.length === 0 && CLOCKS.get(owner)?.has(member) === true;
 };
 
-function readsClock(node: Node, scope: Scope, parent: Node | undefined): boolean {
+function readsClock(node: Node, scope: Scope, parent: Node | undefined, globals: Globals): boolean {
+  const isTick = (): boolean => globals.ask({ node, scope }).some(isClock);
   if (node.type === "MemberExpression") {
-    return TICKS.has(keyOf(node.property, node.computed)) && isClock(globalName(node, scope));
+    return TICKS.has(keyOf(node.property, node.computed)) && isTick();
   }
   if (node.type === "Identifier") {
     // A member of a clock is met where it is written, so only a name that was taken out of one is asked.
     const { from, path } = scope.find(node.name) ?? {};
     const isTaken = TICKS.has(from?.name) || TICKS.has(path?.at(-1));
-    return isTaken && isRead(node, parent) && isClock(globalName(node, scope));
+    return isTaken && isRead(node, parent) && isTick();
   }
   return (
     (node.type === "NewExpression" || node.type === "CallExpression") &&
     node.arguments.length === 0 &&
-    globalName(node.callee, scope) === "Date"
+    // Of a member its own key tells, so that not every call is followed.
+    (node.callee.type !== "MemberExpression" ||
+      keyOf(node.callee.property, node.callee.computed) === "Date") &&
+    globals.ask({ node: node.callee, scope }).includes("Date")
   );
 }
 
@@ -259,7 +283,7 @@ const ADDS: ReadonlySet<string> = new Set(["push", "unshift"]);
 const TRANSACTIONS: ReadonlySet<string> = new Set(["$transaction", "transaction"]);
 
 /** Writes down, at each name an assignment or a call may change, what that does to it. */
-function noteChanges(node: Node, scope: Scope): void {
+function noteChanges(node: Node, scope: Scope, globals: Globals): void {
   const note = (to: Node, does: "set" | "add", value: Expression): void => {
     const { root, keys } = targetOf(to);
     const change = {
@@ -289,7 +313,9 @@ function noteChanges(node: Node, scope: Scope): void {
       note(callee.object, "add", each.type === "SpreadElement" ? each.argument : each);
     }
   }
-  if (method === "assign" && globalName(callee, scope) === "Object.assign") noteLaid(node, scope);
+  if (method === "assign" && globals.ask({ node: callee, scope }).includes("Object.assign")) {
+    noteLaid(node, scope);
+  }
   for (const [argument, each] of node.arguments.entries()) {
     const given = bare(each);
     if (given.type !== "Identifier") continue;
@@ -318,6 +344,7 @@ export function opened(
   parser: Parser,
   file: string,
   text: string,
+  steps: Steps,
 ): { readonly module: Module; readonly facts: ModuleFacts } | undefined {
   const program = parser.parse(file, text);
   if (program === undefined) return undefined;
@@ -325,6 +352,7 @@ export function opened(
   const written: Written[] = [];
   const clock: Spot[] = [];
   const computed: Spot[] = [];
+  const globals = globalsOf(steps);
   const read = new Set<Binding>();
   // A type's `import("…")` may have a space or a comment before its bracket.
   const typesImport = /\bimport\s*[(/]/.test(text);
@@ -370,7 +398,7 @@ export function opened(
       if (typesImport) typeImports(node);
       return;
     }
-    noteChanges(node, scope);
+    noteChanges(node, scope, globals);
     switch (node.type) {
       case "MemberExpression": {
         const key = keyOf(node.property, node.computed);
@@ -414,7 +442,7 @@ export function opened(
         return;
       default:
     }
-    if (readsClock(node, scope, around.at(-1))) {
+    if (readsClock(node, scope, around.at(-1), globals)) {
       clock.push({ text: said(node), line: lineAt(text, node.start) });
     }
   });
@@ -455,7 +483,8 @@ export function opened(
         line: line(),
       });
       for (const { name, runtime } of names) {
-        if (runtime && isClock(nodesOwn(specifier, name))) clock.push({ text: name, line: line() });
+        if (runtime && isClock(nodesOwn(specifier, name) ?? ""))
+          clock.push({ text: name, line: line() });
       }
     }
   }

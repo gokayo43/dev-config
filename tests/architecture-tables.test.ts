@@ -237,7 +237,7 @@ describe("a door of a cut subject", () => {
 const PRISMA: Architecture = {
   tables: { reader: "prisma" },
   subjects: {
-    loans: cut("Loans", ["Loan", "Member", "Card"]),
+    loans: cut("Loans", ["Loan", "Member", "Card", "Note"]),
     desk: { ...cut("Desk", ["Book"], ["loans"]), uncut: true },
   },
 };

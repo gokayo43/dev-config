@@ -117,6 +117,16 @@ describe("a Drizzle sample", () => {
       ["unread db.delete.call(db, books)", "unread db[method](books)", "unread drop(books)"],
     ],
     ["how many a list holds", "const all = [books, loans]; const size = all.length;", []],
+    [
+      "a table given another name out of itself",
+      'import { alias } from "drizzle-orm/mysql-core"; let shelf = books; shelf = alias(shelf, "twin"); db.delete(shelf);',
+      ["unread shelf", "write books"],
+    ],
+    [
+      "a query built under a name, by a function that calls itself",
+      'const recent = (deep) => deep ? recent(false) : db.select().from(books).as("recent"); db.select().from(recent(true));',
+      ["read books"],
+    ],
     ["another library's from", "Array.from(rows);", []],
     ["another library's delete", "cache.delete(key);", []],
   ])("%s", (_, source, expected) => {
@@ -281,6 +291,16 @@ describe("a Drizzle sample", () => {
     ],
     ["a query handed on", "run(db.query.books);", ["read books", "unread db.query.books"]],
     ["another query object", "const f = (request) => request.query.page;", []],
+    [
+      "another query object's part, handed on",
+      "const f = (request) => { const page = request.query.page.size; run(page); };",
+      [],
+    ],
+    [
+      "with written out of itself",
+      "const loan = { with: { book: { with: { loans: null } } } }; loan.with.book.with.loans = loan; db.query.books.findMany({ with: { loans: loan } });",
+      ["read books", "read loans"],
+    ],
   ])("a relational query: %s", (_, source, expected) => {
     expect(seen("drizzle", source)).toEqual(expected);
   });
@@ -534,6 +554,86 @@ describe("SQL as text", () => {
       ["unread tx(name)"],
     ],
     ["another tag that holds a table", "pool.query(q`DELETE FROM ${books}`);", ["write books"]],
+    [
+      "either of two tables, each a fragment",
+      "db.execute(sql`SELECT 1 FROM ${late ? sql`loans` : sql`books`} WHERE id = 1`);",
+      ["read books", "read loans"],
+    ],
+    [
+      "either of two tables that are changed",
+      "db.execute(sql`UPDATE ${late ? sql`loans` : sql`books`} SET late = 1`);",
+      ["write books", "write loans"],
+    ],
+    [
+      "a table beside a fragment that names one",
+      "db.execute(sql`DELETE FROM ${late ? sql`loans` : books}`);",
+      ["write books", "write loans"],
+    ],
+    [
+      "either of two names in quotes",
+      'db.execute(sql`DELETE FROM ${sql.identifier(late ? "loans" : "books")}`);',
+      ["write books", "write loans"],
+    ],
+    [
+      "a query in parentheses or a table",
+      "db.execute(sql`SELECT 1 FROM ${late ? sql`(SELECT 1 FROM loans) l` : sql`books`}`);",
+      ["read books", "read loans"],
+    ],
+    [
+      "a part that is left out",
+      "db.execute(sql`SELECT 1 FROM ${books} ${late ? sql`JOIN loans ON 1` : undefined} WHERE id = 1`);",
+      ["read books", "read loans"],
+    ],
+    [
+      "a client's own pool",
+      "const f = (job) => { db.$client.query(job.statement); pool.promise().query(job.other); };",
+      ["unread job.other", "unread job.statement"],
+    ],
+    [
+      "a client out of a container",
+      'const db = container.get("db"); const f = (job) => db.execute(job.statement);',
+      ["unread job.statement"],
+    ],
+    [
+      "a client that is a service",
+      "function* f(job) { const db = yield* Database; db.execute(job.statement); }",
+      ["unread job.statement"],
+    ],
+    [
+      "a pool made late",
+      "const pool = lazy(() => make()); const f = (job) => pool.query(job.statement);",
+      ["unread job.statement"],
+    ],
+    [
+      "a pool only its class knows",
+      "class Desk { #pool; constructor(pool) { this.#pool = pool; } run(job) { this.#pool.query(job.statement); } }",
+      ["unread job.statement"],
+    ],
+    [
+      "a client of the type of another",
+      "const db = connect(); const f = (store: typeof db, job) => store.execute(job.statement);",
+      ["unread job.statement"],
+    ],
+    [
+      "a client of the type a transaction hands on",
+      "type Work = Parameters<Parameters<typeof db.transaction>[0]>[0]; const f = (work: Work, job) => work.execute(job.statement);",
+      ["unread job.statement"],
+    ],
+    [
+      "a fragment out of sight, by its type",
+      'import type { SQL as Text, SQLWrapper } from "drizzle-orm"; const f = (where: Text | undefined, by: SQLWrapper) => { db.execute(where); db.execute(by); };',
+      [],
+    ],
+    [
+      "a text that holds itself",
+      'const ask = { sql: "DELETE FROM loans" }; ask.sql = ask; pool.query(ask);',
+      ["write loans"],
+    ],
+    [
+      "a text that doubles",
+      `const t0 = "a"; ${Array.from({ length: 40 }, (_, at) => `const t${at + 1} = t${at} + t${at};`).join(" ")} pool.query("SELECT 1 FROM books WHERE " + t40);`,
+      ['unread "SELECT 1 FROM books WHERE " + t40'],
+    ],
     ["a table in another tag's prose", "const page = html`<p>${books}</p>`;", ["unread books"]],
     ["another language's tag", "const ask = gql`query { loans }`;", []],
     ["a client that takes no text", "const f = (client) => client.query({ queryKey: [1] });", []],
@@ -589,5 +689,52 @@ describe("SQL as text", () => {
     expect(seen("drizzle", source, { tables: { reader: "drizzle", sql: ["migrate"] } })).toEqual([
       "write loans",
     ]);
+  });
+});
+
+/** One statement for each of many, as a screen with a filter for each of its columns has. */
+const each = (statement: (at: number) => string): string =>
+  Array.from({ length: 30 }, (_, at) => `if (q.f${at}) ${statement(at)};`).join("\n");
+
+// Followed one way at a time, each of these takes longer with every line than the age of the world.
+describe("a value built up a step at a time, thirty times over", () => {
+  test.each<[string, string, string[]]>([
+    [
+      "a name that goes on to its own next",
+      'import { head } from "some-list"; let at = head; while (at) at = at.next; db.select().from(books);',
+      ["read books"],
+    ],
+    [
+      "a list",
+      `let by = []; ${each((at) => `by = [...by, eq(books.id, q.f${at})]`)} db.select().from(books).where(and(...by));`,
+      ["read books"],
+    ],
+    [
+      "a list with a table in it",
+      `let by = [loans]; ${each((at) => `by = [...by, q.f${at}]`)} run(by);`,
+      ["unread by", "unread run(by)"],
+    ],
+    [
+      "an object",
+      `let row = {}; ${each((at) => `row = { ...row, f${at}: q.f${at} }`)} db.update(books).set(row);`,
+      ["write books"],
+    ],
+    [
+      "a fragment",
+      `let where = sql\`SELECT 1 FROM loans WHERE 1\`; ${each((at) => `where = sql\`\${where} AND f${at} = \${q.f${at}}\``)} db.execute(where);`,
+      ["read loans"],
+    ],
+    [
+      "a text",
+      `let text = "DELETE FROM loans WHERE 1"; ${each((at) => `text = text + " AND f${at} = ?"`)} pool.query(text);`,
+      ["write loans"],
+    ],
+    [
+      "a printer of a tree",
+      `const print = (n) => { ${each((at) => `return late ? \`\${print(n.a${at})} AND 1\` : \`\${print(n.b${at})} OR 1\``)} return "SELECT 1 FROM loans"; }; pool.query(print(tree));`,
+      ["read loans"],
+    ],
+  ])("%s", (_, source, expected) => {
+    expect(seen("drizzle", SQL + source)).toEqual(expected);
   });
 });

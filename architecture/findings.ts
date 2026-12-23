@@ -65,7 +65,11 @@ export interface Judgement {
 export const lineOf = ({ rule, from, to }: Pick<Finding, "rule" | "from" | "to">): string =>
   `${rule} ${from} -> ${to}`;
 
-export const unread = ({ from, line, text }: Stopped, why: string, fix: string): Finding => ({
+export const unread = (
+  { from, line, text }: Pick<Stopped, "from" | "line" | "text">,
+  why: string,
+  fix: string,
+): Finding => ({
   rule: "unread",
   from,
   to: text,

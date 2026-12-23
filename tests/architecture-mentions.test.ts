@@ -2,15 +2,17 @@
  * A form nobody listed: a table, a list of tables, a client's queries or a
  * delegate of another subject, put in a random place of a random expression, is
  * read, written or said to be unread. What may pass in silence is a closed list
- * of uses that reach no row.
+ * of uses that reach no row. And over programs nobody wrote: the work ends, in
+ * steps the walk itself counts, and the files may come in any order.
  */
 import { describe, expect, test } from "bun:test";
 import { array, constantFrom, integer, oneof, property, tuple } from "fast-check";
 
 import { check } from "../property.ts";
-import { seen } from "./architecture-library.ts";
+import { inspected, linesOf, seen } from "./architecture-library.ts";
 
-type Held = "table" | "tables" | "queries" | "delegate";
+/** An `input` is a function that takes one of Prisma's inputs, which may write another model. */
+type Held = "table" | "tables" | "queries" | "delegate" | "input";
 
 /** What a sample starts from, by what it holds. */
 const HELD: readonly (readonly [Held, string])[] = [
@@ -25,6 +27,11 @@ const HELD: readonly (readonly [Held, string])[] = [
   ["delegate", 'prisma["book"]'],
   ["delegate", "prisma[name]"],
   ["delegate", "new PrismaClient().book"],
+  ["delegate", 'remember("prisma", () => prisma).loan'],
+  ["delegate", "kept.loan"],
+  ["input", "save"],
+  ["input", "desk.save"],
+  ["input", "new Desk().save"],
 ];
 
 /** Every use that may pass in silence, and what it may be a use of. */
@@ -40,8 +47,8 @@ const SILENT: readonly (readonly [string, readonly Held[]])[] = [
   ["□.fields", ["delegate"]],
 ];
 
-/** Places a value may stand in and still be there afterwards, whole or as a part. */
-const PLACES = [
+/** Places a value may stand in and be the whole of what stands there. */
+const AS_IT_IS = [
   "(□ as never)",
   "□!",
   "(□ satisfies unknown)",
@@ -52,14 +59,9 @@ const PLACES = [
   "(late && □)",
   "(0, □)",
   "(held = □)",
-  "(await □)",
-  "[□]",
   "[□][0]",
   "[□][name]",
   "[□].at(0)",
-  "[...[□]]",
-  "[□].map((each) => each)",
-  "({ a: □ })",
   "({ a: □ }).a",
   '({ a: □ })["a"]',
   "({ a: □ })[name]",
@@ -71,19 +73,34 @@ const PLACES = [
   "(async () => { return □; })()",
   "((each = □) => each)()",
   "((each) => each)(□)",
+  "((each: Kept) => each)(□)",
+  "((each: typeof none) => each)(□)",
   "(({ a }) => a)({ a: □ })",
-  "(function* () { yield □; })()",
   "(class { static a = □; }).a",
   "new (class { a = □; })().a",
-  "new Shelf(□)",
+  "new (class { #a = □; at() { return this.#a; } })().at()",
+  "new (class { #a() { return □; } at() { return this.#a(); } })().at()",
   "new Map([[name, □]]).get(name)",
+  'remember("kept", () => □)',
+  "Object.assign({}, { a: □ }).a",
+] as const;
+
+/** Places it may stand in and still be there afterwards, whole or as a part. */
+const PLACES = [
+  ...AS_IT_IS,
+  "(await □)",
+  "[□]",
+  "[...[□]]",
+  "[□].map((each) => each)",
+  "({ a: □ })",
+  "(function* () { yield □; })()",
+  "new Shelf(□)",
   "run(□)",
   "run(...[□])",
   "run({ a: { b: □ } })",
   "box.run(□)",
   "box[name](□)",
   "Object.values({ a: □ })",
-  "Object.assign({}, { a: □ }).a",
   "`${□}`",
   "tag`of ${□}`",
 ] as const;
@@ -107,7 +124,12 @@ const HANDLED = [
   "box[name] = □;",
   "const f = async () => □;",
   "async function f() { return □; }",
-  "class Desk { shelf = □; }",
+  "class Shelf { shelf = □; }",
+  "class Shelf { #shelf = □; run() { run(this.#shelf); } }",
+  "class Shelf { #shelf; constructor() { this.#shelf = □; } run() { run(this.#shelf); } }",
+  "let gathered = []; gathered = [...gathered, □]; gathered = [...gathered, none]; run(gathered);",
+  "let on = {}; on = { ...on, a: □ }; on = { ...on, b: none }; run(on);",
+  "let one = □; one = late ? one : one.next; run(one);",
   "throw □;",
 ] as const;
 
@@ -120,6 +142,26 @@ const TAKEN_APART = [
   "const [one] = □; run(one);",
   "const { a, ...rest } = □; run(rest);",
   "let a; ({ a } = □); run(a);",
+] as const;
+
+/** What it does with a function that takes an input, whose calls are to be seen or said to be out of sight. */
+const CALLED = [
+  "□({ loans: { create: {} } });",
+  "const one = □; one({ loans: { create: {} } });",
+  "let one = none; one = □; one({ loans: { create: {} } });",
+  "const { a } = { a: □ }; a({ loans: { create: {} } });",
+  "const all = { a: □ }; all.a({ loans: { create: {} } });",
+  "const all = { a: □ }; all[name]({ loans: { create: {} } });",
+  "const f = (one) => one({ loans: { create: {} } }); f(□);",
+  "const f = (one = □) => one({ loans: { create: {} } });",
+  "const f = (): Save => □; f()({ loans: { create: {} } });",
+  "const f = (one: Save) => one({ loans: { create: {} } });",
+  "const f = ({ one }: { one: typeof save }) => one({ loans: { create: {} } });",
+  "class Shelf { #a = □; run() { this.#a({ loans: { create: {} } }); } }",
+  "[{ loans: { create: {} } }].map(□);",
+  "□.call(null, { loans: { create: {} } });",
+  "const one = □.bind(null); one({ loans: { create: {} } });",
+  "useMutation({ mutationFn: □ }).mutate({ loans: { create: {} } });",
 ] as const;
 
 const put = (into: string, what: string): string => into.replaceAll("□", what);
@@ -136,8 +178,19 @@ const TREE = {
     'import { books, loans } from "./tables"; export const all = [books, loans];',
 };
 
+const PRISMA = `
+  import { Prisma } from "@prisma/client";
+  const kept = remember("prisma", () => prisma);
+  type Save = (data: Prisma.BookUpdateInput) => void;
+  const save = (data: Prisma.BookUpdateInput) => {};
+  const desk = { save };
+  class Desk { save(data: Prisma.BookUpdateInput) {} }
+`;
+
 const found = (held: Held, source: string): string[] =>
-  held === "delegate" ? seen("prisma", source) : seen("drizzle", OPENING + source, { tree: TREE });
+  held === "delegate" || held === "input"
+    ? seen("prisma", PRISMA + source)
+    : seen("drizzle", OPENING + source, { tree: TREE });
 
 const isPart = ([held]: (typeof HELD)[number]): boolean => held === "tables" || held === "delegate";
 
@@ -146,7 +199,10 @@ describe("a table, a list of tables, a client's queries or a delegate", () => {
     check(
       property(
         oneof(
-          tuple(constantFrom(...HELD), constantFrom(...HANDLED)),
+          tuple(
+            constantFrom(...HELD.filter(([held]) => held !== "input")),
+            constantFrom(...HANDLED),
+          ),
           tuple(constantFrom(...HELD.filter(isPart)), constantFrom(...TAKEN_APART)),
         ),
         array(constantFrom(...PLACES), { maxLength: 3 }),
@@ -157,6 +213,22 @@ describe("a table, a list of tables, a client's queries or a delegate", () => {
         },
       ),
       { numRuns: 1000 },
+    );
+  });
+
+  test("and a function that takes an input is not either, wherever it is called", () => {
+    check(
+      property(
+        constantFrom(...HELD.filter(([held]) => held === "input")),
+        constantFrom(...CALLED),
+        array(constantFrom(...AS_IT_IS), { maxLength: 3 }),
+        ([held, start], statement, places) => {
+          const expression = places.reduce((inner, place) => put(place, inner), start);
+          const source = put(statement, expression);
+          expect({ source, found: found(held, source) }).not.toEqual({ source, found: [] });
+        },
+      ),
+      { numRuns: 500 },
     );
   });
 
@@ -202,6 +274,127 @@ describe("names given out of each other", () => {
         },
       ),
       { numRuns: 300 },
+    );
+  });
+});
+
+/** Ways to build a value up from what a name held before, one for each thing that is followed. */
+const GROWN = [
+  "if (q.a) ■ = [...■, q.a];",
+  "if (q.a) ■ = { ...■, a: q.a };",
+  "if (q.a) ■ = { a: ■, b: □ };",
+  "if (q.a) ■ = sql`${■} AND ${□}`;",
+  'if (q.a) ■ = ■ + " AND a = ?";',
+  "if (q.a) ■ = `${■} OR ${□}`;",
+  '■ += " LIMIT 1";',
+  "■.push(□);",
+  "■.a = □;",
+  "■ = ■.next;",
+  "■ = late ? ■ : □;",
+  "■ = fold(■);",
+  "const f = (n) => late ? f(n.a) : f(n.b);",
+];
+const LAST = [
+  "db.select().from(n0).where(n1);",
+  "db.query.books.findMany(n0);",
+  "db.execute(n0);",
+  "pool.query(n1);",
+  "run(n0, n1);",
+];
+/** How many steps the walks may take for each character of a program. */
+const STEPS = 12;
+
+describe("the work the check does", () => {
+  test("grows no faster than what is written", () => {
+    const name = integer({ min: 0, max: 2 });
+    check(
+      property(
+        array(tuple(name, name, constantFrom(...GROWN)), { minLength: 1, maxLength: 4 }),
+        constantFrom(...LAST),
+        integer({ min: 1, max: 40 }),
+        (grown, last, times) => {
+          const source = [
+            'import { sql } from "drizzle-orm"; import { books } from "~/library/tables";',
+            "let n0 = [books], n1 = q.b, n2 = {};",
+            "const fold = (n) => late ? fold(n.a) : { ...fold(n.b), a: n };",
+            ...Array.from({ length: times }, () =>
+              grown.map(([to, from, how]) => put(how, `n${from}`).replaceAll("■", `n${to}`)),
+            ).flat(),
+            last,
+          ].join("\n");
+          const { steps } = inspected("drizzle", source);
+          const isBound = steps <= STEPS * (source.length + 1000);
+          expect({ source, steps, isBound }).toEqual({ source, steps, isBound: true });
+        },
+      ),
+      { numRuns: 300 },
+    );
+  });
+});
+
+const FILES = ["a", "b", "c"];
+const ORDERS = FILES.flatMap((first) =>
+  FILES.filter((each) => each !== first).map((second) => [
+    first,
+    second,
+    ...FILES.filter((each) => each !== first && each !== second),
+  ]),
+);
+
+describe("the files of a program", () => {
+  test("give the same findings in every order", () => {
+    const name = tuple(constantFrom(...FILES), constantFrom("0", "1")).map((each) => each.join(""));
+    const given = constantFrom(
+      "□",
+      "{ k: books }",
+      "{ ...□, k: ◇ }",
+      "□.k",
+      "{ k: □ }",
+      "[...□, ◇]",
+      "late ? □ : ◇",
+      "(() => □)()",
+      '"DELETE FROM " + □',
+      "`${□} loans`",
+      "sql`DELETE FROM ${□} ${◇}`",
+    );
+    check(
+      property(
+        tuple(...FILES.flatMap(() => [tuple(given, name, name), tuple(given, name, name)])),
+        array(tuple(constantFrom(...FILES), name), { minLength: 1, maxLength: 4 }),
+        (values, uses) => {
+          const written = new Map(
+            FILES.map((file, at) => {
+              const others = FILES.filter((each) => each !== file);
+              const own = [0, 1].map((each) => {
+                const [how, one, other] = values[at * 2 + each] ?? ["□", "a0", "a0"];
+                const value = how.replaceAll("□", one).replaceAll("◇", other);
+                return `export const ${file}${each} = ${value};`;
+              });
+              const asked = uses
+                .filter(([from]) => from === file)
+                .map(([, use]) => `db.delete(${use}); pool.query(${use}); run(${use});`);
+              const text = [
+                'import { sql } from "drizzle-orm"; import { books } from "~/library/tables";',
+                ...others.map((each) => `import { ${each}0, ${each}1 } from "./${each}";`),
+                ...own,
+                ...asked,
+              ].join("\n");
+              return [`src/desk/${file}.ts`, text] as const;
+            }),
+          );
+          const read = ORDERS.map((order) => {
+            const tree = Object.fromEntries(
+              order.map((file) => [
+                `src/desk/${file}.ts`,
+                written.get(`src/desk/${file}.ts`) ?? "",
+              ]),
+            );
+            return linesOf(inspected("drizzle", "export {};", { tree }));
+          });
+          expect({ written, read }).toEqual({ written, read: ORDERS.map(() => read[0] ?? []) });
+        },
+      ),
+      { numRuns: 150 },
     );
   });
 });

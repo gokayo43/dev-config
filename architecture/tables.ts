@@ -17,8 +17,7 @@ import {
   type Scope,
   walk,
 } from "./syntax.ts";
-import type { Found } from "./answers.ts";
-import type { Values } from "./values.ts";
+import type { Found, Values } from "./values.ts";
 
 /** What either reader is handed: the files that are judged, opened as it asks for them. */
 export interface Program {
@@ -44,12 +43,16 @@ export interface TableUse {
 /** One part of a Prisma query: a named piece, with the file it is imported from, or one written where it stands. */
 export type Part = { readonly piece: string } | { readonly byHand: string };
 
-/** Where a reader stopped. */
+/** Where a reader stopped, and what it could not tell there. */
 export interface Stopped {
   readonly from: string;
   readonly line: number;
   readonly text: string;
+  readonly lacks: Lack;
 }
+
+/** Which table is meant, which fields a query of the table `of` holds, or where a function is called that takes some. */
+type Lack = "table" | "calls" | { readonly of: string };
 
 export interface TableReading {
   readonly tables: ReadonlySet<string>;
@@ -75,8 +78,12 @@ export class Tally {
     this.uses.push(parts === undefined ? use : { ...use, parts });
   }
 
-  stop({ module, node }: Pick<At, "module" | "node">, text = said(node)): void {
-    this.unread.push({ from: module.file, line: lineAt(module.text, node.start), text });
+  stop(
+    { module, node }: Pick<At, "module" | "node">,
+    text = said(node),
+    lacks: Lack = "table",
+  ): void {
+    this.unread.push({ from: module.file, line: lineAt(module.text, node.start), text, lacks });
   }
 }
 
@@ -193,6 +200,13 @@ export function names(node: Node, around: readonly Node[]): boolean {
       return parent.id === node;
     case "AssignmentPattern":
       return parent.left === node;
+    case "FunctionDeclaration":
+    case "FunctionExpression":
+    case "ArrowFunctionExpression":
+      return parent.body !== node;
+    case "ClassDeclaration":
+    case "ClassExpression":
+      return parent.id === node;
     case "Property":
       return around.at(-2)?.type === "ObjectPattern" || !isRead(node, parent);
     default:

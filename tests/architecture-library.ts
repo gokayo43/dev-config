@@ -13,7 +13,9 @@ const parser = await loadParser();
 
 export const TSCONFIG = `{ "compilerOptions": { "paths": { "~/*": ["./src/*"] } } }`;
 
-export function judged(map: Architecture, tree: Tree): Judgement {
+type Inspected = ReturnType<typeof inspect>;
+
+export function judged(map: Architecture, tree: Tree): Inspected {
   const files: Tree = { "tsconfig.json": TSCONFIG, ...tree };
   const texts = new Map(Object.entries(files).map(([path, text]) => [slashed(path), text]));
   return inspect(parser, map, {
@@ -74,16 +76,34 @@ model Card {
   memberId Int    @unique
   member   Member @relation(fields: [memberId], references: [id])
 }
+model Note {
+  id   Int    @id
+  text String
+}
 `;
 
-/** What one file of another subject does with the library's tables, as \`read books\`, \`write loans\` or \`unread run(books)\`. */
-export function seen(
+interface More {
+  readonly tree?: Tree;
+  readonly tables?: Tables;
+}
+
+/** What one file of another subject does with the library's tables, as `read books`, `write loans` or `unread run(books)`. */
+export const seen = (reader: "drizzle" | "prisma", source: string, more?: More): string[] =>
+  inspected(reader, source, more)
+    .findings.filter(({ from }) => from === "src/desk/sample.ts")
+    .map(({ rule, to }) => `${rule} ${to}`)
+    .toSorted();
+
+/** All that the check answers of that file beside the library. */
+export function inspected(
   reader: "drizzle" | "prisma",
   source: string,
-  more: { readonly tree?: Tree; readonly tables?: Tables } = {},
-): string[] {
+  more: More = {},
+): Inspected {
   const tables =
-    reader === "drizzle" ? ["books", "members", "loans"] : ["Book", "Member", "Loan", "Card"];
+    reader === "drizzle"
+      ? ["books", "members", "loans"]
+      : ["Book", "Member", "Loan", "Card", "Note"];
   const tree: Tree =
     reader === "drizzle"
       ? { "src/library/tables.ts": DRIZZLE_TABLES, "src/library/relations.ts": DRIZZLE_RELATIONS }
@@ -99,8 +119,5 @@ export function seen(
     { ...tree, ...more.tree, "src/desk/sample.ts": source },
   );
   if (judgement.errors.length > 0) throw new Error(JSON.stringify(judgement.errors));
-  return judgement.findings
-    .filter(({ from }) => from === "src/desk/sample.ts")
-    .map(({ rule, to }) => `${rule} ${to}`)
-    .toSorted();
+  return judgement;
 }

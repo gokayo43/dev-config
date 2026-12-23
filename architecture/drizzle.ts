@@ -11,7 +11,7 @@ import { Clients } from "./clients.ts";
 import { type At, boundNames, type Module, type ModuleFacts } from "./facts.ts";
 import { Fields } from "./fields.ts";
 import { mayHoldSql, SqlText } from "./sql-text.ts";
-import { bare, type Binding, isFunction, keyOf, said, calledName } from "./syntax.ts";
+import { bare, keyOf, said, calledName } from "./syntax.ts";
 import {
   type Given,
   givenTo,
@@ -27,8 +27,8 @@ import {
   isKeptAs,
 } from "./tables.ts";
 import { Types } from "./types.ts";
-import type { Found } from "./answers.ts";
-import { moduleOf, type Values } from "./values.ts";
+import { type Found, heldBy, moduleOf, placeOf, type Spot, type Values } from "./values.ts";
+import { markOf, Question } from "./walk.ts";
 import { grouped } from "./walks.ts";
 
 /** Each method that writes, with what may follow it to say that it is a builder's. */
@@ -57,9 +57,15 @@ type Holds =
   | { readonly tables: readonly string[] }
   /** A file taken whole, or a literal, with tables among what it holds. */
   | "collection"
-  /** One of the queries `db.query` offers. */
+  /** A client's `query`, or one of the queries it offers. */
   | "query"
   | undefined;
+
+/** The options of one relational query, or of what it reads by a relation. */
+interface Options {
+  readonly table: string;
+  readonly at: At;
+}
 
 export function readDrizzle(program: Program): TableReading {
   return new Drizzle(program).read();
@@ -71,18 +77,69 @@ class Drizzle {
   readonly #fields: Fields;
   readonly #program: Program;
   readonly #tally = new Tally();
-  readonly #held = new Map<Binding, Holds>();
   readonly #tables = new Set<string>();
   /** The table each name `db.query` offers stands for; more than one where two tables share the name. */
   readonly #queried = new Map<string, Set<string>>();
   readonly #relations = new Map<string, Map<string, string>>();
   readonly #finds: { readonly at: At; readonly call: Call }[] = [];
 
+  /** Which tables something stands for, one for each value it may have. */
+  readonly #isTable: Question<Spot, string>;
+  /** Those it stands for or holds. */
+  readonly #holdsTable: Question<Spot, string>;
+  /** Whether it is a query built under a name, `(…).as("recent")`, for each value it may have. */
+  readonly #isBuilt: Question<At, "yes" | "no">;
+
   constructor(program: Program) {
     this.#program = program;
-    this.#values = program.values;
-    this.#types = new Types(program.values);
-    this.#fields = new Fields(program.values, this.#types);
+    const { values } = program;
+    this.#values = values;
+    this.#types = new Types(values);
+    this.#fields = new Fields(values, this.#types);
+    this.#isTable = new Question<Spot, string>(values.steps, {
+      place: placeOf,
+      work: (on, { tell, pass }) => {
+        for (const found of values.each(on)) {
+          if (!("at" in found)) continue;
+          const table = this.#declared(found.at);
+          if (table !== undefined) tell(table);
+          const original = this.#aliased(found.at);
+          if (original !== undefined) pass(original);
+        }
+      },
+    });
+    this.#holdsTable = new Question<Spot, string>(values.steps, {
+      place: placeOf,
+      work: (on, { tell, pass }) => {
+        for (const table of this.#tablesOf(on)) tell(table);
+        for (const { at } of values.changes(on)) pass(at);
+        for (const found of values.each(on)) {
+          if ("whole" in found) for (const { spot } of values.exports(found.whole)) pass(spot);
+          else if ("at" in found) for (const { at } of heldBy(found.at)) pass(at);
+        }
+      },
+    });
+    this.#isBuilt = new Question<At, "yes" | "no">(values.steps, {
+      place: placeOf,
+      work: (on, { tell, pass }) => {
+        for (const found of values.each(on)) {
+          const { node } = "at" in found ? found.at : on;
+          const callee = node.type === "CallExpression" ? bare(node.callee) : undefined;
+          if (!("at" in found) || callee === undefined) tell("no");
+          else if (
+            callee.type === "MemberExpression" &&
+            keyOf(callee.property, callee.computed) === "as"
+          ) {
+            tell("yes");
+          } else {
+            const fn = values.follow({ ...found.at, node: callee });
+            const answers = "at" in fn ? values.returned(fn.at) : [];
+            for (const each of answers) pass(each);
+            if (answers.length === 0) tell("no");
+          }
+        }
+      },
+    });
   }
 
   read(): TableReading {
@@ -91,6 +148,7 @@ class Drizzle {
     const texts = new SqlText(this.#values, this.#tally, {
       tablesOf: (at) => this.#tablesOf(at),
       clients,
+      types: this.#types,
       functions: this.#program.sql,
     });
     visitEach(this.#values, modules, (at, around) => {
@@ -104,7 +162,7 @@ class Drizzle {
       uses: this.#tally.uses,
       unread: this.#tally.unread,
       handsOut: (file) =>
-        new Set(this.#exportsOf(file).flatMap(({ found }) => this.#tablesWithin(found))),
+        new Set(this.#values.exports(file).flatMap(({ spot }) => this.#tablesWithin(spot))),
     };
   }
 
@@ -123,11 +181,28 @@ class Drizzle {
       .filter((module) => module !== undefined);
   }
 
-  /** Whether a value may be a client's `query`, or one of the queries in it. */
-  #isQuery(found: Found): boolean {
-    if (!("at" in found) && !("binding" in found)) return false;
-    const path = "at" in found ? this.#path(found.at) : (found.binding.path ?? []);
-    return path.slice(-2).includes("query");
+  /**
+   * What stands at a client's `query`: the whole of it, or the key one of its
+   * queries is taken by. The last two keys say so, those written there or those
+   * a name was taken apart by. With `clients`, `query` is that of a known client.
+   */
+  #queriesAt(spot: Spot, clients?: Clients): readonly ("whole" | { readonly one: string })[] {
+    return this.#values.each(spot).flatMap((found): ("whole" | { readonly one: string })[] => {
+      const { key, of } = takenBy(found) ?? {};
+      if (key === undefined || of === undefined) return [];
+      if (key === "query" && this.#isClient(found, of, clients)) return ["whole"];
+      const isOne =
+        typeof of === "string"
+          ? of === "query"
+          : this.#values.each(of).some((owner) => takenBy(owner)?.key === "query");
+      return isOne ? [{ one: key }] : [];
+    });
+  }
+
+  #isClient(found: Found, of: At | string, clients: Clients | undefined): boolean {
+    if (clients === undefined) return true;
+    if ("binding" in found) return clients.holds(found);
+    return typeof of !== "string" && clients.is(of);
   }
 
   /** Every file that exports a table, its own or one it hands on, or a client's `query`; each table is then a name of `db.query`. */
@@ -144,22 +219,18 @@ class Drizzle {
         .map(([file]) => file),
     );
     for (const file of seen) {
-      for (const { name, found } of this.#exportsOf(file)) {
-        const tables = this.#tablesIn(found);
+      for (const { name, spot } of this.#values.exports(file)) {
+        const tables = this.#tablesOf(spot);
         if (tables.length > 0) {
           this.#queried.set(name, new Set([...(this.#queried.get(name) ?? []), ...tables]));
         }
-        if (this.#tablesWithin(found).length > 0 || this.#isQuery(found)) handing.add(file);
+        if (this.#tablesWithin(spot).length > 0 || this.#queriesAt(spot).length > 0) {
+          handing.add(file);
+        }
       }
       if (handing.has(file)) for (const each of importers.get(file) ?? []) seen.add(each);
     }
     return handing;
-  }
-
-  #exportsOf(file: string): { readonly name: string; readonly found: Found }[] {
-    return this.#values.graph
-      .exported(file)
-      .flatMap((name) => this.#values.exported(file, name).map((found) => ({ name, found })));
   }
 
   #isLibrary(at: At, name?: string): boolean {
@@ -179,84 +250,30 @@ class Drizzle {
     return name === undefined ? undefined : keyOf(name, true);
   }
 
-  #tablesIn(found: Found): string[] {
-    if (!("at" in found) || found.at.node.type !== "CallExpression") return [];
-    const declared = this.#declared(found.at);
-    if (declared !== undefined) return [declared];
-    const { callee, arguments: given } = found.at.node;
-    const [first] = given;
-    return first !== undefined && this.#isAlias({ ...found.at, node: callee })
-      ? this.#tablesOf({ ...found.at, node: first })
-      : [];
+  /** The table an `alias(…)` gives another name. */
+  #aliased({ node, ...at }: At): At | undefined {
+    const [first] = node.type === "CallExpression" ? node.arguments : [];
+    if (node.type !== "CallExpression" || first === undefined) return undefined;
+    const callee = { ...at, node: node.callee };
+    const isAlias = this.#isLibrary(callee, "alias") || this.#isLibrary(callee, "aliasedTable");
+    return isAlias ? { ...at, node: first } : undefined;
   }
 
-  #isAlias(callee: At): boolean {
-    return this.#isLibrary(callee, "alias") || this.#isLibrary(callee, "aliasedTable");
+  #tablesOf(spot: Spot): readonly string[] {
+    return this.#isTable.ask(spot);
   }
 
-  /** The tables an expression stands for, one for each side of a condition. */
-  #tablesOf(at: At): string[] {
-    return [...new Set(this.#values.each(at).flatMap((found) => this.#tablesIn(found)))];
-  }
-
-  /** The table something is, or the tables a file taken whole, or a literal, holds. */
-  #tablesWithin(found: Found, seen: ReadonlySet<unknown> = new Set()): string[] {
-    const tables = this.#tablesIn(found);
-    if (tables.length > 0) return tables;
-    const key = "whole" in found ? found.whole : "at" in found ? found.at.node : undefined;
-    if (key === undefined || seen.has(key)) return [];
-    const within = (each: Found): string[] => this.#tablesWithin(each, new Set([...seen, key]));
-    if ("whole" in found) return this.#exportsOf(found.whole).flatMap((each) => within(each.found));
-    const own = "at" in found ? literalParts(found.at.node) : [];
-    const later = this.#values.changes(found).map(({ at }) => at);
-    const at = "at" in found ? found.at : undefined;
-    return [...own.flatMap((node) => (at === undefined ? [] : [{ ...at, node }])), ...later]
-      .flatMap((each) => this.#values.each(each))
-      .flatMap(within);
+  #tablesWithin(spot: Spot): readonly string[] {
+    return this.#holdsTable.ask(spot);
   }
 
   #holds(at: At): Holds {
-    const node = bare(at.node);
-    const binding = node.type === "Identifier" ? at.scope.find(node.name) : undefined;
-    if (binding === undefined) return this.#heldBy(at);
-    if (this.#held.has(binding)) return this.#held.get(binding);
-    const holds = this.#heldBy(at);
-    this.#held.set(binding, holds);
-    return holds;
-  }
-
-  #heldBy(at: At): Holds {
     const tables = this.#tablesOf(at);
     if (tables.length > 0) return { tables };
-    if (this.#path(at).at(-2) === "query") return "query";
-    const isCollection = this.#values
-      .each(at)
-      .some((found) => this.#tablesWithin(found).length > 0);
-    return isCollection ? "collection" : undefined;
-  }
-
-  /** The keys that lead to an expression, through the constants it is taken apart into: `db.query.books` is `query`, `books`. */
-  #path({ node: written, ...at }: At, depth = 0): string[] {
-    const node = bare(written);
-    if (depth > 16) return [];
-    if (node.type === "MemberExpression") {
-      return [
-        ...this.#path({ ...at, node: node.object }, depth + 1),
-        keyOf(node.property, node.computed) ?? "",
-      ];
+    if (this.#queriesAt(at).some((each) => each !== "whole" && this.#queried.has(each.one))) {
+      return "query";
     }
-    if (node.type !== "Identifier") return [];
-    const found = this.#values.follow({ ...at, node });
-    if ("at" in found) return found.at.node === node ? [] : this.#path(found.at, depth + 1);
-    if (!("binding" in found)) return [];
-    // What a name was taken out of may be no more than its keys.
-    const { binding, module } = found;
-    const isOne = binding.kind === "const" || binding.kind === "variable";
-    if (!isOne || binding.value === undefined || binding.path === undefined) return [];
-    return [
-      ...this.#path({ module, scope: binding.scope, node: binding.value }, depth + 1),
-      ...binding.path,
-    ];
+    return this.#tablesWithin(at).length > 0 ? "collection" : undefined;
   }
 
   #visit(at: At, around: readonly Node[], clients: Clients, texts: SqlText): void {
@@ -265,7 +282,7 @@ class Drizzle {
       case "Identifier":
       case "ThisExpression":
         if (names(node, around)) return;
-        this.#mention(at, this.#holds(at) ?? this.#queriesOf(at, clients), around);
+        this.#mention(at, this.#holds(at) ?? this.#holdsQueries(at, clients), around);
         return;
       case "ImportExpression":
         this.#mention(at, this.#holds(at), around);
@@ -280,18 +297,8 @@ class Drizzle {
     }
   }
 
-  /** Whether a name stands for a client's `query`. */
-  #queriesOf(at: At, clients: Clients): Holds {
-    const isQueries = this.#values.each(at).some((found) => {
-      if ("binding" in found) {
-        const { binding, module } = found;
-        return binding.path?.at(-1) === "query" && clients.holds(binding, module);
-      }
-      if (!("at" in found) || found.at.node.type !== "MemberExpression") return false;
-      const { object, property, computed } = found.at.node;
-      return keyOf(property, computed) === "query" && clients.is({ ...found.at, node: object });
-    });
-    return isQueries ? "query" : undefined;
+  #holdsQueries(at: At, clients: Clients): Holds {
+    return this.#queriesAt(at, clients).includes("whole") ? "query" : undefined;
   }
 
   #member(at: At, node: Member, around: readonly Node[], clients: Clients): void {
@@ -300,7 +307,9 @@ class Drizzle {
       if (this.#holds(object) !== "collection") return;
       const holds = this.#holds(at);
       const key = keyOf(node.property, node.computed);
-      const isLost = this.#values.each(at).some((each) => "at" in each && each.at.node === node);
+      const isLost = this.#values
+        .each(at)
+        .some((each) => "at" in each && placeOf(each.at) === placeOf(at));
       if (holds !== undefined) this.#mention(at, holds, around);
       // A method of a list, a key worked out as the program runs or one the text does not show may hand out any of them.
       else if (isLost && key !== "length") this.#tally.stop(at);
@@ -313,13 +322,14 @@ class Drizzle {
   #ofQuery(at: At, node: Member, around: readonly Node[], clients: Clients): void {
     const object = { ...at, node: node.object };
     const key = keyOf(node.property, node.computed);
-    const path = this.#path(object);
-    if (path.at(-1) === "query") {
+    const queries = this.#queriesAt(object);
+    if (queries.includes("whole")) {
       this.#queries(at, node, key, around, clients);
       return;
     }
     const isFinder =
-      path.at(-2) === "query" && FINDERS.has(key ?? "") && this.#queried.has(path.at(-1) ?? "");
+      FINDERS.has(key ?? "") &&
+      queries.some((each) => each !== "whole" && this.#queried.has(each.one));
     if (!isFinder && (key !== "query" || !clients.is(object))) return;
     const { parent, child, depth } = standing(node, around);
     const isCalled = parent?.type === "CallExpression" && parent.callee === child;
@@ -359,9 +369,7 @@ class Drizzle {
   ): void {
     if (key === undefined) {
       const isFound = chained(node, around).some((each) => FINDERS.has(each));
-      const owner = bare(node.object);
-      const isAsked =
-        owner.type === "MemberExpression" && clients.is({ ...at, node: owner.object });
+      const isAsked = this.#queriesAt({ ...at, node: node.object }, clients).includes("whole");
       if (this.#queried.size > 0 && (isFound || isAsked)) this.#tally.stop(at);
       return;
     }
@@ -483,16 +491,11 @@ class Drizzle {
     return boundNames(parent.id).every((name) => {
       const binding = at.scope.find(name);
       if (binding?.path === undefined) return false;
-      if (holds === "query") {
-        const { scope, value, path } = binding;
-        // One of the queries, and no method of one.
-        return (
-          value !== undefined &&
-          [...this.#path({ module: at.module, scope, node: value }), ...path].at(-2) === "query"
-        );
-      }
+      const named = { binding, module: at.module };
+      // One of the queries, and no method of one.
+      if (holds === "query") return this.#queriesAt(named).some((each) => each !== "whole");
       return this.#values
-        .named({ binding, module: at.module })
+        .each(named)
         .every((each) => !("binding" in each) || each.binding !== binding);
     });
   }
@@ -529,7 +532,7 @@ class Drizzle {
         if (name === undefined) this.#tally.stop(at);
         else this.#tables.add(name);
       }
-      const tables = this.#tablesIn({ at, names: [] });
+      const tables = this.#tablesOf(at);
       if (tables.length > 0) this.#mention(at, { tables }, around);
       return;
     }
@@ -560,21 +563,8 @@ class Drizzle {
   /** A builder's method given something the text does not say is a table. */
   #built(at: At, name: string, table: At, texts: SqlText): void {
     if (this.#tablesOf(table).length > 0 || texts.table(table)) return;
-    const isKnown = this.#values.each(table).every((found) => this.#isQueryValue(found));
-    if (!isKnown) this.#tally.stop(at, `${name}(${said(table.node)})`);
-  }
-
-  /** A query under a name, `(…).as("recent")`, which is read where it is built. */
-  #isQueryValue(found: Found, depth = 0): boolean {
-    if (!("at" in found) || found.at.node.type !== "CallExpression" || depth > 4) return false;
-    const callee = bare(found.at.node.callee);
-    if (callee.type === "MemberExpression" && keyOf(callee.property, callee.computed) === "as") {
-      return true;
-    }
-    const fn = this.#values.follow({ ...found.at, node: callee });
-    if (!("at" in fn) || !isFunction(fn.at.node)) return false;
-    const answers = this.#values.returned(fn.at).flatMap((answer) => this.#values.each(answer));
-    return answers.length > 0 && answers.every((answer) => this.#isQueryValue(answer, depth + 1));
+    if (this.#isBuilt.ask(table).includes("no"))
+      this.#tally.stop(at, `${name}(${said(table.node)})`);
   }
 
   /** Whether a chain of calls begins with `select`: `Array.from` and its like begin with none. */
@@ -614,37 +604,64 @@ class Drizzle {
   #find(at: At, call: Call): void {
     const callee = bare(call.callee);
     if (callee.type !== "MemberExpression") return;
-    const path = this.#path({ ...at, node: callee.object });
-    const tables = path.at(-2) === "query" ? this.#queried.get(path.at(-1) ?? "") : undefined;
-    const [table] = tables ?? [];
+    const [table] = this.#queriesAt({ ...at, node: callee.object }).flatMap((each) =>
+      each === "whole" ? [] : [...(this.#queried.get(each.one) ?? [])],
+    );
     if (table === undefined) {
       this.#tally.stop(at, said(callee));
       return;
     }
     this.#tally.use(at, table, "read");
     const [options] = call.arguments;
-    if (options !== undefined) this.#options(at, table, { ...at, node: options });
+    if (options === undefined) return;
+    new Question<Options, never>(this.#values.steps, {
+      place: (on) => `${on.table} ${markOf(placeOf(on.at))}`,
+      work: (on, { pass }) => {
+        this.#options(at, on, pass);
+      },
+    }).ask({ table, at: { ...at, node: options } });
   }
 
-  #options(from: At, table: string, options: At): void {
-    const { fields, lost } = this.#fields.of(options);
+  #options(from: At, { table, at }: Options, pass: (on: Options) => void): void {
+    const lacks = { of: table };
+    const { fields, lost } = this.#fields.of(at);
     for (const { text, keys } of lost) {
-      if (keys === undefined || keys.has("with")) this.#tally.stop(from, text);
+      if (keys === undefined || keys.has("with")) this.#tally.stop(from, text, lacks);
     }
     for (const { key, value } of fields) {
       if (key !== "with") continue;
       const relations = this.#fields.of(value);
-      for (const { text } of relations.lost) this.#tally.stop(from, `with ${text} of ${table}`);
+      for (const { text } of relations.lost) {
+        this.#tally.stop(from, `with ${text} of ${table}`, lacks);
+      }
       for (const each of relations.fields) {
         const target = this.#relations.get(table)?.get(each.key);
-        if (target === undefined) this.#tally.stop(from, `with ${each.key} of ${table}`);
-        else {
+        if (target === undefined) {
+          this.#tally.stop(from, `with ${each.key} of ${table}`, lacks);
+        } else {
           this.#tally.use(from, target, "read");
-          this.#options(from, target, each.value);
+          pass({ table: target, at: each.value });
         }
       }
     }
   }
+}
+
+/** The key a value is taken by, and what it is taken of: an expression, or the key before it. */
+function takenBy(
+  found: Found,
+): { readonly key: string | undefined; readonly of: At | string } | undefined {
+  if ("at" in found && found.at.node.type === "MemberExpression") {
+    const { object, property, computed } = found.at.node;
+    return { key: keyOf(property, computed), of: { ...found.at, node: object } };
+  }
+  if (!("binding" in found)) return undefined;
+  const { path = [], scope, value } = found.binding;
+  const isOnly = path.length === 1 && value !== undefined;
+  return {
+    key: path.at(-1),
+    of: isOnly ? { module: found.module, scope, node: value } : (path.at(-2) ?? ""),
+  };
 }
 
 /** The words a file uses that this reader looks for. */
@@ -666,17 +683,6 @@ function methodOf({ call, argument, keys }: Given): TableUse["does"] | undefined
   const name = keyOf(callee.property, callee.computed) ?? "";
   if (WRITES.has(name)) return "write";
   return name === "from" || name === "$count" || JOINS.has(name) ? "read" : undefined;
-}
-
-/** What a literal holds, each part by itself. */
-function literalParts(node: Node): Node[] {
-  const held =
-    node.type === "ObjectExpression"
-      ? node.properties.map((each) => (each.type === "SpreadElement" ? each : each.value))
-      : node.type === "ArrayExpression"
-        ? node.elements.filter((each) => each !== null)
-        : [];
-  return held.map((each) => (each.type === "SpreadElement" ? each.argument : each));
 }
 
 /** The names taken one after another of what is written here: `values`, `returning` for `insert(…).values(…).returning()`. */

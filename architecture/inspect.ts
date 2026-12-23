@@ -10,6 +10,7 @@ import { readPrisma } from "./prisma.ts";
 import { type Parser, Unable } from "./syntax.ts";
 import type { Program, TableReading } from "./tables.ts";
 import { Values } from "./values.ts";
+import type { Steps } from "./walk.ts";
 
 export interface Repository {
   /** Every file git tracks, as a path from the repository's root. */
@@ -17,7 +18,12 @@ export interface Repository {
   readonly read: (path: string) => string;
 }
 
-export function inspect(parser: Parser, map: Architecture, repository: Repository): Judgement {
+/** What the check refuses, and the steps its walks over values took to say so. */
+export function inspect(
+  parser: Parser,
+  map: Architecture,
+  repository: Repository,
+): Judgement & { readonly steps: number } {
   const files = repository.files.map(slashed);
   const all = new Set(files);
   const sources = files.filter(isSource);
@@ -31,8 +37,9 @@ export function inspect(parser: Parser, map: Architecture, repository: Repositor
   const modules = new Map<string, ModuleFacts>();
   const unparsed: string[] = [];
   const held = new Map<string, Module>();
+  const steps: Steps = { taken: 0 };
   for (const [file, text] of texts) {
-    const found = opened(parser, file, text);
+    const found = opened(parser, file, text, steps);
     if (found === undefined) {
       unparsed.push(file);
       continue;
@@ -45,7 +52,7 @@ export function inspect(parser: Parser, map: Architecture, repository: Repositor
     all.has(path) ? repository.read(path) : undefined;
   const resolve = resolver(parser, slashed(map.tsconfig ?? "tsconfig.json"), all, read);
   const graph = graphOf(modules, resolve);
-  const values = new Values(parser, graph, (file) => held.get(file));
+  const values = new Values(parser, graph, steps, (file) => held.get(file));
   const tables = readTables(map, files, repository, {
     values,
     facts: modules,
@@ -63,6 +70,7 @@ export function inspect(parser: Parser, map: Architecture, repository: Repositor
   const judgement = judge({ map, places, modules, graph, tables, stores, unparsed });
   return {
     ...judgement,
+    steps: steps.taken,
     errors: [...mapErrors(map, files), ...errors, ...judgement.errors],
   };
 }

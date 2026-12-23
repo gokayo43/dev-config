@@ -170,7 +170,7 @@ test("a map and a file list written with Windows' separators give the same verdi
           title: "Loans",
           paths: [path("src/loans/")],
           uses: [],
-          tables: ["Loan", "Member", "Card", "Book"],
+          tables: ["Loan", "Member", "Card", "Book", "Note"],
         },
         desk: {
           title: "Desk",

@@ -5,17 +5,27 @@
 import type { Node } from "oxc-parser";
 
 import { type At, boundNames, type Module } from "./facts.ts";
-import { bare, calledName, type Binding, isFunction, keyOf, scopeWithin } from "./syntax.ts";
-import type { Types, Typing } from "./types.ts";
-import type { Found } from "./answers.ts";
-import type { Values } from "./values.ts";
+import {
+  bare,
+  calledName,
+  type Binding,
+  isClass,
+  isFunction,
+  keyOf,
+  scopeWithin,
+  unwrapped,
+} from "./syntax.ts";
+import { placeWritten, type Types, type Typing } from "./types.ts";
+import { type Found, type Named, placeOf, type Values } from "./values.ts";
+import { type Asked, markOf, Question } from "./walk.ts";
 
 const NAMES = "prisma|tx|trx|db|database|client|orm";
-const CLIENT = new RegExp(`^(?:get|use|create|make)?(?:${NAMES})$`, "i");
+const CLIENT = new RegExp(`^#?(?:get|use|create|make)?(?:${NAMES})$`, "i");
 /** What runs SQL and holds no table: a pool, or one connection of it. */
-const RUNNER = new RegExp(`^(?:get|use|create|make)?(?:${NAMES}|pool|conn|connection)$`, "i");
+const RUNNER = new RegExp(`^#?(?:get|use|create|make)?(?:${NAMES}|pool|conn|connection)$`, "i");
 const CLIENT_TYPE = /(?:Prisma|Transaction|Tx|Db)\w*Client\b|\bMySql\w*(?:Database|Transaction)\b/;
 const RUNNER_TYPE = /\b(?:Pool|Connection)\b|\bPoolConnection\b/;
+const TRANSACTIONS: ReadonlySet<string> = new Set(["$transaction", "transaction"]);
 
 /** Whether a name is one a client goes by where nothing else tells. */
 export const isClientName = (name: string): boolean => CLIENT.test(name);
@@ -23,135 +33,208 @@ export const isClientName = (name: string): boolean => CLIENT.test(name);
 /** What is asked for: a client that offers the tables, or anything that runs SQL. */
 type Wanted = "client" | "runner";
 
+type On = { readonly wanted: Wanted } & (
+  | { readonly at: At }
+  /** Whether what a class makes is one. */
+  | { readonly madeBy: At }
+);
+
+/** That it is one, or that the text does not say, by each name it goes by; of a value that is none nothing is said. */
+type Answer = { readonly isClient: true } | { readonly name: string };
+
+/** What is done with a value of which only the names are known. */
+type Unsaid = (...names: readonly (string | undefined)[]) => void;
+type Told = Pick<Asked<On, Answer>, "tell" | "pass"> & { readonly unsaid: Unsaid };
+
 export class Clients {
   readonly #values: Values;
   readonly #types: Types;
   /** What the first parameter of every function a `$transaction` calls binds: the client, or what is taken out of it. */
   readonly #handed = new Set<Binding>();
+  readonly #question: Question<On, Answer>;
 
   constructor(values: Values, types: Types, modules: readonly Module[]) {
     this.#values = values;
     this.#types = types;
+    this.#question = new Question<On, Answer>(values.steps, {
+      place: (on) =>
+        "at" in on
+          ? `${on.wanted} ${markOf(placeWritten(on.at))}`
+          : `${on.wanted} of ${markOf(placeOf(on.madeBy))}`,
+      same: (answer) => ("name" in answer ? answer.name : `is ${answer.isClient}`),
+      work: (on, { tell, pass }) => {
+        if ("madeBy" in on) {
+          this.#class(on.madeBy, on.wanted, { tell, pass });
+          return;
+        }
+        const { at, wanted } = on;
+        const unsaid: Unsaid = (...more) => {
+          const ways = values.names(at).map(({ binding }) => binding.path?.at(-1) ?? binding.name);
+          for (const name of [calledName(at.node, at.scope), ...ways, ...more]) {
+            if (name !== undefined) tell({ name });
+          }
+        };
+        if (unwrapped(at.node) !== undefined)
+          this.#said(this.#types.of(at), wanted, { tell, pass });
+        for (const found of values.each(at)) this.#value(found, wanted, { tell, pass, unsaid });
+      },
+    });
     for (const module of modules) {
       for (const each of module.transactions) {
-        const found = values.follow({ module, ...each });
-        if (!("at" in found) || !isFunction(found.at.node)) continue;
-        const [first] = found.at.node.params;
-        const names = first === undefined ? [] : boundNames(first);
-        for (const name of names) {
-          const binding = scopeWithin(found.at.node, found.at.scope).find(name);
-          if (binding !== undefined) this.#handed.add(binding);
-        }
+        for (const found of values.each({ module, ...each })) this.#hands(found);
       }
     }
   }
 
-  is(at: At, wanted: Wanted = "client", depth = 0): boolean {
-    return (
-      depth < DEEPEST && this.#values.each(at).some((found) => this.#says(found, at, wanted, depth))
-    );
+  /** Notes the names a function of a transaction gives the client it is called with. */
+  #hands(found: Found): void {
+    if (!("at" in found) || !isFunction(found.at.node)) return;
+    const { node, scope } = found.at;
+    const [first] = node.params;
+    for (const name of first === undefined ? [] : boundNames(first)) {
+      const binding = scopeWithin(node, scope).find(name);
+      if (binding !== undefined) this.#handed.add(binding);
+    }
+  }
+
+  is(at: At, wanted: Wanted = "client"): boolean {
+    const names = wanted === "client" ? CLIENT : RUNNER;
+    return this.#question
+      .ask({ at, wanted })
+      .some((each) => ("name" in each ? names.test(each.name) : each.isClient));
   }
 
   /** Whether a name was taken out of a client: `const { loan } = prisma`, `async ({ loan }) => …`. */
-  holds(binding: Binding, module: Module): boolean {
+  holds(named: Named): boolean {
+    const { binding, module } = named;
     const { path, scope, value, within } = binding;
     const owner = path?.at(-2);
     if (owner !== undefined && CLIENT.test(owner)) return true;
     if (path?.length !== 1) return false;
     if (value !== undefined && this.is({ module, scope, node: value })) return true;
     if (this.#handed.has(binding)) return true;
-    return within !== undefined && this.#typed({ type: within, module }, "client") === true;
+    if (within === undefined) return false;
+    return this.#types.of({ type: within, module, scope }).some((each) => isTyped(each, "client"));
   }
 
-  #says(found: Found, asked: At, wanted: Wanted, depth: number): boolean {
-    const isNamed = (name: string | undefined): boolean =>
-      (wanted === "client" ? CLIENT : RUNNER).test(name ?? "");
-    if ("whole" in found) return false;
-    if ("package" in found || "global" in found) return isNamed(nameOf(asked.node));
-    if ("binding" in found) {
+  #value(found: Found, wanted: Wanted, told: Told): void {
+    const { tell, pass, unsaid } = told;
+    if ("whole" in found) return;
+    if ("package" in found) unsaid(found.name.split(".").at(-1));
+    else if ("global" in found) unsaid();
+    else if ("binding" in found) {
       const { binding, module } = found;
-      if (this.#handed.has(binding) && binding.path?.length !== 1) return true;
-      if (binding.isRest === true && binding.value !== undefined) {
-        return this.is({ module, scope: binding.scope, node: binding.value }, wanted, depth + 1);
+      const { value, scope, isRest, path } = binding;
+      if (this.#handed.has(binding) && path?.length !== 1) tell({ isClient: true });
+      else if (isRest === true && value !== undefined) {
+        pass({ at: { module, scope, node: value }, wanted });
+      } else this.#typed(found, wanted, told);
+    } else {
+      const { at } = found;
+      const { node } = at;
+      if (isClass(node)) pass({ madeBy: at, wanted });
+      else if (node.type === "NewExpression")
+        pass({ madeBy: { ...at, node: node.callee }, wanted });
+      else if (node.type === "CallExpression") this.#call(at, node, wanted, told);
+      else if (node.type === "YieldExpression") {
+        unsaid(node.argument === null ? undefined : calledName(node.argument, at.scope));
+      } else if (node.type === "MemberExpression") {
+        const isPool = keyOf(node.property, node.computed) === "$client" && wanted === "runner";
+        // `db.$client` is the pool a client of Drizzle's was made of.
+        if (isPool) pass({ at: { ...at, node: node.object }, wanted: "client" });
+        else this.#typed(at, wanted, told);
       }
-      const typing = this.#types.ofName(binding, module);
-      return this.#typed(typing, wanted) ?? isNamed(binding.path?.at(-1) ?? binding.name);
     }
-    const { node } = found.at;
-    if (node.type === "NewExpression") {
-      return this.#isClass({ ...found.at, node: node.callee }, depth);
-    }
-    if (node.type === "MemberExpression") {
-      return this.#typed(this.#types.of(found.at), wanted) ?? isNamed(nameOf(node));
-    }
-    return (
-      node.type === "CallExpression" &&
-      this.#answers({ ...found.at, node: node.callee }, wanted, depth)
-    );
   }
 
-  /** Whether a call of `callee` answers with a client. */
-  #answers(callee: At, wanted: Wanted, depth: number): boolean {
-    const node = bare(callee.node);
-    if (node.type === "MemberExpression" && keyOf(node.property, node.computed) === "$extends") {
-      return this.is({ ...callee, node: node.object }, wanted, depth + 1);
+  /** What a call answers with: a client where the text says so, and what nothing says where it does not. */
+  #call(at: At, call: Extract<Node, { type: "CallExpression" }>, wanted: Wanted, told: Told): void {
+    const { tell, pass } = told;
+    const callee = bare(call.callee);
+    if (callee.type === "MemberExpression") {
+      const method = keyOf(callee.property, callee.computed);
+      const isPool = method === "promise" && wanted === "runner";
+      if (method === "$extends" || isPool) {
+        pass({ at: { ...at, node: callee.object }, wanted: isPool ? wanted : "client" });
+        return;
+      }
     }
-    const found = this.#values.follow(callee);
-    if ("package" in found && found.name === "drizzle") return true;
-    const answers = "at" in found ? this.#values.returned(found.at) : [];
-    if (answers.length > 0) return answers.some((answer) => this.is(answer, wanted, depth + 1));
-    return (wanted === "client" ? CLIENT : RUNNER).test(calledName(node, callee.scope) ?? "");
+    for (const made of this.#values.each({ ...at, node: callee })) {
+      const answers = "at" in made ? this.#values.returned(made.at) : [];
+      for (const answer of answers) pass({ at: answer, wanted });
+      if (answers.length > 0) continue;
+      if ("package" in made && made.name === "drizzle") tell({ isClient: true });
+      else {
+        const [first] = call.arguments;
+        const asked = first === undefined ? undefined : keyOf(first, true);
+        this.#typed(at, wanted, told, calledName(callee, at.scope), asked);
+      }
+    }
   }
 
-  #isClass(at: At, depth: number): boolean {
-    if (depth > DEEPEST) return false;
-    return this.#values.each(at).some((found) => {
-      if ("package" in found) return found.name.endsWith("PrismaClient");
+  #class(at: At, wanted: Wanted, { tell, pass }: Pick<Told, "tell" | "pass">): void {
+    for (const found of this.#values.each(at)) {
+      if ("at" in found) {
+        const { node } = found.at;
+        const above = isClass(node) ? node.superClass : null;
+        if (above !== null) pass({ madeBy: { ...found.at, node: above }, wanted });
+        continue;
+      }
+      if ("whole" in found || "binding" in found) continue;
+      const name = "package" in found ? found.name : found.global;
       // A client that is generated is in no file git tracks, so its name is all there is.
-      if ("global" in found) return found.global.endsWith("PrismaClient");
-      if (!("at" in found) || !("superClass" in found.at.node)) return false;
-      const { superClass } = found.at.node;
-      return superClass !== null && this.#isClass({ ...found.at, node: superClass }, depth + 1);
-    });
+      if (name.endsWith("PrismaClient")) tell({ isClient: true });
+      else if ("package" in found && wanted === "runner") tell({ name });
+    }
   }
 
-  /** What an annotation says; nothing where it names a type out of sight. */
-  #typed(typing: Typing | undefined, wanted: Wanted, depth = 0): boolean | undefined {
-    if (typing === undefined || depth > DEEPEST) return undefined;
-    const { type, module } = typing;
-    const text = module.text.slice(type.start, headOf(type));
-    if (CLIENT_TYPE.test(text) || (wanted === "runner" && RUNNER_TYPE.test(text))) return true;
-    if (type.type === "TSTypeReference" && type.typeName.type === "Identifier") {
-      const declared = this.#types.declared(module, type.typeName.name);
-      return this.#typed(declared, wanted, depth + 1);
+  /** What an annotation says; the names tell where it says nothing, or names a type out of sight. */
+  #typed(
+    on: At | Named,
+    wanted: Wanted,
+    told: Told,
+    ...names: readonly (string | undefined)[]
+  ): void {
+    const typings = this.#types.of(on);
+    this.#said(typings, wanted, told);
+    const isSaid = typings.every(
+      ({ type, value, isAlias, isHeld }) =>
+        value !== undefined || isAlias === true || isHeld === true || KNOWN.test(type.type),
+    );
+    if (typings.length === 0 || !isSaid) told.unsaid(...names);
+  }
+
+  /** What types say of a value: that it is a client, or the same as another value. */
+  #said(
+    typings: readonly Typing[],
+    wanted: Wanted,
+    { tell, pass }: Pick<Told, "tell" | "pass">,
+  ): void {
+    if (typings.some((each) => isTyped(each, wanted))) {
+      tell({ isClient: true });
+      return;
     }
-    if (type.type === "TSUnionType") {
-      const sides = type.types.map((each) =>
-        this.#typed({ type: each, module }, wanted, depth + 1),
-      );
-      if (sides.includes(true)) return true;
-      return sides.every((each) => each === false) ? false : undefined;
+    for (const { value } of typings) if (value !== undefined) pass({ at: value, wanted });
+    // `Parameters<Parameters<typeof db.transaction>[0]>[0]`, what a transaction hands to its work.
+    const handed = typings.map((each) => each.of?.of?.value).filter((each) => each !== undefined);
+    for (const { node, ...at } of handed) {
+      const isWork =
+        node.type === "MemberExpression" &&
+        TRANSACTIONS.has(keyOf(node.property, node.computed) ?? "");
+      if (isWork) pass({ at: { ...at, node: node.object }, wanted: "client" });
     }
-    return KNOWN.test(type.type) ? false : undefined;
   }
 }
 
-const DEEPEST = 8;
-
 /** Types that say what a value holds, so that a value of one is no client by its name. */
 const KNOWN =
-  /^(?:TS(?:String|Number|Boolean|Null|Undefined|Void|BigInt|Symbol|Never)Keyword|TSLiteralType|TSArrayType|TSTypeLiteral|TSInterfaceDeclaration|Class\w+)$/;
+  /^(?:TS(?:String|Number|Boolean|Null|Undefined|Void|BigInt|Symbol|Never)Keyword|TSLiteralType|TSTypeLiteral|TSInterfaceDeclaration|TSFunctionType|TSMethodSignature|Class\w+|Function\w+|ArrowFunctionExpression|ObjectExpression)$/;
 
-/** Where what a type says of itself ends: a class or an interface before its members. */
-const headOf = (type: Node): number =>
-  type.type === "TSInterfaceDeclaration" ||
-  type.type === "ClassDeclaration" ||
-  type.type === "ClassExpression"
-    ? type.body.start
-    : type.end;
-
-function nameOf(written: Node): string | undefined {
-  const node = bare(written);
-  if (node.type === "Identifier") return node.name;
-  return node.type === "MemberExpression" ? keyOf(node.property, node.computed) : undefined;
+/** Whether a type is a client's by the name it is written with. */
+function isTyped({ type, module }: Typing, wanted: Wanted): boolean {
+  const hasMembers = type.type === "TSInterfaceDeclaration" || isClass(type);
+  // Of a class or an interface what stands before its members, the names of what it extends among it.
+  const end = hasMembers ? type.body.start : type.end;
+  const text = hasMembers || !KNOWN.test(type.type) ? module.text.slice(type.start, end) : "";
+  return CLIENT_TYPE.test(text) || (wanted === "runner" && RUNNER_TYPE.test(text));
 }

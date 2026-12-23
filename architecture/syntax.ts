@@ -103,6 +103,9 @@ type Change =
 export type Class = Extract<Node, { type: "ClassDeclaration" | "ClassExpression" }>;
 export type Call = Extract<Node, { type: "CallExpression" | "NewExpression" }>;
 
+export const isClass = (node: Node): node is Class =>
+  node.type === "ClassDeclaration" || node.type === "ClassExpression";
+
 export class Scope {
   readonly names = new Map<string, Binding>();
   readonly parent: Scope | undefined;
@@ -206,8 +209,9 @@ function bindPattern(scope: Scope, node: Node, declared: Declared): void {
   }
 }
 
-/** The name a property, a member or a key spells, where it spells one. */
+/** The name a property, a member or a key spells, where it spells one; a private one's begins with `#`. */
 export function keyOf(key: Node, computed: boolean): string | undefined {
+  if (key.type === "PrivateIdentifier") return `#${key.name}`;
   if (key.type === "Literal" && typeof key.value === "string") return key.value;
   if (key.type === "TemplateLiteral" && key.expressions.length === 0) {
     return key.quasis[0]?.value.cooked ?? undefined;
@@ -316,24 +320,28 @@ export const isFunction = (node: Node): node is AnyFunction =>
   node.type === "FunctionExpression" ||
   node.type === "FunctionDeclaration";
 
-/** Expressions that hand on the value inside them as it is. */
+/** What stands in an expression that hands on the value inside it as it is; nothing in any other. */
+export function unwrapped(node: Node): Node | undefined {
+  switch (node.type) {
+    case "TSAsExpression":
+    case "TSSatisfiesExpression":
+    case "TSNonNullExpression":
+    case "TSTypeAssertion":
+    case "TSInstantiationExpression":
+    case "ChainExpression":
+      return node.expression;
+    case "AwaitExpression":
+      return node.argument;
+    default:
+      return undefined;
+  }
+}
+
+/** The expression inside all that hands it on. */
 export function bare(node: Node): Node {
   let at = node;
-  for (;;) {
-    switch (at.type) {
-      case "TSAsExpression":
-      case "TSSatisfiesExpression":
-      case "TSNonNullExpression":
-      case "TSTypeAssertion":
-      case "TSInstantiationExpression":
-      case "ChainExpression":
-      case "AwaitExpression":
-        at = at.type === "AwaitExpression" ? at.argument : at.expression;
-        break;
-      default:
-        return at;
-    }
-  }
+  for (let inner = unwrapped(at); inner !== undefined; inner = unwrapped(at)) at = inner;
+  return at;
 }
 
 /** The scope the statements of a file see. */
@@ -387,6 +395,23 @@ function hoistInto(scope: Scope, statement: Node): void {
   hoist(scope, statement);
 }
 
+/** The nodes that may open a scope; asked first, since every node a walk meets is asked. */
+const OPENS: ReadonlySet<string> = new Set<Node["type"]>([
+  "FunctionDeclaration",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ObjectExpression",
+  "ClassDeclaration",
+  "ClassExpression",
+  "BlockStatement",
+  "StaticBlock",
+  "TSModuleBlock",
+  "ForStatement",
+  "ForInStatement",
+  "ForOfStatement",
+  "CatchClause",
+  "SwitchStatement",
+]);
 const OPENED = new WeakMap<Node, Scope>();
 
 /**
@@ -394,6 +419,7 @@ const OPENED = new WeakMap<Node, Scope>();
  * one scope, so that a name is the same binding to whoever comes by it.
  */
 export function scopeWithin(node: Node, outer: Scope): Scope {
+  if (!OPENS.has(node.type)) return outer;
   const known = OPENED.get(node);
   if (known !== undefined) return known;
   const scope = opened(node, outer);
@@ -584,7 +610,7 @@ function spelled(node: Node, depth: number): string {
     case "MemberExpression":
       return node.computed
         ? `${inner(node.object)}[${inner(node.property)}]`
-        : `${inner(node.object)}.${node.property.type === "Identifier" ? node.property.name : "…"}`;
+        : `${inner(node.object)}.${keyOf(node.property, false)}`;
     case "CallExpression":
     case "NewExpression":
       return `${node.type === "NewExpression" ? "new " : ""}${inner(node.callee)}(${node.arguments.map(inner).join(", ")})`;

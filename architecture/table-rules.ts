@@ -259,20 +259,38 @@ function judgeHandlers(
   const handlers = (map.tables?.handlers ?? []).flatMap(({ paths }) =>
     paths.map((path) => ({ path, handles: matcher([path]) })),
   );
+  // A handler works on any table. What a query of a table it names holds is told all the same.
+  const isHandled = ({ from, lacks }: Stopped, by = handlers): boolean =>
+    lacks === "table" && by.some(({ handles }) => handles(from));
   return {
-    findings: stopped
-      .filter(({ from }) => !handlers.some(({ handles }) => handles(from)))
-      .map((each) =>
-        unread(
-          each,
-          "the check cannot tell which table this is about, or what is done to it",
-          "name the table where it is used; a function that is handed a table belongs in the map's `helpers`, a file that works on any table in its `handlers`",
-        ),
-      ),
+    findings: stopped.filter((each) => !isHandled(each)).map(unreadOf),
     errors: handlers
-      .filter(({ handles }) => !stopped.some(({ from }) => handles(from)))
+      .filter((handler) => !stopped.some((each) => isHandled(each, [handler])))
       .map(({ path }) => ({
         message: `\`${path}\` in tables.handlers holds nothing the check could not follow: take it out`,
       })),
   };
+}
+
+function unreadOf(stopped: Stopped): Finding {
+  const { lacks } = stopped;
+  if (lacks === "table") {
+    return unread(
+      stopped,
+      "the check cannot tell which table this is about, or what is done to it",
+      "name the table where it is used; a function that is handed a table belongs in the map's `helpers`, a file that works on any table in its `handlers`",
+    );
+  }
+  if (lacks === "calls") {
+    return unread(
+      stopped,
+      "this function takes one of Prisma's inputs and is handed on, so the check does not see what it is called with",
+      "call it by its name where the object is written, or give it the fields one by one and write the object inside it",
+    );
+  }
+  return unread(
+    stopped,
+    `the check cannot tell which fields this gives a query of ${lacks.of}, and one of them may read or write another table`,
+    "write the fields out by name, or give the object where the check can read it",
+  );
 }

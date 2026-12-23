@@ -4,13 +4,15 @@
  * may hold holes, the values a template puts in it.
  */
 
-import { must, nth } from "../narrowing.ts";
+import { must } from "../narrowing.ts";
 
 /** Text, or the value a template puts between two texts, with where it is written. */
 export type Piece<T> = { readonly by: T } & ({ readonly text: string } | { readonly hole: T });
 
 /** Stands between two texts of which the program writes one, where the second begins a statement. */
 export const OTHERWISE = "\u0001";
+/** Stands between two of the same where the second begins none, and may be another table in the place of the first. */
+export const ALSO = "\u0002";
 
 /** A table as the text names it. */
 type Named<T> = { readonly name: string } | { readonly hole: T };
@@ -86,13 +88,13 @@ function tokens<T>(pieces: readonly Piece<T>[]): Token<T>[] {
   let start = 0;
   const found = {
     push: (token: Spelt<T>): void => {
-      while (nth(ends, piece).end <= start) piece += 1;
-      tokenised.push({ ...token, by: nth(ends, piece).by });
+      while (must(ends[piece]).end <= start) piece += 1;
+      tokenised.push({ ...token, by: must(ends[piece]).by });
     },
   };
   const take = (): Spelt<T> => {
     hole += 1;
-    return { is: "hole", hole: nth(holes, hole - 1) };
+    return { is: "hole", hole: must(holes[hole - 1]) };
   };
   while (at < text.length) {
     SPACE.lastIndex = at;
@@ -111,11 +113,8 @@ function tokens<T>(pieces: readonly Piece<T>[]): Token<T>[] {
       at = end + 1;
       if (char === "`" && inside === "\0") found.push(take());
       else {
-        const plugged = inside.split("\0").length - 1;
-        hole += plugged;
-        if (char !== "`") found.push({ is: "value" });
-        else if (plugged > 0) found.push({ is: "glued", text: inside.replaceAll("\0", "…") });
-        else found.push({ is: "name", text: inside.replaceAll("``", "`") });
+        hole += inside.split("\0").length - 1;
+        for (const each of quoted<T>(inside, char)) found.push(each);
       }
       continue;
     }
@@ -147,6 +146,19 @@ function tokens<T>(pieces: readonly Piece<T>[]): Token<T>[] {
     } else found.push(/^\d/.test(word) ? { is: "value" } : { is: "word", text: word, upper });
   }
   return tokenised;
+}
+
+/** What stands in quotes: a value, or a name for each way it may be written. */
+function quoted<T>(inside: string, quote: string): Spelt<T>[] {
+  if (quote !== "`") return [{ is: "value" }];
+  return inside
+    .split(`\n${ALSO}`)
+    .flatMap((name, index): Spelt<T>[] => [
+      ...(index > 0 ? [{ is: "mark", text: ALSO } as const] : []),
+      name.includes("\0")
+        ? { is: "glued", text: name.replaceAll("\0", "…") }
+        : { is: "name", text: name.replaceAll("``", "`") },
+    ]);
 }
 
 function closing(text: string, from: number, quote: string): number {
@@ -201,6 +213,8 @@ interface Listed<T> {
   readonly table: Named<T>;
   readonly alias: string | undefined;
   readonly by: T;
+  /** Whether it is written in the place of the one before it. */
+  readonly isOther: boolean;
 }
 
 /** What one pair of parentheses, or the text outside them all, is in the middle of. */
@@ -212,6 +226,8 @@ interface Frame<T> {
   readonly hidden: Set<string>;
   /** An UPDATE's or a DELETE's tables, held until it is known which of them it writes. */
   changing?: { readonly tables: Listed<T>[]; readonly targets: Target<T>[]; setting: boolean };
+  /** For parentheses that stand where a table would: how the one that may be written in their place is taken. */
+  readonly other?: () => void;
 }
 
 /** What an assignment or a DELETE's list names: a qualifier, a value that stands for a column or a table, or neither. */
@@ -221,8 +237,9 @@ type Target<T> = { readonly by: T } & (
   | { readonly bare: string }
 );
 
-const frame = <T>(inFunction?: string): Frame<T> => ({
+const frame = <T>(inFunction?: string, other?: () => void): Frame<T> => ({
   inFunction,
+  ...(other && { other }),
   listing: false,
   hidden: new Set(),
 });
@@ -262,7 +279,7 @@ class Reader<T> {
   /** Reads on until no more than `depth` pairs of parentheses are open. */
   #until(depth: number): void {
     while (this.#at < this.#tokens.length && this.#frames.length > depth) {
-      const token = nth(this.#tokens, this.#at);
+      const token = must(this.#tokens[this.#at]);
       if (token.is === "mark") this.#mark(token.text);
       else if (token.is === "word" && !this.#isMark(this.#at - 1, ".")) this.#word(token.upper);
       else this.#at += 1;
@@ -275,7 +292,7 @@ class Reader<T> {
 
   /** Where the word before this place is written. */
   get #by(): T {
-    return nth(this.#tokens, this.#at - 1).by;
+    return must(this.#tokens[this.#at - 1]).by;
   }
 
   #upper(at: number): string | undefined {
@@ -298,7 +315,9 @@ class Reader<T> {
     if (mark === "(") {
       this.#frames.push(frame(this.#upper(this.#at - 2)));
     } else if (mark === ")") {
+      const { other } = this.#frame;
       if (this.#frames.length > 1) this.#close();
+      other?.();
     } else if (mark === ";") {
       while (this.#frames.length > 0) this.#close();
       this.#frames.push(frame());
@@ -470,7 +489,7 @@ class Reader<T> {
       if (token?.is !== "word") break;
       words.push(token.text);
     }
-    this.unread.push({ text: words.join(" "), by: nth(this.#tokens, start).by });
+    this.unread.push({ text: words.join(" "), by: must(this.#tokens[start]).by });
     this.#pass();
   }
 
@@ -544,21 +563,38 @@ class Reader<T> {
   }
 
   /** One table of a list, or the parentheses that stand for one. */
-  #listed(does: "read" | "write", by: T): void {
+  #listed(does: "read" | "write", by: T, isOther = false): void {
     while (this.#isMark(this.#at, "(")) {
       const next = this.#tokens[this.#at + 1];
       const isQuery =
         (next?.is === "word" && ["SELECT", "WITH", "VALUES", "TABLE"].includes(next.upper)) ||
         (next?.is === "hole" && this.#isMark(this.#at + 2, ")"));
+      if (isQuery) {
+        this.#at += 1;
+        const other = (): void => {
+          this.#alias();
+          this.#others(does, by);
+        };
+        this.#frames.push(frame(this.#upper(this.#at - 2), other));
+        return;
+      }
       this.#mark("(");
-      if (isQuery) return;
       this.#frame.listing = true;
     }
-    this.#one(does, by);
+    this.#one(does, by, isOther);
+  }
+
+  /** Each table that may be written in the place of the one that was just read. */
+  #others(does: "read" | "write", by: T): void {
+    while (this.#isMark(this.#at, ALSO) && !NO_ALIAS.has(this.#upper(this.#at + 1) ?? "")) {
+      this.#at += 1;
+      if (this.#at < this.#tokens.length) this.#listed(does, by, true);
+    }
   }
 
   /** The table a word that takes one stands before; what stands there instead is quoted as unread. */
-  #one(does: "read" | "write", by = this.#by): void {
+  #one(does: "read" | "write", by = this.#by, isOther = false): void {
+    while (this.#isMark(this.#at, ALSO)) this.#at += 1;
     // `LATERAL (…)` and `JSON_TABLE(…)` make their rows, and name no table.
     if (this.#upper(this.#at) === "LATERAL") {
       this.#at += 1;
@@ -581,10 +617,12 @@ class Reader<T> {
       this.#frames.some(({ hidden }) => hidden.has(only.name.toLowerCase()));
     const table = qualified(parts) ?? last;
     const alias = this.#alias();
-    if (isHidden) return;
     const { changing } = this.#frame;
-    if (changing === undefined || changing.setting) this.uses.push({ does, table, by });
-    else changing.tables.push({ table, alias, by });
+    if (isHidden) {
+      // It is the statement's own, and no table.
+    } else if (changing === undefined || changing.setting) this.uses.push({ does, table, by });
+    else changing.tables.push({ table, alias, by, isOther });
+    this.#others(does, by);
   }
 
   #lost(start: number, glued: string | undefined, by: T): void {
@@ -630,7 +668,8 @@ class Reader<T> {
         word === "EXISTS"
       )
         return true;
-      if (word === "FROM" || word === "JOIN" || !this.#isMark(at, ".")) return false;
+      if (this.#isMark(at, ALSO)) at -= 1;
+      else if (word === "FROM" || word === "JOIN" || !this.#isMark(at, ".")) return false;
     }
     return false;
   }
@@ -654,10 +693,9 @@ class Reader<T> {
     const { changing } = must(this.#frames.pop());
     if (changing === undefined) return;
     const { tables, targets } = changing;
-    const [only] = tables;
     // A change of one table writes that table, whatever its SET is built from.
-    if (tables.length === 1 && only !== undefined) {
-      this.uses.push({ does: "write", table: only.table, by: only.by });
+    if (tables.filter(({ isOther }) => !isOther).length === 1) {
+      for (const { table, by } of tables) this.uses.push({ does: "write", table, by });
       return;
     }
     const written = new Set<Listed<T>>();

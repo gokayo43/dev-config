@@ -286,39 +286,35 @@ function follower(
     from: string,
     specifier: string,
     name: string,
-    seen: ReadonlySet<string> = new Set(),
+    seen: Set<string> = new Set(),
   ): Declared | undefined => {
     const to = resolve(from, specifier);
     if ("package" in to) return { package: to.package, name };
     if (!("file" in to)) return undefined;
     return name === "*" ? { file: to.file, name } : declaring(to.file, name, seen);
   };
-  const declaring = (
-    file: string,
-    name: string,
-    seen: ReadonlySet<string>,
-  ): Declared | undefined => {
+  const declaring = (file: string, name: string, seen: Set<string>): Declared | undefined => {
     const exports = facts.get(file)?.exports;
     const key = `${file}\n${name}`;
     if (exports === undefined || seen.has(key)) return undefined;
+    seen.add(key);
     const known = exports.names.get(name);
     if (known !== undefined && "local" in known) return { file, name: known.local };
-    const next = new Set([...seen, key]);
-    if (known !== undefined) return taken(file, known.from, known.name, next);
+    if (known !== undefined) return taken(file, known.from, known.name, seen);
     if (name === "default") return undefined;
     const found = exports.stars
-      .map((star) => taken(file, star, name, next))
+      .map((star) => taken(file, star, name, seen))
       .filter((each) => each !== undefined);
     // A package's names are not known here, so a file that declares the name is the better answer.
     return found.find((each) => "file" in each) ?? found[0];
   };
-  const exported = (file: string, seen: ReadonlySet<string> = new Set()): string[] => {
+  const exported = (file: string, seen: Set<string> = new Set()): string[] => {
     const exports = facts.get(file)?.exports;
     if (exports === undefined || seen.has(file)) return [];
-    const next = new Set([...seen, file]);
+    seen.add(file);
     const starred = exports.stars.flatMap((star) => {
       const to = resolve(file, star);
-      return "file" in to ? exported(to.file, next).filter((name) => name !== "default") : [];
+      return "file" in to ? exported(to.file, seen).filter((name) => name !== "default") : [];
     });
     return [...new Set([...exports.names.keys(), ...starred])];
   };
