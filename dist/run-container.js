@@ -1,10 +1,10 @@
 import { i as messageOf, r as hasCode, t as linked } from "./file-lock-DuySa0h0.js";
 import { must } from "./narrowing.js";
-import { spawn } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
-import { constants as constants$1, release, tmpdir } from "node:os";
 import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { access, chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { constants as constants$1, release, tmpdir } from "node:os";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as setTimeout$1 } from "node:timers/promises";
 import { once } from "node:events";

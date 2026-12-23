@@ -62,6 +62,19 @@
         // reader fails rather than joining a glob.
         "anti-slop/no-env-access": "off"
       }
+    },
+    {
+      "files": ["architecture/*.ts"],
+      "rules": {
+        // These files switch on the kind of a syntax node, one of the parser's
+        // two hundred, and each answers a handful of them. A `default` is the
+        // answer for the rest, those a newer parser adds among them, so it
+        // counts as covering them here.
+        "typescript/switch-exhaustiveness-check": [
+          "error",
+          { "considerDefaultExhaustiveForUnions": true }
+        ]
+      }
     }
   ]
 }
