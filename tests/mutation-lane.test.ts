@@ -698,7 +698,7 @@ describe("the mutation lane", () => {
   // report nothing in it can be trusted from. Stryker's own reading of an
   // errored mutant is "outside the ratio", so before these rules the lane scored
   // such a run over the empty set, said "held no mutants" and passed. Measured
-  // on fec-program: 121 of 121 mutants `RuntimeError`, Stryker exit 0, because
+  // on a consuming repo: 121 of 121 mutants `RuntimeError`, Stryker exit 0, because
   // two Playwright specs in the tree throw the moment `bun test` loads them.
 
   // The premise every other case here rests on. A static mutant is exempt

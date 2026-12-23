@@ -2,14 +2,14 @@
 # `bun run build`, with the paths the build tool caches in (BUILD_CACHE, one
 # repository-relative path per line) kept on the runner's own disk between runs.
 #
-# Measured on wmstcs (run 38732060284, 2026-10-15): the gate's cold build took
-# 75 s in the static job and 131 s in the database job on the garage's 8-vCPU
-# runner; on the ops box a cold `next build` took 29 s and one with only
-# `.next/cache` (408 MB) kept took 5 s.
+# Measured on a consuming Next.js app (2026-10-15): the gate's cold build took
+# 75 s in the static job and 131 s in the database job on an 8-vCPU runner; on
+# another machine a cold `next build` took 29 s and one with only `.next/cache`
+# (408 MB) kept took 5 s.
 #
 # The runner's tool cache rather than actions/cache: every fleet job runs on a
 # persistent self-hosted machine, and actions/cache would carry those ~400 MB
-# through GitHub's cache service over the garage's uplink on every run. A
+# through GitHub's cache service over the machine's uplink on every run. A
 # runner's first run has an empty store and builds cold.
 #
 # The key is bun.lock alone. A dependency change starts a fresh cache; a cache

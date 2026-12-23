@@ -36,7 +36,7 @@ const RESTORE_DRILL = "scripts/restore-drill.sh";
 /**
  * The unit files a live repo carries, under the names the deployed repos
  * actually use. systemd's unit namespace is the whole box, so every stack on it
- * prefixes — `/opt/postpad/scripts/` holds `postpad-backup.timer`, not
+ * prefixes — `/opt/billing/scripts/` holds `billing-backup.timer`, not
  * `backup.timer` — and a fixture spelled the short way would be this suite
  * agreeing with a rule the fleet cannot satisfy.
  */
@@ -392,7 +392,7 @@ describe("what going live requires", () => {
     });
   });
 
-  // What a repo owns is a fact of its tree, not of a script name. postpad calls
+  // What a repo owns is a fact of its tree, not of a script name. One repo calls
   // the same script `migrate`, and under a rule keyed on `db:migrate` that
   // spelling made it owe nothing at all: no backups, no rehearsed restore, no
   // upgrade gate, silently, because of a colon.
@@ -564,12 +564,11 @@ describe("a live repo cannot shed the database rules by editing its workflow", (
 });
 
 // The rule can be satisfied dishonestly, and that is what this waives. A repo
-// whose box already dumps its database on a schedule — nfp-elysia's is a
-// whole-server borg job under root's crontab with binlog shipping beside it —
-// can only pass the rule as written by committing a SECOND backup of the same
-// data on a SECOND schedule, reviewed and enabled separately. Two answers to
+// whose box already dumps its database on a schedule, in a backup of the whole
+// server, can only pass the rule as written by committing a SECOND backup of the
+// same data on a SECOND schedule, reviewed and enabled separately. Two answers to
 // "when is this dumped" is the failure the rule exists to prevent, reached from
-// the other side (dev-config#65's sibling, nfp-elysia#160).
+// the other side (dev-config#65).
 describe("a live repo whose data jobs run outside it", () => {
   /** LIVE with neither script and neither unit pair: the repo that owns nothing here. */
   const NO_SCRIPTS: Tree = without(

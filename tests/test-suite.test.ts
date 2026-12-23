@@ -351,7 +351,7 @@ async function withoutBwrap(): Promise<{ readonly path: string } & AsyncDisposab
  * A bwrap the kernel refuses a user namespace, as it answers: a copy of
  * bubblewrap 0.9.0 outside the AppArmor profile that lets `/usr/bin/bwrap`
  * create one, on Ubuntu 24.04 with kernel.apparmor_restrict_unprivileged_userns
- * at 1, said exactly this and exited 1 (tcs-hetzner, 2026-11-20).
+ * at 1, said exactly this and exited 1 (measured 2026-11-20).
  */
 async function refusedBwrap(): Promise<{ readonly path: string } & AsyncDisposable> {
   await using making = new AsyncDisposableStack();
@@ -643,7 +643,7 @@ test("ran through the repo's own bootstrap", () => {
 };
 
 // The lane is what the repo runs, not a command this gate picked for it. A repo
-// whose suite needs a bootstrap declares it in `test` — nfp-elysia's starts
+// whose suite needs a bootstrap declares it in `test` — one consuming repo's starts
 // testcontainers, and bare `bun test` there is designed to die on a dead-port
 // sentinel — so the gate that ran `bun test` regardless was grading a command
 // the repo had never asked anyone to run.

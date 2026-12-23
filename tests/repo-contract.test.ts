@@ -662,10 +662,10 @@ ${body}
   });
 
   // One argument routinely retires several rules at once, and the fleet's own
-  // configs are written that way: this block is `nfp-elysia`'s, four categories
-  // under one paragraph. The implementation this replaces credited the first
-  // entry of the group and refused the other three — eight findings across that
-  // one file — which asks for the same paragraph copied under each key.
+  // configs are written that way: this block is a consuming repo's, four
+  // categories under one paragraph. The implementation this replaces credited the
+  // first entry of the group and refused the other three — eight findings across
+  // that one file — which asks for the same paragraph copied under each key.
   test("a reason above a group of entries covers the group", async () => {
     const group = `  "categories": {
     // The pedantic & style opinion sets are deliberately NOT adopted: run at

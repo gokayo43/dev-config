@@ -383,17 +383,15 @@ describe("the action, run", () => {
   test("hands the install a rewrite git applies to both spellings of the base", async () => {
     await using run = await installed("a real key");
     for (const url of [
-      "https://git@github.com/gokayo43/nfp-elysia-storefront-types.git",
-      "https://github.com/gokayo43/nfp-elysia-storefront-types.git",
+      "https://git@github.com/gokayo43/private-types.git",
+      "https://github.com/gokayo43/private-types.git",
     ]) {
       const expanded = await ran(
         ["git", "ls-remote", "--get-url", url],
         gitConfig(run.environment),
       );
       expect(expanded.status).toBe(0);
-      expect(expanded.output.trim()).toBe(
-        "ssh://git@github.com/gokayo43/nfp-elysia-storefront-types.git",
-      );
+      expect(expanded.output.trim()).toBe("ssh://git@github.com/gokayo43/private-types.git");
     }
   });
 

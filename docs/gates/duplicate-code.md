@@ -120,9 +120,9 @@ all.
 A per-repo number is the first thing a red run asks for, and a floor every repo
 can lower is a floor no repo has. Below twelve lines the matches are mostly what
 any two files of a repo share by construction: measured on 2026-11-01 across
-fec-program, lolstats and postpad with every line counted as new, a six-line
-window found 951 clone pairs and a twelve-line one 152, most of those test setup
-blocks and form fields copied whole. dev-config itself held none at twelve.
+three consuming repos with every line counted as new, a six-line window found
+951 clone pairs and a twelve-line one 152, most of those test setup blocks and
+form fields copied whole. dev-config itself held none at twelve.
 
 ## Keeping a copy
 
