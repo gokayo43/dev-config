@@ -29,7 +29,8 @@ exception: a repo's own test may ask `checkArchitecture` for the verdict of the
 
 **Command** — a module in this package that a consuming repo runs rather than
 imports: installing the package puts it in `node_modules/.bin`, and
-`bun run <command>` reaches it with no script of the repo's own. Distinct from
+`bun run <command>` reaches it with no script of the repo's own, except for
+`architecture`, whose map at the root has its name. Distinct from
 an export, which a repo imports, and in all but two cases from a gate, since a
 person or an agent runs it and no build fails by it. `duplicate-code` runs the
 duplicate-code gate in a checkout, and CI runs that gate as a step, never the

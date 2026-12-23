@@ -96,6 +96,9 @@ describe("the command", () => {
     expect(warned).toContain('add `"architecture": "architecture"` to `scripts`');
     expect(status).toBe(1);
     expect(await command(root)).toMatchObject({ status: 0 });
+    // A program of the repository's own that asks for the verdict may have the map's name.
+    await cp(join(root, "architecture.ts"), join(root, "tools/architecture.ts"));
+    expect((await spawned(["bun", "--no-install", "tools/architecture.ts"], root)).status).toBe(0);
   });
 
   test("refuses with the file, the rule, why, and what to do", async () => {

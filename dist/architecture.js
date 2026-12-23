@@ -1,5 +1,5 @@
 import { n as examined } from "./examine-Dms0NJto.js";
-import { basename } from "node:path";
+import { join } from "node:path";
 // architecture.ts
 /**
 * The architecture gate: one folder for each subject of a program, imports
@@ -9,7 +9,7 @@ import { basename } from "node:path";
 */
 /** Names a map as one, so that the editor and the type check read it. Throws where the map is run as a program. */
 function defineArchitecture(map) {
-	if (basename(process.argv[1] ?? "") === "architecture.ts") throw new Error("this ran the map and not the gate: add `\"architecture\": \"architecture\"` to `scripts` in package.json");
+	if (process.argv[1] === join(process.cwd(), "architecture.ts")) throw new Error("this ran the map and not the gate: add `\"architecture\": \"architecture\"` to `scripts` in package.json");
 	return map;
 }
 /** The verdict on a repository as data. Throws where it could not be judged at all. */

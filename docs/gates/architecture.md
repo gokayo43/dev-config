@@ -20,8 +20,8 @@ names the command under `scripts`:
 ```
 
 Without that line `bun run architecture` runs the map file, since Bun takes a
-file at the root before a command of a package. The map then says so and the run
-fails.
+file at the root before a command of a package. A map made with
+`defineArchitecture` then says so and the run fails.
 
 ```sh
 bun run architecture                     # npx architecture, in a repository without Bun
@@ -175,8 +175,9 @@ where it is made. The other fields:
   table, or could not read some SQL. It never lifts a `read`, a `write` or
   another `unread`, and one with nothing to lift is an error.
 
-**Nothing in the map excuses a read or a write of a table that is another
-subject's.**
+**Nothing said of the reader or the writer excuses a read or a write of a table
+that is another subject's.** Its owner alone opens it to reading, by a front or
+by `uncut: "open"`.
 
 ## The parts of a cut subject
 
@@ -220,7 +221,7 @@ Each finding opens with one of these words.
 | `reserved`    | a value import of what the map reserves, outside the files in `by`                                                                                                           |
 | `unreachable` | a chain of run-time imports the map rules out, printed whole, the shortest one                                                                                               |
 | `write`       | a write of a table outside its owner's `store`, or outside its owner's files where that is uncut; in a cut subject, a name of its own `store` that writes, taken by a door   |
-| `read`        | a read of another subject's table that its front does not hand out                                                                                                           |
+| `read`        | a read of another subject's table that its front does not hand out and that is not `"open"`                                                                                  |
 | `lent`        | a table a front hands out that no other subject reads or points a foreign key at                                                                                             |
 | `unread`      | what the gate could not follow, so that it is never silent: see below                                                                                                        |
 

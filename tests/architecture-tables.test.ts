@@ -84,9 +84,9 @@ describe("Drizzle's tables", () => {
     expect(found(map, { ...drizzle, "src/books/steps.ts": write("shelves") })).toEqual([]);
   });
 
-  // Killed: an open subject read as one that is only uncut, and one whose writes are open as well.
-  test("an open subject's table is read by all, wherever it is declared, and written by its owner", () => {
-    const subject = { title: "Books", paths: ["src/books/"], uses: [], tables: ["books"] };
+  // Killed: an open subject read as one that is only uncut, one whose writes are open as well, and one held to the parts of a cut one.
+  test("an open subject's files are imported and its table read by all, and it alone writes, anywhere in its files", () => {
+    const subject = { title: "Books", paths: ["src/book*/"], uses: [], tables: ["books"] };
     const map = (uncut: true | "open"): Architecture => ({
       base: ["src/base/"],
       tables: { reader: "drizzle" },
@@ -95,8 +95,9 @@ describe("Drizzle's tables", () => {
     const tree = (does: string): Tree => ({
       "src/base/schema.ts":
         'import { mysqlTable } from "drizzle-orm/mysql-core"; export const books = mysqlTable("books", {});',
-      "src/books/a.ts": OK,
-      "src/desk/store.ts": `import { books } from "~/base/schema"; export const f = (db) => db.${does};`,
+      "src/books/a.ts":
+        'import { books } from "~/base/schema"; export const add = (db) => db.insert(books).values({});',
+      "src/desk/store.ts": `import { books } from "~/base/schema"; import { add } from "~/books/a"; export const f = (db) => [add(db), db.${does}];`,
     });
     const read = "select().from(books)";
     expect(found(map("open"), tree(read))).toEqual([]);
