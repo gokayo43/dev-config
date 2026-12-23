@@ -18,7 +18,7 @@ export type Subject = {
   readonly uses: readonly string[];
   /** The tables it owns: a Drizzle table by its name in the database, a Prisma one by its model. */
   readonly tables?: readonly string[];
-} & (Cut | Uncut);
+} & (Cut | Uncut | Open);
 
 /** A subject whose files lie in the parts the check names. */
 interface Cut {
@@ -34,6 +34,13 @@ interface Uncut {
   readonly uncut: true;
   /** The files others may import. Without it every file is open, and no table is handed out. */
   readonly fronts?: readonly PathPattern[];
+}
+
+/** A subject that is not in the parts yet and holds nothing back: every file of it may be imported and every table read. Only the writes of its tables are its own. */
+interface Open {
+  readonly paths: readonly PathPattern[];
+  readonly uncut: "open";
+  readonly fronts?: never;
 }
 
 /** A function that takes a table, and what it does with it. Arguments count from 1. */
@@ -335,7 +342,7 @@ export function placed(map: Architecture, files: readonly string[]): Placement {
     } else if (best.owner.in !== "subject") places.set(file, { in: best.owner.in });
     else {
       const { subject } = best.owner;
-      if (map.subjects[subject]?.uncut === true) {
+      if (map.subjects[subject]?.uncut !== undefined) {
         places.set(file, { in: "subject", subject, open: isFront.get(subject)?.(file) ?? true });
         continue;
       }
@@ -374,7 +381,7 @@ function subjectErrors(map: Architecture, name: string, subject: Subject): MapEr
       errors.push({ message: `the subject ${name} uses ${used}, which is no subject of the map` });
     }
   }
-  if (subject.uncut === true) return errors;
+  if (subject.uncut !== undefined) return errors;
   const [folder] = subject.paths;
   if (kindOf(slashed(folder)) !== "folder") {
     errors.push({

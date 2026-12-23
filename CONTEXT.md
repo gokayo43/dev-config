@@ -43,7 +43,8 @@ It says how things are meant to be, and never excuses that they are not.
 **Subject** — one thing a program is about, such as the loans of a library: a
 folder with everything that is known and done about it, and the owner of its
 tables. A subject is _cut_ once its files lie in the layers, and _uncut_ until
-then.
+then. An uncut one may be _open_: others read its tables as they please, and
+only its writes are its own.
 
 **Front** — the files of a subject that other subjects may import. What a front
 does not export is the subject's own business, a table included.

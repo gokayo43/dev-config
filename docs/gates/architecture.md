@@ -119,6 +119,12 @@ export default defineArchitecture({
   `fronts`. Without `fronts` every file of it may be imported, and it hands out
   no table. Its files are no screens yet, so any of them may import another
   subject's `screens`.
+- A subject with `uncut: "open"` has no `fronts` and holds nothing back: every
+  file of it may be imported and every table of its own read, wherever the table
+  is declared. A write of such a table from outside is still a `write`. It suits
+  a subject that others join in new files every week and that has no front yet
+  to hand the tables out. The change that cuts it, or makes it `true`, shows
+  every read its front must serve.
 - `reserved` is a module or a package only the files in `by` may import as a
   value.
 - `unreachable` starts at files, by pattern or by the directive they open with,
