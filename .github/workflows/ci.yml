@@ -22,11 +22,12 @@ concurrency:
 jobs:
   check:
     # GitHub's own machine, which a public repository gets without charge: new for
-    # each run and gone after it, so a stranger's pull request reaches nothing.
+    # each run and gone after it.
     runs-on: ubuntu-24.04
     # The suite's measured time plus one case hung to its bound, so that case is
-    # named before the job is cancelled.
-    timeout-minutes: 20
+    # named before the job is cancelled, and a third of the suite's time for its
+    # growth: a cancelled nightly files no issue.
+    timeout-minutes: 25
 
     # The replay gate's fixtures are two databases and what each ends up
     # holding, so the suite drives a real Postgres — see tests/replay.test.ts
@@ -99,16 +100,35 @@ jobs:
 
       # What this repo's suites need beyond the machine's image: bubblewrap, which
       # the test-suite gate's suite takes its network namespace with, and a Node
-      # that strips types, which the run container's cases start. The switch lifts
-      # Ubuntu's limit on user namespaces for the whole machine, which ends with
-      # this run.
+      # that strips types, which the run container's and the prepared data's cases
+      # start. The retry and the profile are check.yml's, whose comment on "The
+      # seal's machine setup" says why; a called workflow's steps cannot be shared
+      # with this file.
       - name: What the suites need of the machine
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
-          sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+          retried() {
+            local try
+            for try in 1 2 3 4; do
+              "$@" && return
+              echo "::warning::try $try of 5 failed: $*; trying again in 10 seconds"
+              sleep 10
+            done
+            "$@"
+          }
+          retried sudo -n apt-get update
+          retried sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
+          sudo -n tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+            include if exists <local/bwrap>
+          }
+          PROFILE
+          sudo -n apparmor_parser -r /etc/apparmor.d/bwrap
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
