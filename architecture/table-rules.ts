@@ -80,6 +80,8 @@ function judgeTables({ map, places, tables }: Facts): Judgement {
   const findings = tables.uses.flatMap((use): Finding[] => {
     const owner = owners.get(use.table);
     if (owner === undefined || use.does === "key") return [];
+    const isOpen = typeof owner === "string" && map.subjects[owner]?.uncut === "open";
+    if (use.does === "read" && isOpen) return [];
     const place = places.get(use.from);
     return use.does === "write"
       ? judgeWrite(map, owner, place, use)
@@ -158,7 +160,7 @@ function judgeWrite(
       },
     ];
   }
-  const cut = typeof owner === "string" && map.subjects[owner]?.uncut !== true;
+  const cut = typeof owner === "string" && !map.subjects[owner]?.uncut;
   if (!cut || (place?.in === "subject" && place.part === "store")) return [];
   return [
     {

@@ -10,6 +10,7 @@ import type { Tree } from "./tree.ts";
 
 const OK = "export const ok = 1;";
 
+const LOANS = { title: "Loans", paths: ["src/loans/"], uses: ["books"] } as const;
 const MAP: Architecture = {
   base: ["src/base/"],
   wiring: ["src/app.ts", "src/wiring/"],
@@ -17,7 +18,7 @@ const MAP: Architecture = {
   tests: ["**/*.test.ts"],
   subjects: {
     books: { title: "Books", paths: ["src/books/"], uses: [] },
-    loans: { title: "Loans", paths: ["src/loans/"], uses: ["books"] },
+    loans: LOANS,
     desk: { title: "Desk", paths: ["src/desk/"], uses: ["books"], uncut: true },
     shelf: {
       title: "Shelves",
@@ -104,6 +105,16 @@ describe("layer", () => {
       [],
     );
   });
+
+  // Killed: an open subject held to fronts it cannot name.
+  test.each([true, "open"] as const)(
+    "a subject without fronts is imported anywhere where uncut is %p",
+    (uncut) => {
+      const desk = { title: "Desk", paths: ["src/desk/"], uses: [], uncut };
+      const subjects = { ...MAP.subjects, desk, loans: { ...LOANS, uses: ["desk"] } };
+      expect(found({ "src/loans/index.ts": takes("desk/any") }, { subjects })).toEqual([]);
+    },
+  );
 });
 
 interface Pair {

@@ -1,6 +1,6 @@
 import { must, nth } from "./narrowing.js";
-import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import "node:fs/promises";
 import { spawnSync } from "node:child_process";
 // .github/actions/_lib/gate.ts
@@ -5511,7 +5511,7 @@ function placed(map, files) {
 		else if (best.owner.in !== "subject") places.set(file, { in: best.owner.in });
 		else {
 			const { subject } = best.owner;
-			if (map.subjects[subject]?.uncut === true) {
+			if (map.subjects[subject]?.uncut) {
 				places.set(file, {
 					in: "subject",
 					subject,
@@ -5551,7 +5551,7 @@ function subjectErrors(map, name, subject) {
 	const errors = [];
 	for (const used of subject.uses) if (used === name) errors.push({ message: `the subject ${name} names itself in its \`uses\`: take it out` });
 	else if (!Object.hasOwn(map.subjects, used)) errors.push({ message: `the subject ${name} uses ${used}, which is no subject of the map` });
-	if (subject.uncut === true) return errors;
+	if (subject.uncut) return errors;
 	const [folder] = subject.paths;
 	if (kindOf(slashed(folder)) !== "folder") errors.push({ message: `the subject ${name} is cut, so its \`paths\` is one folder and no pattern; mark it \`uncut: true\` until it lies in one` });
 	return errors;
@@ -5992,6 +5992,8 @@ function judgeTables({ map, places, tables }) {
 	const findings = tables.uses.flatMap((use) => {
 		const owner = owners.get(use.table);
 		if (owner === void 0 || use.does === "key") return [];
+		const isOpen = typeof owner === "string" && map.subjects[owner]?.uncut === "open";
+		if (use.does === "read" && isOpen) return [];
 		const place = places.get(use.from);
 		return use.does === "write" ? judgeWrite(map, owner, place, use) : judgeRead(owner, place, use, {
 			handsOut: (lent.get(String(owner)) ?? []).some(({ table }) => table === use.table),
@@ -6050,7 +6052,7 @@ function judgeWrite(map, owner, place, { from, table, line }) {
 		why: `the table ${table} is ${by}'s, and a table is written by its owner alone`,
 		fix: `call a step of ${by} that makes this change, and add the step where there is none`
 	}];
-	if (!(typeof owner === "string" && map.subjects[owner]?.uncut !== true) || place?.in === "subject" && place.part === "store") return [];
+	if (!(typeof owner === "string" && !map.subjects[owner]?.uncut) || place?.in === "subject" && place.part === "store") return [];
 	return [{
 		rule: "write",
 		from,

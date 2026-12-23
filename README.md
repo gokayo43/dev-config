@@ -118,7 +118,8 @@ import { must, nth, only, rejectionOf } from "@gokayo43/dev-config/narrowing";
 
 Six root modules are **commands** a repo runs rather than imports: installing
 this package puts each in `node_modules/.bin`, so `bun run <command>` reaches it
-with no script of the repo's own.
+with no script of the repo's own. `architecture` needs one, since the map at the
+root has its name.
 
 | Command                 | What it answers                                                                         | Page                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |

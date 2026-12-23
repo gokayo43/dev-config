@@ -1,9 +1,3 @@
-/**
- * The architecture gate: one folder for each subject of a program, imports
- * that run one way, and each table written by its owner alone.
- *
- * `docs/gates/architecture.md` is the reference.
- */
 import "oxc-parser";
 /** A folder (ends in `/`), a file, or a glob: `*` inside one name, `**` across folders, `{a,b}`. */
 type PathPattern = string;
@@ -20,12 +14,12 @@ type Subject = {
   readonly uses: readonly string[];
   /** The tables it owns: a Drizzle table by its name in the database, a Prisma one by its model. */
   readonly tables?: readonly string[];
-} & (Cut | Uncut);
+} & (Cut | Uncut | Open);
 /** A subject whose files lie in the parts the check names. */
 interface Cut {
   /** One folder, which holds the parts. */
   readonly paths: readonly [PathPattern];
-  readonly uncut?: never;
+  readonly uncut?: false;
   readonly fronts?: never;
 }
 /** A subject whose files are not yet in the parts. */
@@ -34,6 +28,12 @@ interface Uncut {
   readonly uncut: true;
   /** The files others may import. Without it every file is open, and no table is handed out. */
   readonly fronts?: readonly PathPattern[];
+}
+/** A subject that is not in the parts yet and holds nothing back: every file of it may be imported and every table read. Only the writes of its tables are its own. */
+interface Open {
+  readonly paths: readonly PathPattern[];
+  readonly uncut: "open";
+  readonly fronts?: never;
 }
 /** A function that takes a table, and what it does with it. Arguments count from 1. */
 interface Helper<Given = TableGiven | ColumnGiven> {
@@ -166,7 +166,7 @@ interface Verdict {
   /** Each table a subject hands out, with how many others read it. */
   readonly handedOut: readonly HandOut[];
 }
-/** Names a map as one, so that the editor and the type check read it. */
+/** Names a map as one, so that the editor and the type check read it. Throws where the map is run as a program. */
 export declare function defineArchitecture(map: Architecture): Architecture;
 /** The verdict on a repository as data. Throws where it could not be judged at all. */
 export declare function checkArchitecture(options: CheckOptions): Promise<Verdict>;

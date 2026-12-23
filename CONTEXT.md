@@ -29,7 +29,8 @@ exception: a repo's own test may ask `checkArchitecture` for the verdict of the
 
 **Command** — a module in this package that a consuming repo runs rather than
 imports: installing the package puts it in `node_modules/.bin`, and
-`bun run <command>` reaches it with no script of the repo's own. Distinct from
+`bun run <command>` reaches it with no script of the repo's own, except for
+`architecture`, whose map at the root has its name. Distinct from
 an export, which a repo imports, and in all but two cases from a gate, since a
 person or an agent runs it and no build fails by it. `duplicate-code` runs the
 duplicate-code gate in a checkout, and CI runs that gate as a step, never the
@@ -43,7 +44,8 @@ It says how things are meant to be, and never excuses that they are not.
 **Subject** — one thing a program is about, such as the loans of a library: a
 folder with everything that is known and done about it, and the owner of its
 tables. A subject is _cut_ once its files lie in the layers, and _uncut_ until
-then.
+then. An uncut one may be _open_: others read its tables as they please, and
+only its writes are its own.
 
 **Front** — the files of a subject that other subjects may import. What a front
 does not export is the subject's own business, a table included.

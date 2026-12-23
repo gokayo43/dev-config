@@ -84,6 +84,29 @@ describe("Drizzle's tables", () => {
     expect(found(map, { ...drizzle, "src/books/steps.ts": write("shelves") })).toEqual([]);
   });
 
+  // Killed: an open subject read as one that is only uncut, one whose writes are open as well, and one held to the parts of a cut one.
+  test("an open subject's files are imported and its table read by all, and it alone writes, anywhere in its files", () => {
+    const subject = { title: "Books", paths: ["src/book*/"], uses: [], tables: ["books"] };
+    const map = (uncut: true | "open"): Architecture => ({
+      base: ["src/base/"],
+      tables: { reader: "drizzle" },
+      subjects: { books: { ...subject, uncut }, desk: cut("Desk", [], ["books"]) },
+    });
+    const tree = (does: string): Tree => ({
+      "src/base/schema.ts":
+        'import { mysqlTable } from "drizzle-orm/mysql-core"; export const books = mysqlTable("books", {});',
+      "src/books/a.ts":
+        'import { books } from "~/base/schema"; export const add = (db) => db.insert(books).values({});',
+      "src/desk/store.ts": `import { books } from "~/base/schema"; import { add } from "~/books/a"; export const f = (db) => [add(db), db.${does}];`,
+    });
+    const read = "select().from(books)";
+    expect(found(map("open"), tree(read))).toEqual([]);
+    expect(found(map(true), tree(read))).toEqual(["read src/desk/store.ts -> books"]);
+    expect(found(map("open"), tree("insert(books).values({})"))).toEqual([
+      "write src/desk/store.ts -> books",
+    ]);
+  });
+
   // Every way of reading a table another subject keeps to itself, which its front handing it out clears.
   test.each([
     [

@@ -7,7 +7,7 @@ import { byFile, lintAt } from "./lint-fixture.ts";
 import { materialise, type Tree } from "./tree.ts";
 
 /**
- * The two declaration files, each graded in a consumer's shape: the package
+ * The two declaration files and the types of the architecture map, each graded in a consumer's shape: the package
  * installed as `@gokayo43/dev-config` with only the files a declaration reaches,
  * this repo's own install beside it for `@types/bun`, `@types/react` and
  * `oxlint-tsgolint`, and the declaration named in the consumer's own `types` by
@@ -17,7 +17,7 @@ import { materialise, type Tree } from "./tree.ts";
  */
 
 const REPO = dirname(import.meta.dir);
-const SHIPPED = ["package.json", "bun-test.d.ts", "css-custom-properties.d.ts"];
+const SHIPPED = ["package.json", "dist", "bun-test.d.ts", "css-custom-properties.d.ts"];
 const BUN_TEST = "@gokayo43/dev-config/bun-test";
 const CSS = "@gokayo43/dev-config/css-custom-properties";
 
@@ -25,7 +25,7 @@ const CSS = "@gokayo43/dev-config/css-custom-properties";
 async function installed(
   tree: Tree,
   types: readonly string[],
-  skipLibCheck = true,
+  { skipLibCheck = true, strict = true } = {},
 ): Promise<string> {
   const root = await materialise({
     "tsconfig.json": JSON.stringify({
@@ -33,7 +33,7 @@ async function installed(
         target: "esnext",
         module: "preserve",
         moduleResolution: "bundler",
-        strict: true,
+        strict,
         noEmit: true,
         skipLibCheck,
         types,
@@ -93,7 +93,7 @@ export const panel: CSSProperties = { "--panel-width": { px: 1 } };
   };
 
   test("a custom property type-checks with the declaration, and a typo or an object value does not", async () => {
-    expect(await typeErrors(await installed(STYLES, [CSS], false))).toEqual([
+    expect(await typeErrors(await installed(STYLES, [CSS], { skipLibCheck: false }))).toEqual([
       "misspelt.ts: TS2353",
       "object-value.ts: TS2322",
     ]);
@@ -102,6 +102,32 @@ export const panel: CSSProperties = { "--panel-width": { px: 1 } };
   test("without the declaration a custom property is an excess property", async () => {
     expect(await typeErrors(await installed(STYLES, []))).toContain("custom.ts: TS2353");
   });
+});
+
+describe("the architecture map", () => {
+  const map = (
+    subject: string,
+  ): string => `import { defineArchitecture } from "@gokayo43/dev-config/architecture";
+export default defineArchitecture({ subjects: { books: { title: "Books", uses: [], tables: ["books"], ${subject} } } });
+`;
+  const MAPS: Tree = {
+    "cut.ts": map('paths: ["src/books/"]'),
+    "uncut.ts": map('paths: ["src/a/", "src/b/"], uncut: true, fronts: ["src/a/index.ts"]'),
+    "open.ts": map('paths: ["src/a/", "src/b/"], uncut: "open"'),
+    "cut-in-two.ts": map('paths: ["src/a/", "src/b/"]'),
+    "open-with-fronts.ts": map('paths: ["src/a/"], uncut: "open", fronts: ["src/a/index.ts"]'),
+  };
+
+  // Killed: a kind of subject told by a member of type `never`, which a program without strict null checks cannot tell.
+  test.each([true, false])(
+    "a subject of each kind type-checks, and a mix of two does not, with strict %p",
+    async (strict) => {
+      expect((await typeErrors(await installed(MAPS, [], { strict }))).toSorted()).toEqual([
+        "cut-in-two.ts: TS2322",
+        "open-with-fronts.ts: TS2322",
+      ]);
+    },
+  );
 });
 
 describe("bun-test", () => {
@@ -216,7 +242,7 @@ test("case", async () => {
 });
 `,
     };
-    expect(await typeErrors(await installed(program, WITH, false))).toEqual([
+    expect(await typeErrors(await installed(program, WITH, { skipLibCheck: false }))).toEqual([
       "argument.test.ts: TS2769",
     ]);
   });
