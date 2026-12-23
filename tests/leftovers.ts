@@ -188,8 +188,8 @@ export async function takeFolder(): Promise<void> {
   held = making.move();
 }
 
-/** Lets go of the folder, and answers with whatever this run left behind, each by its name. */
-export async function giveBack(): Promise<string[]> {
+/** Lets go of the folder, and throws where this run left anything behind, naming each. */
+export async function giveBack(): Promise<void> {
   const outside = (await readdir(RECORDS)).map(async (name) => {
     const made = await read(join(RECORDS, name));
     return `${name} (the ${made.kind} ${made.name})`;
@@ -197,5 +197,8 @@ export async function giveBack(): Promise<string[]> {
   const left = [...(await fixtures()), ...(await Promise.all(outside))].toSorted();
   await held?.[Symbol.asyncDispose]();
   held = undefined;
-  return left;
+  if (left.length === 0) return;
+  throw new Error(
+    `this run left ${left.join(", ")}, each named in ${FIXTURES} after the test file that made it: hold a fixture with \`await using\`, as in \`await using repo = await materialise(tree)\`, and it is deleted when the case ends, unless the case timed out`,
+  );
 }
