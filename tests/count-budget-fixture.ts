@@ -417,7 +417,6 @@ export async function fixture(
 
 export default defineConfig({
   testDir: ".",
-  outputDir: "results",
   testMatch: "*.spec.ts",
   workers: ${config.workers},
   fullyParallel: ${config.fullyParallel === true},

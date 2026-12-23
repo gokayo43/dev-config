@@ -628,8 +628,12 @@ interface Run {
 }
 
 /**
- * The fixture's `node_modules`, holding this repo's own installs and this
- * package beside them.
+ * The fixture's manifest, and its `node_modules`, holding this repo's own
+ * installs and this package beside them.
+ *
+ * Playwright reads the nearest manifest above a spec for the module system it
+ * loads the spec in and for where its results go. Without one of its own, the
+ * fixture would take this checkout's.
  *
  * The installs are linked and the package is **copied**, and the difference is
  * the point: node resolves a module to its real path before it decides anything
@@ -641,6 +645,7 @@ interface Run {
  * as published rather than a list kept in step with `files` by hand.
  */
 export async function install(root: string): Promise<void> {
+  await Bun.write(join(root, "package.json"), "{}\n");
   const modules = join(root, "node_modules");
   const installed = join(HERE, "node_modules");
   const manifest = record(await Bun.file(join(HERE, "package.json")).json());
