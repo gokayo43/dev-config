@@ -178,19 +178,24 @@ const TREE = {
     'import { books, loans } from "./tables"; export const all = [books, loans];',
 };
 
-const PRISMA = `
-  import { Prisma } from "@prisma/client";
+/** No more than this, so that the check opens the sample for what it does with a client. */
+const KEPT = `
   const kept = remember("prisma", () => prisma);
+`;
+const TAKES_INPUT = `
+  import { Prisma } from "@prisma/client";
   type Save = (data: Prisma.BookUpdateInput) => void;
   const save = (data: Prisma.BookUpdateInput) => {};
   const desk = { save };
   class Desk { save(data: Prisma.BookUpdateInput) {} }
 `;
 
-const found = (held: Held, source: string): string[] =>
-  held === "delegate" || held === "input"
-    ? seen("prisma", PRISMA + source)
+const found = (held: Held, source: string): string[] => {
+  if (held === "input") return seen("prisma", TAKES_INPUT + source);
+  return held === "delegate"
+    ? seen("prisma", KEPT + source)
     : seen("drizzle", OPENING + source, { tree: TREE });
+};
 
 const isPart = ([held]: (typeof HELD)[number]): boolean => held === "tables" || held === "delegate";
 
@@ -411,6 +416,18 @@ describe("the files of a program", () => {
               ["b", "c1"],
               ["c", "a0"],
             ],
+          ],
+          // Of a table and a text, each found by its own way, neither is the first.
+          [
+            [
+              ["□", "c0", "a0"],
+              ["(() => □)()", "a1", "a0"],
+              ["□", "a0", "a0"],
+              ["□", "a0", "a0"],
+              ['"DELETE FROM " + □', "a0", "a0"],
+              ["late ? □ : ◇", "a0", "a1"],
+            ],
+            [["b", "c1"]],
           ],
         ],
       },
