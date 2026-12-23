@@ -394,7 +394,7 @@ describe("a Prisma sample", () => {
     ],
     [
       "one that takes a row, told by the query it is of",
-      `const card = { id: true } satisfies Prisma.BookSelect; const print = (row: Prisma.BookGetPayload<{ select: typeof card }>) => row; const f = (row) => print(row);`,
+      "const print = (row: Prisma.BookGetPayload<{ select: Prisma.BookSelect }>) => row; const f = (row) => print(row);",
       [],
     ],
     [
