@@ -272,6 +272,12 @@ const CASES = [
     "an error a popup logs before it is reported is swept",
     `  await page.goto("/opens-written-errors");\n  await page.click("#open");\n  await expect.poll(() => context.pages().length).toBe(${WRITTEN + 1});`,
   ),
+  // The user's half-second is long over when the page is laid out for the
+  // printer, as it is for a test that a busy machine held up.
+  spec(
+    "a shift under page.emulateMedia passes",
+    `  await page.goto("/printed");\n  await page.waitForTimeout(${LONG_AFTER});\n  await page.emulateMedia({ media: "print" });\n  await page.waitForTimeout(100);`,
+  ),
   // An image with no size of its own takes its height before `load`, under
   // the content. A sweep that counted only once the page had gone quiet passes
   // this.
@@ -580,6 +586,7 @@ describe("what the sweep lets through", () => {
 
   test.each([
     "a page that moves because the user clicked or typed passes",
+    "a shift under page.emulateMedia passes",
     "a shift under page.fill passes",
     "a shift under a locator's fill passes",
     "a shift under an element handle's fill passes",

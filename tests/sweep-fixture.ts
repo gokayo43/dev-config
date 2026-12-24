@@ -277,6 +277,11 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
           `${CONTENT}<a href="/clean">on</a><script>${SHOWN}.then(() => setTimeout(() => { ${PUSH} }, ${LATE_SHIFT}))</script>`,
         ),
       },
+      // Laid out for the printer, the content stands lower.
+      "/printed": {
+        type: "text/html",
+        body: html(`<style>@media print { body { padding-top: ${BLOCK}px } }</style>${CONTENT}`),
+      },
       // Everything here moves the content when the page is acted on: a click
       // opens a panel, typing grows a textarea, and a field that is filled or a
       // select that is chosen shows a line above it. Each control on a line of

@@ -90,6 +90,9 @@ const REPLACING = ["goto", "reload", "goBack", "goForward", "setContent"] as con
 /** The actions Playwright performs with nothing the browser counts as input, each marked as the user acting. */
 const UNPROMPTED = ["fill", "selectOption", "setInputFiles"] as const;
 
+/** The calls that change a page's layout themselves, each marked as the user acting from its start: Ctrl+P is theirs too. */
+const LAID_OUT = ["emulateMedia"] as const;
+
 /**
  * How long a document has to go unchanged before it has nothing further to
  * report, in ms. Playwright calls a page idle after 500ms with no network
@@ -241,9 +244,11 @@ const DRAIN = `window.${DRAINER}()`;
  * `selectOption` and `setInputFiles` dispatch theirs from script; or its return
  * if it set off none. The last rather than the first, because what comes before
  * an action's own input, a page's own dispatch while the action waits for its
- * element or another action's input, is not this action's. An entry observed
- * while any action runs is held until they all return, because its windows are
- * not known before then; any other is judged as it is observed.
+ * element or another action's input, is not this action's. A `LAID_OUT` call
+ * sets off no event and its shift can come before it returns, so an entry is its
+ * own from the moment it starts. An entry observed while any action runs is held
+ * until they all return, because its windows are not known before then; any
+ * other is judged as it is observed.
  *
  * The reporter is read once, here, so a page that later replaces the global
  * does not replace where its reports go.
@@ -340,12 +345,13 @@ const WATCH = `(() => {
       score + ", with no input in the ${RECENT}ms before: " + moved);
   };
   window.${ACTOR} = (edge, id) => {
-    if (edge === "start") return void running.set(id, { trusted: undefined, any: undefined });
     const now = performance.now();
+    if (edge !== "end")
+      return void running.set(id, { called: edge === "called" ? now : undefined, trusted: undefined, any: undefined });
     // Undefined for an action that replaced the document: it ends in one it never started in.
     const action = running.get(id);
     running.delete(id);
-    marks.push({ from: (action && (action.trusted ?? action.any)) ?? now, to: now });
+    marks.push({ from: (action && (action.called ?? action.trusted ?? action.any)) ?? now, to: now });
     if (running.size === 0) held.splice(0).forEach(judge);
   };
   for (const type of ["input", "change"]) {
@@ -476,8 +482,14 @@ async function ask(page: Page, expression: string): Promise<void> {
   }
 }
 
-/** Telling a document the action numbered `id` has reached `edge`: started, or returned, which is its mark. */
-function acted(edge: "start" | "end", id: number): string {
+/**
+ * How an action begins, which decides when its shifts are its own: at its input
+ * for one that waits for its field first, or as it is called.
+ */
+type Begins = "start" | "called";
+
+/** Telling a document the action numbered `id` has reached `edge`: begun, or returned, which is its mark. */
+function acted(edge: Begins | "end", id: number): string {
   return `window.${ACTOR}(${JSON.stringify(edge)}, ${id})`;
 }
 
@@ -488,11 +500,16 @@ type Replacing = (typeof REPLACING)[number];
 
 type Unprompted = (typeof UNPROMPTED)[number];
 
+type LaidOut = (typeof LAID_OUT)[number];
+
 /** The classes whose prototypes the sweep wraps. */
 type Wrapped = Page | Locator | ElementHandle;
 
 /** Every method the sweep wraps, as Playwright types it. */
-type Called = Page[Replacing | Unprompted] | Locator[Unprompted] | ElementHandle[Unprompted];
+type Called =
+  | Page[Replacing | Unprompted | LaidOut]
+  | Locator[Unprompted]
+  | ElementHandle[Unprompted];
 
 /** What a wrapped method is called with. */
 type Passed = Parameters<Called>[number];
@@ -503,9 +520,9 @@ type Answer = Awaited<ReturnType<Called>>;
 /** One wrapped method as its prototype holds it, called on `Self`. */
 type Method<Self extends Wrapped> = (this: Self, ...args: Passed[]) => Promise<Answer>;
 
-/** The methods of `Self`'s prototype the sweep wraps: the replacing calls are a page's alone. */
+/** The methods of `Self`'s prototype the sweep wraps: the replacing calls and the one that lays out are a page's alone. */
 type Methods<Self extends Wrapped> = Record<
-  Self extends Page ? Replacing | Unprompted : Unprompted,
+  Self extends Page ? Replacing | Unprompted | LaidOut : Unprompted,
   Method<Self>
 >;
 
@@ -551,12 +568,16 @@ function wrap<Self extends Wrapped, Name extends string>(
   }
 }
 
-/** Runs an `UNPROMPTED` action, and marks the user as having acted when it returns. */
-async function marked(page: Page | undefined, call: () => Promise<Answer>): Promise<Answer> {
+/** Runs an `UNPROMPTED` or `LAID_OUT` action, and marks the user as having acted when it returns. */
+async function marked(
+  page: Page | undefined,
+  begins: Begins,
+  call: () => Promise<Answer>,
+): Promise<Answer> {
   if (page === undefined) return await call();
   actions += 1;
   const id = actions;
-  await ask(page, acted("start", id));
+  await ask(page, acted(begins, id));
   try {
     return await call();
   } finally {
@@ -566,8 +587,8 @@ async function marked(page: Page | undefined, call: () => Promise<Answer>): Prom
 
 /**
  * Wraps the calls the sweep needs on the prototypes they live on, once per
- * process: on a page, the `REPLACING` calls and the `UNPROMPTED` actions, and
- * the `UNPROMPTED` actions on a locator and an element handle. Not on a frame,
+ * process: on a page, the `REPLACING` and `LAID_OUT` calls and the `UNPROMPTED`
+ * actions, and the `UNPROMPTED` actions on a locator and an element handle. Not on a frame,
  * though a page's and a locator's actions run through one: a wrapper there
  * would be the innermost frame of every call and rename it `frame.fill`. The
  * prototypes are reached through a page of the browser's own made for it,
@@ -582,15 +603,16 @@ async function wrapOnce(browser: Browser): Promise<void> {
       await ask(page, DRAIN);
       return await call();
     });
-    wrap(pages, UNPROMPTED, async (page, call) => await marked(page, call));
+    wrap(pages, UNPROMPTED, async (page, call) => await marked(page, "start", call));
+    wrap(pages, LAID_OUT, async (page, call) => await marked(page, "called", call));
     wrap(
       prototypeOf(scratch.locator(":root")),
       UNPROMPTED,
-      async (locator, call) => await marked(locator.page(), call),
+      async (locator, call) => await marked(locator.page(), "start", call),
     );
     wrap(prototypeOf(handle), UNPROMPTED, async (element, call) => {
       const frame = await element.ownerFrame();
-      return await marked(frame?.page(), call);
+      return await marked(frame?.page(), "start", call);
     });
   } finally {
     await scratch.close();

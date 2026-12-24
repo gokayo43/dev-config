@@ -104,8 +104,8 @@ let go.
 
 A report leaves the page as the page makes it: overflow on the frame after the
 check that found it, and a shift as the browser hands it to the observer,
-except that a shift observed while a `fill`, `selectOption` or `setInputFiles`
-is running leaves when that action returns. The drain hands over whatever is
+except that a shift observed while a `fill`, `selectOption`, `setInputFiles` or
+`emulateMedia` is running leaves when that action returns. The drain hands over whatever is
 still held, before a wrapped call replaces the document and at the end of the
 test. A document replaced by a navigation it performs for itself, a redirect or
 a link the spec clicked, is never drained. Its `pagehide` handler hands over
@@ -143,11 +143,13 @@ events are dispatched from script. An event that lands after the action's own
 and before it returns moves the window later: one the page dispatches itself
 while `selectOption` or `setInputFiles` runs, or one from a second action run
 at the same time. A shift the action caused before that event then fails, so
-run two actions one after the other. Importing the sweep wraps those three on
-Playwright's page, locator and element-handle prototypes, and the five calls
-that replace a document on its page prototype, for every page in the process;
-a page no sweeping context watches goes straight through. Four things count as
-the page moving on its own:
+run two actions one after the other. `page.emulateMedia` lays the page out anew
+because the test asked, as Ctrl+P does for a person, so a shift is its from the
+call to 500ms after it returns. Importing the sweep wraps the first three on
+Playwright's page, locator and element-handle prototypes, and `emulateMedia`
+and the five calls that replace a document on its page prototype, for every
+page in the process; a page no sweeping context watches goes straight through.
+Four things count as the page moving on its own:
 
 - **Content a click asked for that arrives more than 500ms later.** A panel
   behind a slow request fails, which is what a person on a slow connection sees
@@ -348,7 +350,7 @@ already declares it as a fixture that is not an option.
   An embed that grows and pushes the page is the page's, and is seen.
 - **A shift the page makes on its own just after `fill`, `selectOption` or
   `setInputFiles`.** From the action's own input to 500ms after it returns,
-  every shift counts as the action's.
+  every shift counts as the action's. After `emulateMedia` it does from the call.
 - **A document whose scripting is disabled,** one served with a `sandbox`
   policy that does not allow scripts. The sweep's script sees that as the
   document starts and does nothing in it.
