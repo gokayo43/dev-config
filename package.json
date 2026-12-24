@@ -13,7 +13,8 @@
     "capacity-ramp": "./capacity-ramp.ts",
     "dev-server": "./dev-server.ts",
     "duplicate-code": "./duplicate-code.ts",
-    "request-timing-report": "./request-timing-report.ts"
+    "request-timing-report": "./request-timing-report.ts",
+    "test-kinds": "./dist/test-kinds-command.js"
   },
   "files": [
     "tsconfig.base.json",

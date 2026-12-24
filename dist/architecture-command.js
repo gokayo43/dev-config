@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { a as grouped, c as plural, i as asText, l as report, n as examined, o as isObject, r as Unable, s as notice, t as EXCEPTIONS } from "./examine-BgJh1H0U.js";
+import { C as plural, S as notice, g as grouped, p as Unable, w as report, x as isObject } from "./inspect-CSAJdZlZ.js";
+import { n as examined, r as asText, t as EXCEPTIONS } from "./examine-Llh84P_g.js";
 import { join } from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";

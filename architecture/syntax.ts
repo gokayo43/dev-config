@@ -29,8 +29,9 @@ interface Oxc {
   readonly visitorKeys: Readonly<Record<string, readonly string[]>>;
 }
 
-/** The parser the repository installed, or `Unable` with the line that installs it. */
+/** The parser the repository installed, or `Unable` with the line that installs it for `check`. */
 export async function loadParser(
+  check = "the architecture check",
   load: () => Promise<Oxc> = async () => await import("oxc-parser"),
 ): Promise<Parser> {
   let oxc: Oxc;
@@ -38,7 +39,7 @@ export async function loadParser(
     oxc = await load();
   } catch (error) {
     throw new Unable(
-      "the architecture check reads source with oxc-parser, which could not be loaded here: install it with `bun add -d oxc-parser` or `npm install -D oxc-parser`",
+      `${check} reads source with oxc-parser, which could not be loaded here: install it with \`bun add -d oxc-parser\` or \`npm install -D oxc-parser\``,
       { cause: error },
     );
   }

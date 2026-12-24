@@ -8,6 +8,7 @@
   "include": [
     "*.ts",
     "architecture/**/*.ts",
+    "test-kinds/**/*.ts",
     ".github/actions/**/*.ts",
     "anti-slop/**/*.js",
     "tests/**/*.ts"
