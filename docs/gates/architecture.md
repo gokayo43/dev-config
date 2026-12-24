@@ -217,6 +217,9 @@ empty one is left out, and a file in none of them is an error of the map.
 | `index`   | `steps`, `store`, `client`, `rules`, `tables`, `model` |
 | `server`  | what `index` may, and `index`                          |
 
+[The mutation lane](mutation-lane.md) mutates the `rules` and `model` of every
+cut subject, in a repository that turns it on.
+
 Every part may import itself. `index`, `server`, `queries` and `screens` are the
 **fronts**, the files other subjects may import; of a front that is a folder,
 each file directly in it. `index` is for everybody. `server` is for a program

@@ -5981,6 +5981,7 @@ const PARTS = [
 	"index",
 	"server",
 	"screens",
+	"queries",
 	"doors",
 	"steps",
 	"store",
@@ -6108,7 +6109,8 @@ const PART = new Map(PARTS.map((part) => [part, part]));
 const FRONTS = /* @__PURE__ */ new Set([
 	"index",
 	"server",
-	"screens"
+	"screens",
+	"queries"
 ]);
 const EXTENSION = /(?:\.d)?\.[cm]?[jt]sx?$/;
 /** The part of a cut subject a file is, by its path below the subject's folder. */
@@ -6308,8 +6310,15 @@ const LAYERS_BELOW = {
 	],
 	tables: ["tables", "model"],
 	model: ["model"],
+	queries: [
+		"queries",
+		"doors",
+		"rules",
+		"model"
+	],
 	screens: [
 		"screens",
+		"queries",
 		"rules",
 		"model"
 	],
@@ -6393,7 +6402,7 @@ const named = (place) => place.in === "subject" ? `the subject ${place.subject}`
 /** An import between two files of one subject. */
 function inside(from, to, edge) {
 	if (from.part === void 0 || to.part === void 0) return [];
-	if (to.part === "doors" && from.part !== "doors") return [door(to)];
+	if (to.part === "doors" && !LAYERS_BELOW[from.part].includes("doors")) return [door(to)];
 	if (from.part === "rules" && to.part === "tables" && edge.runtime) return [{
 		rule: "layer",
 		why: "rules take only types of tables, so that a rule is called without a database",
@@ -6409,9 +6418,11 @@ function inside(from, to, edge) {
 }
 const door = (to) => ({
 	rule: "door",
-	why: `a door of ${to.subject} is imported by the wiring and by its other doors alone`,
+	why: `a door of ${to.subject} is imported by the wiring, its other doors and its queries alone`,
 	fix: "call the step the door calls, through the subject's front where the caller is another subject"
 });
+/** The fronts a browser loads, each with the parts of another subject that may import it. */
+const BROWSER_FRONTS = /* @__PURE__ */ new Map([["screens", /* @__PURE__ */ new Set(["screens"])], ["queries", /* @__PURE__ */ new Set(["queries", "screens"])]]);
 /** An import that lands in another subject. */
 function across(map, from, to) {
 	const refusals = [];
@@ -6426,11 +6437,15 @@ function across(map, from, to) {
 		why: `this file is no front of ${to.subject}`,
 		fix: `import it from ${to.subject}'s front, and have the front hand it out where it does not yet`
 	});
-	else if (to.part === "screens" && from.in === "subject" && from.part !== void 0 && from.part !== "screens") refusals.push({
-		rule: "front",
-		why: `the screens of ${to.subject} are for pages and for other subjects' screens, and this is ${from.part}`,
-		fix: "import it in screens, or take what is no component from the subject's index or server"
-	});
+	else if (from.in === "subject" && from.part !== void 0 && to.part !== void 0) {
+		const { part } = to;
+		const readers = BROWSER_FRONTS.get(part);
+		if (readers !== void 0 && !readers.has(from.part)) refusals.push({
+			rule: "front",
+			why: `the ${part} of ${to.subject} are for pages and for other subjects' ${[...readers].join(" and ")}, and this is ${from.part}`,
+			fix: `import it there, or take what is ${part === "screens" ? "no component" : "no question to the server"} from the subject's index or server`
+		});
+	}
 	return refusals;
 }
 const REACHES_OUT = /* @__PURE__ */ new Set([

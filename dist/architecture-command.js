@@ -1,9 +1,29 @@
 #!/usr/bin/env node
-import { a as grouped, c as plural, i as asText, l as report, n as examined, o as isObject, r as Unable, s as notice, t as EXCEPTIONS } from "./examine-BgJh1H0U.js";
+import { a as grouped, c as plural, i as asText, l as report, n as examined, o as isObject, r as Unable, s as notice, t as EXCEPTIONS } from "./examine-8yEZAm1D.js";
+import { n as messageOf } from "./errors-GgzA-H3D.js";
 import { join } from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
+// architecture/load.ts
+/** The map as a repository keeps it: the file it lies in, and what that file exports. */
+/** The map's file, at the repository's root. */
+const MAP = "architecture.ts";
+const isMap = (value) => isObject(value) && isObject(value["subjects"]);
+/** The map of the repository at `root`; none where it keeps no such file. Runs that file, and throws `Unable` where no map comes out of it. */
+async function mapOf(root) {
+	const path = join(root, MAP);
+	if (!existsSync(path)) return void 0;
+	let loaded;
+	try {
+		loaded = await import(pathToFileURL(path).href);
+	} catch (error) {
+		throw new Unable(`${MAP} could not be loaded: ${messageOf(error)}`, { cause: error });
+	}
+	const map = isObject(loaded) ? loaded["default"] : void 0;
+	if (!isMap(map)) throw new Unable(`${MAP} exports no map: write it as \`export default defineArchitecture({ … })\``);
+	return map;
+}
 // architecture-command.ts
 /**
 * The architecture gate, run in a repository whose root holds `architecture.ts`.
@@ -19,22 +39,6 @@ import { pathToFileURL } from "node:url";
 * not judge: an argument or a map it cannot read, no parser, or a clone that
 * does not hold the base.
 */
-const MAP = "architecture.ts";
-const isMap = (value) => isObject(value) && isObject(value["subjects"]);
-async function mapOf(root) {
-	const path = join(root, MAP);
-	if (!existsSync(path)) throw new Unable(`there is no ${MAP} here: run this from the root of a repository whose map it holds, as \`export default defineArchitecture({ … })\``);
-	let loaded;
-	try {
-		loaded = await import(pathToFileURL(path).href);
-	} catch (error) {
-		throw new Unable(`${MAP} could not be loaded: ${messageOf(error)}`, { cause: error });
-	}
-	const map = isObject(loaded) ? loaded["default"] : void 0;
-	if (!isMap(map)) throw new Unable(`${MAP} exports no map: write it as \`export default defineArchitecture({ … })\``);
-	return map;
-}
-const messageOf = (error) => error instanceof Error ? error.message : String(error);
 function asked(args) {
 	try {
 		const { values } = parseArgs({
@@ -63,7 +67,7 @@ function print({ refused, errors, problems, accepted, handedOut }) {
 	for (const [subject, tables] of grouped(handedOut, (each) => each.subject, ({ table, readers }) => `${table} (${readers})`)) notice(`${subject} hands out these tables, each with how many others read it: ${tables.join(", ")}`);
 	report([
 		...errors.map(({ file, message }) => ({
-			file: file ?? MAP,
+			file: file ?? "architecture.ts",
 			message: `map: ${file === void 0 ? "" : `${file}: `}${capital(message)}.`
 		})),
 		...refused.map((finding) => ({
@@ -83,6 +87,7 @@ async function run() {
 	const { base, write } = asked(process.argv.slice(2));
 	const root = process.cwd();
 	const map = await mapOf(root);
+	if (map === void 0) throw new Unable(`there is no ${MAP} here: run this from the root of a repository whose map it holds, as \`export default defineArchitecture({ … })\``);
 	const found = await examined({
 		root,
 		map,

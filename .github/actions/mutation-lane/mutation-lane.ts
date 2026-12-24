@@ -3,12 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { MAP, mapOf } from "../../../architecture/load.ts";
+import { type Architecture, placed } from "../../../architecture/map.ts";
+import { isSource } from "../../../architecture/imports.ts";
+import { Unable } from "../../../architecture/syntax.ts";
 import manifest from "../../../package.json" with { type: "json" };
 
 import { branchChange } from "../_lib/change-set.ts";
 import {
   type ConfigObject,
   type Event,
+  git,
   isList,
   isObject,
   plural,
@@ -59,10 +64,10 @@ const READS_THE_BASE_REF =
   "the lane mutates what this branch changed, and the base ref is what changed is measured against";
 
 /**
- * What a repo declares its pure domain to be — the same element the layer rule
- * already reads, so that "pure domain" has one definition per repo rather than
- * a lint config and a gate input that can disagree. README's "Architecture
- * boundaries" is the shape.
+ * What a repo without a map declares its pure domain to be — the same element
+ * the layer rule already reads, so that "pure domain" has one definition per
+ * repo rather than a lint config and a gate input that can disagree. README's
+ * "Architecture boundaries" is the shape.
  */
 const OXLINTRC = ".oxlintrc.json";
 const DOMAIN = "domain";
@@ -152,26 +157,134 @@ function patternsIn(element: ConfigObject): string[] {
 }
 
 /**
- * What `.oxlintrc.json` declares its pure domain to be. A config that is
- * missing or will not parse is `readConfig`'s answer verbatim — the repo contract
- * already grades that file, and this gate has nothing to add to it. The
- * diagnostics of this gate's own are for the file that reads fine: one that
- * names no domain, and one whose pattern names something that is not a folder.
+ * Where the pure domain is, as pathspecs for git: what the architecture map
+ * places in `rules` and `model` where the repo keeps one, and otherwise what
+ * `.oxlintrc.json` declares. A config that is missing or will not parse is
+ * `readConfig`'s answer verbatim, with a map too, since whether it declares a
+ * second domain is then unknown: the repo contract already grades that file,
+ * and this gate has nothing to add to it.
  */
-async function domainGlobs(root: string): Promise<Answer<string[]>> {
+async function domainPathspecs(
+  root: string,
+  mutable: (path: string) => boolean,
+): Promise<Answer<readonly string[]> & { readonly note?: string }> {
   const { contents, problems } = await readConfig(root, OXLINTRC);
   if (contents === undefined) return { problems };
 
   const settings = contents["settings"];
   const elements = isObject(settings) ? settings["boundaries/elements"] : undefined;
-  const globs = (isList(elements) ? elements : [])
+  const declared = (isList(elements) ? elements : [])
     .filter(isObject)
-    .filter((element) => element["type"] === DOMAIN)
+    .filter((element) => element["type"] === DOMAIN);
+
+  let map: Architecture | undefined;
+  try {
+    map = await mapOf(root);
+  } catch (error) {
+    if (!(error instanceof Unable)) throw error;
+    return { problems: [{ file: MAP, message: error.message }] };
+  }
+  if (map === undefined) {
+    const globs = await domainGlobs(root, declared);
+    if ("problems" in globs) return globs;
+    // `:(glob)` gives git the pattern semantics the layer rule means, where a
+    // single wildcard stops at a slash and a double one does not — a bare
+    // pathspec crosses slashes on either, so a workspace's element would
+    // classify a project nested deeper than any workspace declares.
+    return { value: globs.value.map((glob) => `:(glob)${glob}/**`) };
+  }
+  if (declared.length > 0) {
+    return {
+      note: "the pure domain is declared twice",
+      problems: [
+        {
+          file: OXLINTRC,
+          message: `take the \`${DOMAIN}\` element out of ${OXLINTRC}: ${MAP} already says what is pure, by the \`rules\` and \`model\` of each cut subject, and two declarations could disagree`,
+        },
+      ],
+    };
+  }
+  const files = await pureFiles(root, map, mutable);
+  if ("problems" in files) return files;
+  return { value: files.value.map((file) => `:(literal)${file}`) };
+}
+
+/**
+ * The files the lane may mutate that the map places in the `rules` or `model`
+ * of a cut subject. Out of the commit rather than the index or the disk, since
+ * the commit is what is graded: a file missing from either of those is then
+ * still asked for, and refused where Stryker does not find it.
+ */
+async function pureFiles(
+  root: string,
+  map: Architecture,
+  mutable: (path: string) => boolean,
+): Promise<Answer<readonly string[]>> {
+  if (Object.values(map.subjects).every(({ uncut }) => uncut)) {
+    return {
+      problems: [
+        {
+          file: MAP,
+          message:
+            "cut a subject, so that its `rules` and `model` say what is pure, or turn the lane off: this map has no cut subject, so the lane would mutate nothing and pass",
+        },
+      ],
+    };
+  }
+
+  const tree = await git(root, ["ls-tree", "-r", "-z", "--name-only", "HEAD"]);
+  if (!tree.ok) throw new Error(`git could not list the files of the commit at ${root}`);
+  const { places, errors } = placed(map, tree.stdout.split("\0").filter(isSource));
+  if (errors.length > 0) {
+    return { problems: errors.map(({ file = MAP, message }) => ({ file, message })) };
+  }
+
+  const files = [...places].flatMap(([file, place]) =>
+    place.in === "subject" && (place.part === "rules" || place.part === "model") && mutable(file)
+      ? [file]
+      : [],
+  );
+  if (files.length === 0) {
+    return {
+      problems: [
+        {
+          file: MAP,
+          message:
+            "put the pure code of a cut subject in its `rules` or `model`, each a folder or one file such as `rules.ts`, or turn the lane off: no cut subject of this map has a TypeScript source file in either, so the lane would mutate nothing and pass",
+        },
+      ],
+    };
+  }
+
+  // Git answers in bytes. A name that is no UTF-8 was read with this mark in
+  // it, and asked for by that name git finds no such file and says nothing.
+  const misread = files.filter((file) => file.includes("\uFFFD"));
+  if (misread.length > 0) {
+    return {
+      problems: misread.map((file) => ({
+        file,
+        message: `rename ${file} so its name is plain UTF-8: git finds no file by the name the lane read, and an unmutated file reads as one with nothing wrong`,
+      })),
+    };
+  }
+  return { value: files };
+}
+
+/**
+ * The folders the layer rule's `domain` elements name. The diagnostics are for
+ * a config that reads fine: one that names no domain, and one whose pattern
+ * names something that is not a folder.
+ */
+async function domainGlobs(
+  root: string,
+  declared: readonly ConfigObject[],
+): Promise<Answer<string[]>> {
+  const globs = declared
     .flatMap(patternsIn)
     // A pattern names a folder, and a folder is often written with the slash
-    // that follows it. Left on, the pathspec below asks git for `<pattern>//**`
-    // and matches nothing — which is the shape a gate takes when it silently
-    // stops gating.
+    // that follows it. Left on, the pathspec asks git for `<pattern>//**` and
+    // matches nothing — which is the shape a gate takes when it silently stops
+    // gating.
     .map((pattern) => pattern.replace(/\/+$/, ""));
 
   if (globs.length === 0) {
@@ -496,31 +609,25 @@ export async function mutationLane({
     return { note: "the repo's bunfig retries failing tests", problems: [...retries] };
   }
 
-  const domain = await domainGlobs(root);
-  if (!("value" in domain)) {
-    return { note: "the pure domain is not declared", problems: [...domain.problems] };
-  }
-
-  // `:(glob)` gives git the pattern semantics the layer rule means, where a
-  // single wildcard stops at a slash and a double one does not — a bare
-  // pathspec crosses slashes on either, so a workspace's element would classify
-  // a project nested deeper than any workspace declares.
   const testCode = testCodeNames(await shippedLintBase());
   if ("problems" in testCode) {
     return { note: "the lint base's test code cannot be read", problems: [...testCode.problems] };
+  }
+  const mutable = mutableBeside(testCode.value);
+
+  const domain = await domainPathspecs(root, mutable);
+  if ("problems" in domain) {
+    const { note = "the pure domain is not declared", problems } = domain;
+    return { note, problems: [...problems] };
   }
 
   // A named test file is part of the change too: a branch that breaks one and
   // touches no domain file would otherwise pass here, and the next branch that
   // changes a domain file would meet the red baseline instead (dev-config#201).
   const named = namedFiles(run);
-  const mutable = mutableBeside(testCode.value);
   const change = await branchChange(root, event, {
     why: READS_THE_BASE_REF,
-    pathspecs: [
-      ...domain.value.map((glob) => `:(glob)${glob}/**`),
-      ...[...named].map((file) => `:(literal)${file}`),
-    ],
+    pathspecs: [...domain.value, ...[...named].map((file) => `:(literal)${file}`)],
     keeps: (path) => named.has(path) || mutable(path),
     // A move breaks a test's relative imports without writing a line of it.
     keepsMoved: (path) => named.has(path),

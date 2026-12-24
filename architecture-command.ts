@@ -13,48 +13,18 @@
  * not judge: an argument or a map it cannot read, no parser, or a clone that
  * does not hold the base.
  */
-import { existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-import { isObject, notice, plural, report } from "./.github/actions/_lib/gate.ts";
+import { notice, plural, report } from "./.github/actions/_lib/gate.ts";
 import { EXCEPTIONS, examined, type Verdict } from "./architecture/examine.ts";
 import type { Finding } from "./architecture/findings.ts";
-import type { Architecture } from "./architecture/map.ts";
+import { MAP, mapOf } from "./architecture/load.ts";
 import { asText } from "./architecture/exceptions.ts";
 import { Unable } from "./architecture/syntax.ts";
 import { grouped } from "./architecture/walks.ts";
-
-const MAP = "architecture.ts";
-
-const isMap = (value: unknown): value is Architecture =>
-  isObject(value) && isObject(value["subjects"]);
-
-async function mapOf(root: string): Promise<Architecture> {
-  const path = join(root, MAP);
-  if (!existsSync(path)) {
-    throw new Unable(
-      `there is no ${MAP} here: run this from the root of a repository whose map it holds, as \`export default defineArchitecture({ … })\``,
-    );
-  }
-  let loaded: unknown;
-  try {
-    loaded = await import(pathToFileURL(path).href);
-  } catch (error) {
-    throw new Unable(`${MAP} could not be loaded: ${messageOf(error)}`, { cause: error });
-  }
-  const map = isObject(loaded) ? loaded["default"] : undefined;
-  if (!isMap(map)) {
-    throw new Unable(
-      `${MAP} exports no map: write it as \`export default defineArchitecture({ … })\``,
-    );
-  }
-  return map;
-}
-
-const messageOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+import { messageOf } from "./errors.ts";
 
 interface Asked {
   readonly base: string | undefined;
@@ -126,6 +96,11 @@ async function run(): Promise<void> {
   const { base, write } = asked(process.argv.slice(2));
   const root = process.cwd();
   const map = await mapOf(root);
+  if (map === undefined) {
+    throw new Unable(
+      `there is no ${MAP} here: run this from the root of a repository whose map it holds, as \`export default defineArchitecture({ … })\``,
+    );
+  }
   const found = await examined({ root, map, ...(base === undefined ? {} : { base }) });
   if (write === undefined) {
     print(found.verdict);
