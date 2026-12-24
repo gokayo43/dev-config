@@ -88,6 +88,9 @@ export const LONG_AFTER = 900;
  */
 const LATE_FIELD = 1_200;
 
+/** A request answered late, as a promise, by each of the two ways a page has. */
+const ASKS_LATE = `const asked = async (method, path = "/held") => { const answer = await fetch(path, { method }); await answer.text(); }; const askedByXhr = (method) => new Promise((answered) => { const request = new XMLHttpRequest(); request.addEventListener("loadend", answered); request.open(method, "/held"); request.send(); });`;
+
 /** One block of the height a shift is measured in, so a diagnostic's distance is a number known here. */
 const BLOCK = 60;
 
@@ -277,6 +280,72 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
           `${CONTENT}<a href="/clean">on</a><script>${SHOWN}.then(() => setTimeout(() => { ${PUSH} }, ${LATE_SHIFT}))</script>`,
         ),
       },
+      // A save whose answer takes its time, and a list read again after it that
+      // takes as long: what the user asked for moves the content then. A button
+      // for each way a page can ask, and a list that saves as it is picked from.
+      "/saved": {
+        type: "text/html",
+        body: html(
+          `<button id="fetch">save</button><button id="xhr">save</button><select id="pick" aria-label="pick"><option>a</option><option>b</option></select>${CONTENT}<script>${ASKS_LATE} const saves = (id, type, ask) => document.getElementById(id).addEventListener(type, async () => { await ask("POST"); await ask("GET"); ${PUSH} }); saves("fetch", "click", asked); saves("xhr", "click", askedByXhr); saves("pick", "change", asked);</script>`,
+        ),
+      },
+      // The click only reads, so the page knew that something was to come.
+      "/read-late": {
+        type: "text/html",
+        body: html(
+          `<button id="open">open</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("open").addEventListener("click", async () => { await asked("GET"); ${PUSH} });</script>`,
+        ),
+      },
+      // The list read again after the save is what the save changed. What the
+      // page reads after that is its own.
+      "/read-on": {
+        type: "text/html",
+        body: html(
+          `<button id="save">save</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("save").addEventListener("click", async () => { await asked("POST"); await asked("GET"); await asked("GET"); ${PUSH} });</script>`,
+        ),
+      },
+      // The page writes on its own, a visit it counts say, behind an input event
+      // of its own, and is answered long before the field the test waits for.
+      "/writes-by-itself": {
+        type: "text/html",
+        body: html(
+          `<input id="other" aria-label="other">${CONTENT}<script>${ASKS_LATE} ${SHOWN}.then(async () => { setTimeout(() => { ${LATE_CONTROLS} }, ${LONG_AFTER * 3}); document.getElementById("other").dispatchEvent(new Event("input", { bubbles: true })); await asked("POST"); ${PUSH} })</script>`,
+        ),
+      },
+      // The save is sent on to the page it leads to, which takes its time.
+      "/saved-elsewhere": {
+        type: "text/html",
+        body: html(
+          `<button id="save">save</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("save").addEventListener("click", async () => { await asked("POST", "/leads-on"); await asked("GET"); ${PUSH} });</script>`,
+        ),
+      },
+      // The page goes on writing by itself after the save, as one that says it is
+      // still open does, and moves long after the save was answered.
+      "/writes-on": {
+        type: "text/html",
+        body: html(
+          `<button id="save">save</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("save").addEventListener("click", async () => { await asked("POST", "/at-once"); setInterval(() => asked("POST", "/at-once"), 300); setTimeout(() => { ${PUSH} }, ${LONG_AFTER * 2}); });</script>`,
+        ),
+      },
+      // The save was answered at once, and long before the page moves.
+      "/saved-at-once": {
+        type: "text/html",
+        body: html(
+          `<button id="save">save</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("save").addEventListener("click", async () => { await asked("POST", "/at-once"); setTimeout(() => { ${PUSH} }, ${LONG_AFTER}); });</script>`,
+        ),
+      },
+      // A page that says of a shift what no document of the sweep's says.
+      "/malformed-report": {
+        type: "text/html",
+        body: html(
+          `<div id="wide" style="width:${TOO_WIDE}px;height:10px"></div><script>window.__invariantSweep("layout-shift", "said by the page", null);</script>`,
+        ),
+      },
+      // Laid out for the printer, the content stands lower.
+      "/printed": {
+        type: "text/html",
+        body: html(`<style>@media print { body { padding-top: ${BLOCK}px } }</style>${CONTENT}`),
+      },
       // Everything here moves the content when the page is acted on: a click
       // opens a panel, typing grows a textarea, and a field that is filled or a
       // select that is chosen shows a line above it. Each control on a line of
@@ -460,6 +529,21 @@ export function serving(): Serving {
         return new Response(
           `<svg xmlns="http://www.w3.org/2000/svg" width="${TOO_WIDE}" height="10"><rect width="100%" height="100%" fill="#333"/></svg>`,
           { headers: { "content-type": "image/svg+xml" } },
+        );
+      }
+      if (path === "/at-once") return new Response("saved");
+      if (path === "/leads-on") return Response.redirect("/held", 303);
+      if (path === "/held") {
+        // Its head arrives at once, and the rest of it after the user's
+        // half-second is over.
+        return new Response(
+          new ReadableStream({
+            async start(answer) {
+              answer.enqueue("on its way");
+              await Bun.sleep(LONG_AFTER);
+              answer.close();
+            },
+          }),
         );
       }
       const page = pages.get(path);

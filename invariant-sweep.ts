@@ -63,6 +63,7 @@ import {
   type PlaywrightTestOptions,
   type PlaywrightWorkerArgs,
   type PlaywrightWorkerOptions,
+  type Request,
   // oxlint-disable-next-line eslint/no-restricted-imports -- the one import the base's ban points at: this module is what wraps `test`, so the fixture every spec is told to use has to reach the fixture it wraps
   test as base,
   type TestType,
@@ -89,6 +90,9 @@ const REPLACING = ["goto", "reload", "goBack", "goForward", "setContent"] as con
 
 /** The actions Playwright performs with nothing the browser counts as input, each marked as the user acting. */
 const UNPROMPTED = ["fill", "selectOption", "setInputFiles"] as const;
+
+/** The calls that change a page's layout themselves, each marked as the user acting from its start: Ctrl+P is theirs too. */
+const LAID_OUT = ["emulateMedia"] as const;
 
 /**
  * How long a document has to go unchanged before it has nothing further to
@@ -170,6 +174,72 @@ function measured(kind: unknown): kind is Measured {
   return MEASURED.some((each) => each === kind);
 }
 
+/** A stretch of time, in ms since the epoch. */
+interface Span {
+  readonly from: number;
+  readonly to: number;
+}
+
+/** What a document says of a shift beside its sentence, every time in ms since the epoch. */
+interface Moment {
+  /** What moved: a document that says it again of the same elements is not told twice. */
+  readonly what: string;
+  /** When the document was opened. */
+  readonly opened: number;
+  readonly at: number;
+  /** What the user did in the document until it was said. */
+  readonly acts: readonly Span[];
+}
+
+/** One request a page's own script made. */
+interface Sent extends Span {
+  readonly writes: boolean;
+}
+
+/**
+ * How far apart the browser's two clocks may stand, in ms: a request is timed by
+ * the machine's and an event by one set to it when the browser started. They
+ * were measured 3ms apart at most, and a machine that is setting its clock
+ * right can add to that.
+ */
+const DRIFT = 50;
+
+/** Whether `at` falls in what `span` explains: itself and `RECENT` after it. */
+function explains({ from, to }: Span, at: number): boolean {
+  return at >= from - DRIFT && at <= to + RECENT;
+}
+
+/**
+ * Whether a shift is the page's answer to what the user sent. The server answers
+ * when it gets to it, and the page moves then because they asked, so a shift is
+ * theirs from the moment a request of theirs leaves until `RECENT` after its
+ * answer, and so is one from any request that leaves in that time: the list read
+ * again after a save. A request is theirs when it writes and leaves within
+ * `RECENT` of something they did. A read alone explains nothing, as the page
+ * knew at the click that something was to come, and what only follows a save
+ * explains no further request, or a page that writes every second would be
+ * excused from its first save on.
+ *
+ * Judged once the test is over, from what Playwright saw leave: nothing is put
+ * in the place of the page's own `fetch`, which would show in how the page
+ * fails, and by then every act and every answer is known.
+ */
+function answers({ opened, at, acts }: Moment, requests: readonly Sent[]): boolean {
+  const own = requests.filter(({ from }) => from >= opened - DRIFT);
+  const saves = own.filter(({ writes, from }) => writes && acts.some((act) => explains(act, from)));
+  return own.some(
+    (sent) =>
+      explains(sent, at) &&
+      (saves.includes(sent) || saves.some((save) => explains(save, sent.from))),
+  );
+}
+
+/** The kinds of request a page's script makes and waits for: a `sendBeacon` is a `ping`, which nothing on the page answers to. */
+const ASKED = new Set(["fetch", "xhr"]);
+
+/** The methods that ask for something and change nothing. */
+const READS = new Set(["GET", "HEAD"]);
+
 /** One invariant, broken once. */
 interface Violation {
   readonly kind: "console.error" | "pageerror" | Measured;
@@ -241,9 +311,14 @@ const DRAIN = `window.${DRAINER}()`;
  * `selectOption` and `setInputFiles` dispatch theirs from script; or its return
  * if it set off none. The last rather than the first, because what comes before
  * an action's own input, a page's own dispatch while the action waits for its
- * element or another action's input, is not this action's. An entry observed
- * while any action runs is held until they all return, because its windows are
- * not known before then; any other is judged as it is observed.
+ * element or another action's input, is not this action's. A `LAID_OUT` call
+ * sets off no event and its shift can come before it returns, so an entry is its
+ * own from the moment it starts. An entry observed while any action runs is held
+ * until they all return, because its windows are not known before then; any
+ * other is judged as it is observed.
+ *
+ * A shift the document cannot excuse is reported with its moment and what the
+ * user did until then, and the runner has the last word on it (`answers`).
  *
  * The reporter is read once, here, so a page that later replaces the global
  * does not replace where its reports go.
@@ -262,6 +337,12 @@ const WATCH = `(() => {
     return;
   }
   const report = window.${REPORTER};
+  // Held from here on, because a spec can put a clock of its own in their place
+  // and stop it, and what the browser and the runner time by is the real one.
+  const now = performance.now.bind(performance);
+  const opened = performance.timeOrigin;
+  const later = window.setTimeout.bind(window);
+  const nextFrame = window.requestAnimationFrame.bind(window);
   const seen = new Set();
   const say = (kind, key, detail) => {
     if (seen.has(kind + " " + key)) return;
@@ -288,15 +369,15 @@ const WATCH = `(() => {
       + (named ? ", reaching past the right edge: " + named : "");
     say("overflow", detail, detail);
   };
-  const started = performance.now();
+  const started = now();
   let armed = 0;
   let changed = 0;
   let queued = false;
   const soon = () => {
-    changed = performance.now();
+    changed = now();
     if (queued) return;
     queued = true;
-    requestAnimationFrame(() => { queued = false; check(); });
+    nextFrame(() => { queued = false; check(); });
   };
   const fonts = document.fonts ? document.fonts.ready : Promise.resolve();
   const loaded = document.readyState === "complete"
@@ -304,7 +385,7 @@ const WATCH = `(() => {
     : new Promise((done) => window.addEventListener("load", done, { once: true }));
   fonts.then(soon);
   loaded.then(soon);
-  Promise.all([fonts, loaded]).then(() => { armed = performance.now(); soon(); });
+  Promise.all([fonts, loaded]).then(() => { armed = now(); soon(); });
   const until = () => armed === 0
     ? started + ${CAP}
     : Math.min(Math.max(changed, armed) + ${QUIET}, armed + ${QUIET * 2});
@@ -327,6 +408,7 @@ const WATCH = `(() => {
     return legs.length ? legs.join(" and ") : "by less than a pixel";
   };
   const marks = [];
+  const touches = [];
   const held = [];
   const running = new Map();
   const judge = (entry) => {
@@ -336,24 +418,34 @@ const WATCH = `(() => {
     const moved = sources.length
       ? sources.map((source) => named(source) + " moved " + travel(source)).join(", ")
       : "something moved";
-    say("layout-shift", sources.length ? sources.map(named).join(", ") : score,
-      score + ", with no input in the ${RECENT}ms before: " + moved);
+    report("layout-shift", score + ", with no input in the ${RECENT}ms before: " + moved, {
+      what: sources.length ? sources.map(named).join(", ") : score,
+      opened,
+      at: opened + entry.startTime,
+      acts: [...touches, ...marks].map(({ from, to }) => ({ from: opened + from, to: opened + to })),
+    });
   };
   window.${ACTOR} = (edge, id) => {
-    if (edge === "start") return void running.set(id, { trusted: undefined, any: undefined });
-    const now = performance.now();
+    const at = now();
+    if (edge !== "end")
+      return void running.set(id, { called: edge === "called" ? at : undefined, trusted: undefined, any: undefined });
     // Undefined for an action that replaced the document: it ends in one it never started in.
     const action = running.get(id);
     running.delete(id);
-    marks.push({ from: (action && (action.trusted ?? action.any)) ?? now, to: now });
+    marks.push({ from: (action && (action.called ?? action.trusted ?? action.any)) ?? at, to: at });
     if (running.size === 0) held.splice(0).forEach(judge);
   };
   for (const type of ["input", "change"]) {
     window.addEventListener(type, (event) => {
       for (const action of running.values()) {
-        action.any = event.timeStamp;
-        if (event.isTrusted) action.trusted = event.timeStamp;
+        action.any = now();
+        if (event.isTrusted) action.trusted = now();
       }
+    }, true);
+  }
+  for (const type of ["pointerdown", "pointerup", "click", "keydown", "input", "change"]) {
+    window.addEventListener(type, (event) => {
+      if (event.isTrusted) touches.push({ from: now(), to: now() });
     }, true);
   }
   const shifted = (entries) => {
@@ -378,12 +470,12 @@ const WATCH = `(() => {
   window.addEventListener("pagehide", flush);
   window.${DRAINER} = () => new Promise((done) => {
     const wait = () => {
-      const left = until() - performance.now();
+      const left = until() - now();
       // Capped, so that a document arming mid-wait is noticed rather than slept
       // through: once armed, the deadline is never further off than this.
-      if (left > 0) return void setTimeout(wait, Math.min(left, ${QUIET}));
+      if (left > 0) return void later(wait, Math.min(left, ${QUIET}));
       flush();
-      requestAnimationFrame(() => requestAnimationFrame(done));
+      nextFrame(() => nextFrame(done));
     };
     wait();
   });
@@ -399,6 +491,58 @@ const WATCH = `(() => {
     attributes: true,
   });
 })();`;
+
+/** When a request was noticed, and when it was seen to be answered or to fail. */
+interface Noted {
+  readonly noticed: number;
+  answered?: number;
+}
+
+/**
+ * What `page`'s own document asked for, a request that was sent on elsewhere as
+ * the one its script made. The browser says when it began to send and when the
+ * whole answer was in, which this process may be too busy to notice in time. It
+ * begins late with a request that a route or a preflight holds, and that was
+ * noticed before.
+ */
+function requestsOf(page: Page, sent: ReadonlyMap<Request, Noted>): Sent[] {
+  return [...sent].flatMap(([request, { noticed }]) => {
+    // A service worker's request has no frame to ask for.
+    if (request.serviceWorker() !== null || request.frame() !== page.mainFrame()) return [];
+    if (request.redirectedFrom() !== null) return [];
+    let last = request;
+    for (let next = last.redirectedTo(); next !== null; next = last.redirectedTo()) last = next;
+    const { startTime, responseEnd } = last.timing();
+    const began = request.timing().startTime;
+    return [
+      {
+        from: began > 0 ? Math.min(began, noticed) : noticed,
+        to: responseEnd >= 0 ? startTime + responseEnd : (sent.get(last)?.answered ?? Infinity),
+        writes: !READS.has(request.method()),
+      },
+    ];
+  });
+}
+
+/** Whether a report says when a user acted, as `Span` has it. */
+function isSpan(said: unknown): said is Span {
+  if (typeof said !== "object" || said === null || !("from" in said) || !("to" in said))
+    return false;
+  return typeof said.from === "number" && typeof said.to === "number";
+}
+
+/** Whether a report says of a shift what the sweep's own script says. A page can call the bridge too. */
+function isMoment(said: unknown): said is Moment {
+  if (typeof said !== "object" || said === null) return false;
+  if (!("what" in said && "opened" in said && "at" in said && "acts" in said)) return false;
+  return (
+    typeof said.what === "string" &&
+    typeof said.opened === "number" &&
+    typeof said.at === "number" &&
+    Array.isArray(said.acts) &&
+    said.acts.every(isSpan)
+  );
+}
 
 /** The option a repo sets, declared so `test.use({ sweepAllowlist })` type-checks. */
 export interface InvariantSweep {
@@ -476,8 +620,14 @@ async function ask(page: Page, expression: string): Promise<void> {
   }
 }
 
-/** Telling a document the action numbered `id` has reached `edge`: started, or returned, which is its mark. */
-function acted(edge: "start" | "end", id: number): string {
+/**
+ * How an action begins, which decides when its shifts are its own: at its input
+ * for one that waits for its field first, or as it is called.
+ */
+type Begins = "start" | "called";
+
+/** Telling a document the action numbered `id` has reached `edge`: begun, or returned, which is its mark. */
+function acted(edge: Begins | "end", id: number): string {
   return `window.${ACTOR}(${JSON.stringify(edge)}, ${id})`;
 }
 
@@ -488,11 +638,16 @@ type Replacing = (typeof REPLACING)[number];
 
 type Unprompted = (typeof UNPROMPTED)[number];
 
+type LaidOut = (typeof LAID_OUT)[number];
+
 /** The classes whose prototypes the sweep wraps. */
 type Wrapped = Page | Locator | ElementHandle;
 
 /** Every method the sweep wraps, as Playwright types it. */
-type Called = Page[Replacing | Unprompted] | Locator[Unprompted] | ElementHandle[Unprompted];
+type Called =
+  | Page[Replacing | Unprompted | LaidOut]
+  | Locator[Unprompted]
+  | ElementHandle[Unprompted];
 
 /** What a wrapped method is called with. */
 type Passed = Parameters<Called>[number];
@@ -503,9 +658,9 @@ type Answer = Awaited<ReturnType<Called>>;
 /** One wrapped method as its prototype holds it, called on `Self`. */
 type Method<Self extends Wrapped> = (this: Self, ...args: Passed[]) => Promise<Answer>;
 
-/** The methods of `Self`'s prototype the sweep wraps: the replacing calls are a page's alone. */
+/** The methods of `Self`'s prototype the sweep wraps: the replacing calls and the one that lays out are a page's alone. */
 type Methods<Self extends Wrapped> = Record<
-  Self extends Page ? Replacing | Unprompted : Unprompted,
+  Self extends Page ? Replacing | Unprompted | LaidOut : Unprompted,
   Method<Self>
 >;
 
@@ -551,12 +706,16 @@ function wrap<Self extends Wrapped, Name extends string>(
   }
 }
 
-/** Runs an `UNPROMPTED` action, and marks the user as having acted when it returns. */
-async function marked(page: Page | undefined, call: () => Promise<Answer>): Promise<Answer> {
+/** Runs an `UNPROMPTED` or `LAID_OUT` action, and marks the user as having acted when it returns. */
+async function marked(
+  page: Page | undefined,
+  begins: Begins,
+  call: () => Promise<Answer>,
+): Promise<Answer> {
   if (page === undefined) return await call();
   actions += 1;
   const id = actions;
-  await ask(page, acted("start", id));
+  await ask(page, acted(begins, id));
   try {
     return await call();
   } finally {
@@ -566,8 +725,8 @@ async function marked(page: Page | undefined, call: () => Promise<Answer>): Prom
 
 /**
  * Wraps the calls the sweep needs on the prototypes they live on, once per
- * process: on a page, the `REPLACING` calls and the `UNPROMPTED` actions, and
- * the `UNPROMPTED` actions on a locator and an element handle. Not on a frame,
+ * process: on a page, the `REPLACING` and `LAID_OUT` calls and the `UNPROMPTED`
+ * actions, and the `UNPROMPTED` actions on a locator and an element handle. Not on a frame,
  * though a page's and a locator's actions run through one: a wrapper there
  * would be the innermost frame of every call and rename it `frame.fill`. The
  * prototypes are reached through a page of the browser's own made for it,
@@ -582,15 +741,16 @@ async function wrapOnce(browser: Browser): Promise<void> {
       await ask(page, DRAIN);
       return await call();
     });
-    wrap(pages, UNPROMPTED, async (page, call) => await marked(page, call));
+    wrap(pages, UNPROMPTED, async (page, call) => await marked(page, "start", call));
+    wrap(pages, LAID_OUT, async (page, call) => await marked(page, "called", call));
     wrap(
       prototypeOf(scratch.locator(":root")),
       UNPROMPTED,
-      async (locator, call) => await marked(locator.page(), call),
+      async (locator, call) => await marked(locator.page(), "start", call),
     );
     wrap(prototypeOf(handle), UNPROMPTED, async (element, call) => {
       const frame = await element.ownerFrame();
-      return await marked(frame?.page(), call);
+      return await marked(frame?.page(), "start", call);
     });
   } finally {
     await scratch.close();
@@ -648,6 +808,14 @@ export const test: TestType<
     });
 
     const violations: Violation[] = [];
+    /** Every shift a document could not excuse, for `answers` to judge at the end. */
+    const shifts: {
+      readonly page: Page;
+      readonly moment: Moment;
+      readonly violation: Violation;
+    }[] = [];
+    /** Every request a page's script made, by when it was noticed and when it was answered. */
+    const sent = new Map<Request, Noted>();
     /** Every URL the browser actually loaded a document or a script from. */
     const fetched = new Set<string>();
 
@@ -679,6 +847,15 @@ export const test: TestType<
     context.on("response", (response) => {
       if (ADDRESSABLE.has(response.request().resourceType())) fetched.add(response.url());
     });
+    context.on("request", (request) => {
+      if (ASKED.has(request.resourceType())) sent.set(request, { noticed: Date.now() });
+    });
+    const answered = (request: Request): void => {
+      const noted = sent.get(request);
+      if (noted !== undefined) noted.answered = Date.now();
+    };
+    context.on("requestfinished", answered);
+    context.on("requestfailed", answered);
     context.on("console", (message) => {
       const page = message.page();
       if (page === null || message.type() !== "error") return;
@@ -707,10 +884,15 @@ export const test: TestType<
     // navigation runs reads it in its first frame. A *binding* rather than a
     // plain exposed function: a binding is told which frame called it, so the
     // URL is the frame's own and a report from any but the top frame is dropped.
-    await context.exposeBinding(REPORTER, ({ frame, page }, kind: unknown, detail: unknown) => {
-      if (frame !== page.mainFrame() || !measured(kind)) return;
-      record({ kind, at: frame.url(), detail: sanitized(detail) });
-    });
+    await context.exposeBinding(
+      REPORTER,
+      ({ frame, page }, kind: unknown, detail: unknown, moment: unknown) => {
+        if (frame !== page.mainFrame() || !measured(kind)) return;
+        const violation = { kind, at: frame.url(), detail: sanitized(detail) };
+        if (isMoment(moment)) shifts.push({ page, moment, violation });
+        else record(violation);
+      },
+    );
     await context.addInitScript(WATCH);
     context.on("page", adopt);
     for (const open of context.pages()) adopt(open);
@@ -718,6 +900,14 @@ export const test: TestType<
     await provide(context);
 
     await Promise.all(context.pages().map(async (page) => await ask(page, DRAIN)));
+
+    const told = new Set<string>();
+    for (const { page, moment, violation } of shifts) {
+      const key = `${moment.opened} ${moment.what}`;
+      if (told.has(key) || answers(moment, requestsOf(page, sent))) continue;
+      told.add(key);
+      record(violation);
+    }
 
     expect(
       violations.map(describe),

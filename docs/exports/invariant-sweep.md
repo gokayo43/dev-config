@@ -104,8 +104,8 @@ let go.
 
 A report leaves the page as the page makes it: overflow on the frame after the
 check that found it, and a shift as the browser hands it to the observer,
-except that a shift observed while a `fill`, `selectOption` or `setInputFiles`
-is running leaves when that action returns. The drain hands over whatever is
+except that a shift observed while a `fill`, `selectOption`, `setInputFiles` or
+`emulateMedia` is running leaves when that action returns. The drain hands over whatever is
 still held, before a wrapped call replaces the document and at the end of the
 test. A document replaced by a navigation it performs for itself, a redirect or
 a link the spec clicked, is never drained. Its `pagehide` handler hands over
@@ -143,14 +143,30 @@ events are dispatched from script. An event that lands after the action's own
 and before it returns moves the window later: one the page dispatches itself
 while `selectOption` or `setInputFiles` runs, or one from a second action run
 at the same time. A shift the action caused before that event then fails, so
-run two actions one after the other. Importing the sweep wraps those three on
-Playwright's page, locator and element-handle prototypes, and the five calls
-that replace a document on its page prototype, for every page in the process;
-a page no sweeping context watches goes straight through. Four things count as
-the page moving on its own:
+run two actions one after the other. `page.emulateMedia` lays the page out anew
+because the test asked, as Ctrl+P does for a person, so a shift is its from the
+call to 500ms after it returns. Importing the sweep wraps the first three on
+Playwright's page, locator and element-handle prototypes, and `emulateMedia`
+and the five calls that replace a document on its page prototype, for every
+page in the process; a page no sweeping context watches goes straight through.
 
-- **Content a click asked for that arrives more than 500ms later.** A panel
-  behind a slow request fails, which is what a person on a slow connection sees
+What the user sends is answered when the server gets to it, and the page moves
+then because they asked: the row they deleted goes, the total they changed gets
+longer. So a shift is theirs from the moment a request of theirs leaves until
+500ms after its answer, however long that takes, and so is one from a request
+that leaves in that time, such as the list read again after a save. A request is
+theirs when the page's own script makes it, it writes, which is any method but
+GET and HEAD, and it leaves within 500ms of something they did. A read that
+follows a read explains nothing more, and neither does a write that only follows
+a save. The sweep takes this from what Playwright
+saw leave and be answered, and judges it when the test is over, so the page's
+own `fetch` is left as it is. Without this, a suite passed on a quick machine
+and failed on a busy one.
+
+Four things count as the page moving on its own:
+
+- **Content a click only reads, that arrives more than 500ms later.** A panel
+  behind a slow GET fails, which is what a person on a slow connection sees
   too. Show the panel's frame at the click, and fill it when the data arrives.
 - **A shift `hover`, `focus()` or `dispatchEvent` causes,** or an `input` event
   the page dispatches itself. None of them is input to the browser.
@@ -211,8 +227,10 @@ the observers it reads. The script reads its reporter once, as the document
 starts, so a page that later assigns over that global by accident still
 reports.
 
-The bridge takes **one string**, and a `kind` it accepts only from the two the
-page measures, `overflow` and `layout-shift`. The URL is the one Playwright says
+The bridge takes **one string**, a `kind` it accepts only from the two the page
+measures, `overflow` and `layout-shift`, and for a shift the moment it happened
+and when the user acted before it. A report without a well-formed moment is told
+as it stands. The URL is the one Playwright says
 that frame is at, and a report from anything but the top frame is dropped — so a cross-origin iframe cannot
 invent a violation for the page carrying it, nor choose which allowlist bucket
 one lands in. The string is stripped of every control character, which is what
@@ -348,7 +366,18 @@ already declares it as a fixture that is not an option.
   An embed that grows and pushes the page is the page's, and is seen.
 - **A shift the page makes on its own just after `fill`, `selectOption` or
   `setInputFiles`.** From the action's own input to 500ms after it returns,
-  every shift counts as the action's.
+  every shift counts as the action's. After `emulateMedia` it does from the call.
+- **A shift the page makes on its own while an answer to the user's write is
+  awaited,** and up to 500ms after it. A read that leaves in that time and is
+  never answered, a long poll say, keeps it from being seen for good.
+- **A slow panel behind a click that also writes:** a read sent as a POST, as
+  GraphQL sends them, or a call that counts clicks beside the panel's own read.
+  Nothing in the request says that the user will not see what it changed.
+- **That a shift was the user's when their write left later than 500ms after
+  what they did,** a save that waits for them to stop typing say, or for the
+  browser's own `confirm()`, or when it was sent some other way: a `WebSocket`, a
+  `sendBeacon`, a form that opens a page, a frame's own request. Such a shift
+  fails.
 - **A document whose scripting is disabled,** one served with a `sandbox`
   policy that does not allow scripts. The sweep's script sees that as the
   document starts and does nothing in it.
