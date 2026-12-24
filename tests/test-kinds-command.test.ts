@@ -93,3 +93,45 @@ describe("never passes what it could not judge", () => {
     expect(status).toBe(2);
   });
 });
+
+describe("--times", () => {
+  const at = async (seconds: number, args: readonly string[]): Promise<Ran> => {
+    await using repo = await history({
+      ...CLEAN,
+      "lane.xml": `<testsuites name="bun test"><testsuite name="tests/parts/price.test.ts" time="${seconds}"/></testsuites>`,
+    });
+    return await ran([...SOURCE, "--times", ...args], repo.root);
+  };
+
+  test("says how many files it held to their time, and refuses a slow one", async () => {
+    expect(await at(0.2, ["--kind", "rule", "lane.xml"])).toEqual({
+      said: "::notice::test-kinds passes, over the times of 1 of 1 new rule test\n",
+      status: 0,
+    });
+    const { said, status } = await at(2, ["--kind", "rule", "lane.xml"]);
+    expect(said).toStartWith("::error file=tests/parts/price.test.ts::time: ");
+    expect(said).toEndWith(
+      "::notice::test-kinds refuses 1, over the times of 1 of 1 new rule test\n",
+    );
+    expect(status).toBe(1);
+  });
+
+  test("is no verdict when the run of a slow file by itself fails", async () => {
+    const alone = ["--", "false", "{file}", "{report}"];
+    const { said, status } = await at(2, ["--kind", "rule", "lane.xml", ...alone]);
+    expect(said).toContain("its run alone says nothing: it ended with 1");
+    expect(status).toBe(2);
+  });
+
+  test.each<[string, string[]]>([
+    ["no kind", ["lane.xml"]],
+    ["a kind there is not", ["--kind", "unit", "lane.xml"]],
+    ["no report", ["--kind", "rule"]],
+    ["a base", ["--kind", "rule", "--base", "HEAD", "lane.xml"]],
+    ["a command that names no file", ["--kind", "rule", "lane.xml", "--", "true", "{report}"]],
+  ])("refuses to judge with %s", async (_, args) => {
+    const { said, status } = await at(0.2, args);
+    expect(said).toContain("usage: test-kinds");
+    expect(status).toBe(2);
+  });
+});

@@ -76,6 +76,10 @@
       "types": "./dist/architecture.d.ts",
       "default": "./dist/architecture.js"
     },
+    "./test-kinds/vitest": {
+      "types": "./dist/test-kinds-vitest.d.ts",
+      "default": "./dist/test-kinds-vitest.js"
+    },
     "./count-budget": {
       "types": "./dist/count-budget.d.ts",
       "default": "./dist/count-budget.js"
@@ -183,7 +187,8 @@
     "tailwindcss": "4.3.5",
     "tsdown": "0.23.7",
     "typescript": "7.0.2",
-    "vite": "8.3.8"
+    "vite": "8.3.8",
+    "vitest": "4.1.12"
   },
   "peerDependencies": {
     "@playwright/test": ">=1.62",
@@ -193,7 +198,8 @@
     "eslint-plugin-boundaries": ">=7",
     "fast-check": ">=4",
     "knip": ">=6.38",
-    "oxc-parser": ">=0.148"
+    "oxc-parser": ">=0.148",
+    "vitest": ">=4.1"
   },
   "peerDependenciesMeta": {
     "@playwright/test": {
@@ -218,6 +224,9 @@
       "optional": true
     },
     "oxc-parser": {
+      "optional": true
+    },
+    "vitest": {
       "optional": true
     }
   },

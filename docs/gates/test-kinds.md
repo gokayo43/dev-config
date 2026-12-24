@@ -2,8 +2,9 @@
 
 `test-kinds` keeps a repository's new tests in the new way while the old ones
 are still there. A new test file is named for what it is, loads nothing its kind
-may not load, and makes no page without a browser. The repository lists the
-places whose tests are still made the old way, and that list only gets shorter.
+may not load, makes no page without a browser, and takes no longer than its kind
+may. The repository lists the places whose tests are still made the old way, and
+that list only gets shorter.
 
 ```
 ::error file=tests/parts/price.test.ts,line=2::reach: tests/parts/price.test.ts -> mysql2. It is the database client; it is reached by tests/parts/price.test.ts -> src/client.ts -> mysql2. Break the chain at the import that does not belong in it, or take its type alone.
@@ -34,17 +35,31 @@ is added to git. `--base` and the checkout's `fetch-depth: 0` are as for
 [`architecture`](architecture.md#running-it). It reads only the files the new
 tests load.
 
+The time of a test is not in its text, so a second call holds the new files of
+one kind to it. It belongs at the end of the lane that ran them, in the same job:
+
+```sh
+bun test --reporter=junit --reporter-outfile=db.xml tests/parts
+bun run test-kinds --times --kind database db.xml --all -- \
+  bun test --reporter=junit --reporter-outfile={report} {file}
+```
+
+It takes every report the lane wrote. `--all` also refuses a new file of the kind
+that is in none of them, so that a file no lane runs is found, and one that threw
+while it loaded with it. It ends with the same statuses, and 2 also stands for a
+report it cannot read and a run after `--` that fails.
+
 ## Which files
 
 A **test file** is a source file whose name holds `.test.` or `.spec.` right
 before its extension, outside the places `walks` names. One that `old` does not
 name is **new**, and has one of three names:
 
-| Name                                     | Kind                                    |
-| ---------------------------------------- | --------------------------------------- |
-| `<capability>.test.ts`                   | rule: a plain function handed its facts |
-| `<capability>.db.test.ts`                | database                                |
-| `<capability>.browser.test.ts` or `.tsx` | browser                                 |
+| Name                                     | Kind                                    | Time |
+| ---------------------------------------- | --------------------------------------- | ---- |
+| `<capability>.test.ts`                   | rule: a plain function handed its facts | 1 s  |
+| `<capability>.db.test.ts`                | database                                | 5 s  |
+| `<capability>.browser.test.ts` or `.tsx` | browser                                 | 10 s |
 
 `<capability>` holds no dot. Any other name is refused.
 
@@ -81,7 +96,8 @@ it with 2.
 - `never` is what no test of a kind may load. An entry names a `file` or a
   `package`, which covers what lies under it, and says `why`. `except` names the
   test files it does not hold for.
-- `slower` gives one file a limit of its own.
+- `slower` gives one file a limit of its own. One that stays under its kind's
+  limit all the same is told in a notice, and refused by nothing.
 
 ## The rules
 
@@ -92,7 +108,26 @@ it with 2.
 | `page`     | in every kind, a new test file that loads `jsdom`, `happy-dom` or a package under `@happy-dom/`, or asks for one by Vitest's `@vitest-environment` comment         |
 | `old`      | a pattern in `old` that names a test file the base's `old` did not, one that matches no test file, and a new test file in a place `old` names                      |
 | `slower`   | an entry for a file that is no new test, and one without a `why`                                                                                                   |
+| `time`     | a new test file that takes longer than its kind may, or than `slower` gives it; and with `--all` one that no report holds                                          |
 | `settings` | a pattern in `walks`, a `file` in `never` or an `except` that matches nothing, and a `package` that no `package.json` names and that is no module of the runtime's |
+
+**Time** counts what a file sets up, loads and runs together, for the whole file.
+Bun's JUnit report holds that. Vitest's leaves out setup and loading, so a Vitest
+lane writes its report with the reporter shipped here, and any other is refused:
+
+```ts
+reporters: ["default", ["@gokayo43/dev-config/test-kinds/vitest", { outputFile: "rules.xml" }]];
+```
+
+On a command line that is `--reporter=@gokayo43/dev-config/test-kinds/vitest` with
+`--outputFile={report}`. How long Vitest takes to start a file's environment is
+not counted.
+
+A file over its limit runs once more by itself, with the command after `--`, where
+`{file}` and `{report}` stand for the file and the report to write. The shorter
+time counts, since beside others a file waits for the processor, and in a process
+files share the first one pays for what all of them load. Without a command the
+one time stands.
 
 `reach` counts what is there as the program runs, `import()` and `require` with
 it, through aliases and files that hand names on. A type is erased, and counts

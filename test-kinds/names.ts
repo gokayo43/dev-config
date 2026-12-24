@@ -1,6 +1,6 @@
 /** Which file is a test, and what its name says of it. */
 
-const KINDS = ["rule", "database", "browser"] as const;
+export const KINDS = ["rule", "database", "browser"] as const;
 export type Kind = (typeof KINDS)[number];
 
 const TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/;

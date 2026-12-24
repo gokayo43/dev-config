@@ -1,4 +1,4 @@
-/** The static half of the check: the settings, the list of old places, and what each new test file is named and loads. */
+/** The check over a repository: its settings and which of its test files are new, handed to the rules. */
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
@@ -7,11 +7,14 @@ import { baseOf, fileAt, filesAt, renamesSince, trackedFiles } from "../architec
 import { isSource, packageName } from "../architecture/imports.ts";
 import { matcher, type PathPattern, type Target } from "../architecture/map.ts";
 import { loadParser, Unable } from "../architecture/syntax.ts";
+import { alone } from "./alone.ts";
 import type { Finding } from "./findings.ts";
 import { judgeLoads } from "./loads.ts";
 import { type Base, judgeLists } from "./lists.ts";
-import { eachKind, isTest, kindOf, type PerKind } from "./names.ts";
+import { eachKind, isTest, type Kind, kindOf, type PerKind } from "./names.ts";
+import { longest, timesIn } from "./reports.ts";
 import { SETTINGS, type Settings, settingsIn } from "./settings.ts";
+import { type Judged, judgeTimes } from "./times.ts";
 
 export interface Checked {
   readonly refused: readonly Finding[];
@@ -21,22 +24,46 @@ export interface Checked {
   readonly old: number;
 }
 
-export async function checked(root: string, base?: string): Promise<Checked> {
-  const path = join(root, SETTINGS);
-  if (!existsSync(path)) {
+interface Tests {
+  readonly settings: Settings;
+  /** Every file git tracks that is there. */
+  readonly files: readonly string[];
+  /** Every test file, a walk with them. */
+  readonly all: readonly string[];
+  readonly fresh: readonly string[];
+  readonly old: readonly string[];
+}
+
+const readAt =
+  (root: string) =>
+  (file: string): string =>
+    readFileSync(join(root, file), "utf8");
+
+function testsIn(root: string): Tests {
+  if (!existsSync(join(root, SETTINGS))) {
     throw new Unable(
       `there is no ${SETTINGS} here: run this from the root of a repository that holds one`,
     );
   }
-  const read = (file: string): string => readFileSync(join(root, file), "utf8");
-  const settings = settingsIn(read(SETTINGS), SETTINGS);
+  const settings = settingsIn(readAt(root)(SETTINGS), SETTINGS);
   // A file deleted and not yet staged is tracked still.
   const files = trackedFiles(root).filter((file) => existsSync(join(root, file)));
   const all = files.filter(isTest);
   const isWalk = matcher(settings.walks);
-  const tests = all.filter((test) => !isWalk(test));
   const isOld = matcher(settings.old);
-  const fresh = tests.filter((test) => !isOld(test));
+  const tests = all.filter((test) => !isWalk(test));
+  return {
+    settings,
+    files,
+    all,
+    fresh: tests.filter((test) => !isOld(test)),
+    old: tests.filter(isOld),
+  };
+}
+
+export async function checked(root: string, base?: string): Promise<Checked> {
+  const { settings, files, all, fresh, old } = testsIn(root);
+  const read = readAt(root);
   const parser = await loadParser("test-kinds");
   return {
     refused: [
@@ -46,7 +73,38 @@ export async function checked(root: string, base?: string): Promise<Checked> {
       ...judgeLoads(parser, { files, read }, fresh, settings.never),
     ],
     fresh: eachKind((kind) => fresh.filter((test) => kindOf(test) === kind).length),
-    old: tests.length - fresh.length,
+    old: old.length,
+  };
+}
+
+export interface Lanes {
+  readonly kind: Kind;
+  readonly reports: readonly string[];
+  /** Whether every new test file of that kind must be in the reports. */
+  readonly all: boolean;
+  /** The command that runs one file by itself, with `{file}` and `{report}` in it; empty for none. */
+  readonly command: readonly string[];
+}
+
+export interface Timed extends Judged {
+  /** How many of the kind's new test files the reports hold. */
+  readonly held: number;
+  readonly fresh: number;
+}
+
+/** Holds the new test files of one kind to their time, by the reports their run left. */
+export function timed(root: string, { kind, reports, all, command }: Lanes): Timed {
+  const { settings, fresh } = testsIn(root);
+  const files = fresh.filter((test) => kindOf(test) === kind);
+  const times = longest(reports.map((report) => timesIn(report, root)));
+  return {
+    ...judgeTimes(
+      { kind, files, times, all },
+      settings.slower,
+      command.length === 0 ? undefined : (file) => alone(root, command, file),
+    ),
+    held: files.filter((file) => times.has(file)).length,
+    fresh: files.length,
   };
 }
 

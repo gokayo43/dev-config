@@ -1,8 +1,41 @@
 #!/usr/bin/env node
-import { C as plural, S as notice, _ as reaching, a as packageName, c as baseOf, d as renamesSince, f as trackedFiles, h as chains, i as isSource, l as fileAt, m as loadParser, n as matcher, o as resolver, p as Unable, r as slashed, s as opened, t as inspect$1, u as filesAt, w as report, x as isObject } from "./inspect-CSAJdZlZ.js";
+import { A as chains, B as report, D as filesAt, E as fileAt, L as isObject, M as reaching, O as renamesSince, R as notice, T as baseOf, a as graphOf, c as resolver, i as linksOf, k as trackedFiles, n as judgeReading, o as isSource, p as opened, r as judgeUnreachable, s as packageName, z as plural } from "./import-rules-15HNay6K.js";
+import { a as Unable, h as loadParser, i as slashed, n as matcher } from "./map-EN7KPYoc.js";
+import { r as timesIn, t as longest } from "./reports-C6UMPQeV.js";
 import { join, posix } from "node:path";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+// test-kinds/alone.ts
+/** Runs one test file by itself, to tell a slow file from one that waited for what ran beside it. */
+/** The seconds `file` took by itself, or why nothing can be said of it. */
+function alone(root, command, file) {
+	const folder = mkdtempSync(join(tmpdir(), "test-kinds-"));
+	try {
+		const report = join(folder, "report.xml");
+		const [program = "", ...args] = command.map((word) => word.replaceAll("{file}", () => file).replaceAll("{report}", () => report));
+		const { status, signal, error } = spawnSync(program, args, {
+			cwd: root,
+			stdio: [
+				"ignore",
+				2,
+				2
+			]
+		});
+		if (error !== void 0) return error.message;
+		if (status !== 0) return `it ended with ${status ?? signal}`;
+		return timesIn(report, root).get(file) ?? "its report does not hold the file";
+	} catch (error) {
+		if (error instanceof Unable) return error.message;
+		throw error;
+	} finally {
+		rmSync(folder, {
+			recursive: true,
+			force: true
+		});
+	}
+}
 // test-kinds/names.ts
 /** Which file is a test, and what its name says of it. */
 const KINDS = [
@@ -32,69 +65,66 @@ const eachKind = (of) => ({
 const TSCONFIG = "tsconfig.json";
 const PAGE = "this makes a page without a browser";
 const PAGE_FIX = "test it in a real browser, in a file named <capability>.browser.test.tsx, or test the function behind the page";
-function judgeLoads(parser, { files, read }, tests, never) {
+function judgeLoads(parser, sources, tests, never) {
 	if (tests.length === 0) return [];
-	const loaded = loadedBy(parser, {
-		files,
-		read
-	}, tests);
-	const { findings } = inspect$1(parser, mapOf(tests, never), {
-		files,
-		read: (path) => loaded.links.has(path) || !isSource(path) ? read(path) : ""
-	});
-	const isErased = ({ from, to }) => loaded.erased.get(from)?.has(to) === true;
+	const loads = loadsOf(parser, sources, tests, mapOf(tests, never));
 	return [
-		...findings.filter(({ rule }) => rule === "unreachable").map(reached),
-		...simulated(tests, read),
-		...lost(tests, loaded.links, findings.filter((each) => each.rule === "unread" && !isErased(each)))
+		...judgeUnreachable(loads).map(reached),
+		...simulated(tests, sources.read),
+		...lost(tests, linksOf(loads), judgeReading(loads))
 	];
 }
-function loadedBy(parser, { files, read }, tests) {
+/** Every file the tests load as they run, and what each of them loads; an import of types alone is erased. */
+function loadsOf(parser, { files, read }, tests, map) {
 	const all = new Set(files);
 	const resolve = resolver(parser, TSCONFIG, all, (path) => all.has(path) ? read(path) : void 0);
 	const steps = { taken: 0 };
-	const links = /* @__PURE__ */ new Map();
-	const erased = /* @__PURE__ */ new Map();
+	const modules = /* @__PURE__ */ new Map();
+	const unparsed = [];
 	const found = new Set(tests);
 	for (const file of found) {
-		const written = opened(parser, file, read(file), steps)?.facts.written ?? [];
-		const run = new Set(written.filter(({ runtime }) => runtime).map(({ specifier }) => specifier));
-		const next = [...run].flatMap((specifier) => {
-			const to = resolve(file, specifier);
-			return "file" in to ? [to.file] : [];
+		const facts = opened(parser, file, read(file), steps)?.facts;
+		if (facts === void 0) {
+			unparsed.push(file);
+			continue;
+		}
+		const written = facts.written.filter(({ runtime }) => runtime);
+		modules.set(file, {
+			...facts,
+			written
 		});
-		for (const each of next) found.add(each);
-		links.set(file, next);
-		erased.set(file, new Set(written.map(({ specifier }) => specifier).filter((each) => !run.has(each))));
+		for (const { specifier } of written) {
+			const to = resolve(file, specifier);
+			if ("file" in to) found.add(to.file);
+		}
 	}
 	return {
-		links,
-		erased
+		map,
+		places: /* @__PURE__ */ new Map(),
+		modules,
+		graph: graphOf(modules, resolve),
+		unparsed
 	};
 }
 function mapOf(tests, never) {
-	const unreachable = tests.length === 0 ? [] : [{
-		from: { files: tests },
-		to: [
-			"jsdom",
-			"happy-dom",
-			"@happy-dom"
-		].map((name) => ({ package: name })),
-		why: PAGE
-	}, ...Object.entries(never).flatMap(([kind, entries]) => entries.flatMap(({ why, except, ...to }) => {
-		const isExcepted = matcher(except);
-		const held = tests.filter((test) => kindOf(test) === kind && !isExcepted(test));
-		return held.length === 0 ? [] : [{
-			from: { files: held },
-			to: [to],
-			why
-		}];
-	}))];
 	return {
-		base: ["**"],
 		subjects: {},
-		tsconfig: TSCONFIG,
-		unreachable
+		unreachable: [{
+			from: { files: tests },
+			to: [
+				"jsdom",
+				"happy-dom",
+				"@happy-dom"
+			].map((name) => ({ package: name })),
+			why: PAGE
+		}, ...Object.entries(never).flatMap(([kind, entries]) => entries.map(({ why, except, ...to }) => {
+			const isExcepted = matcher(except);
+			return {
+				from: { files: tests.filter((test) => kindOf(test) === kind && !isExcepted(test)) },
+				to: [to],
+				why
+			};
+		}))]
 	};
 }
 function reached({ from, to, line, why, fix }) {
@@ -212,34 +242,26 @@ function slowerOf(file, value, where) {
 	};
 }
 const isText = (value) => typeof value === "string" && value !== "";
-// test-kinds/old.ts
-/** The list of places whose tests are still made the old way, which only shrinks. */
-/** Whatever is wrong with the list. Without a `base` that has one, the list is a first one, and free. */
-function judgeOld(old, tests, base) {
-	const refused = old.filter((pattern) => !tests.some(matcher([pattern]))).map((pattern) => ({
-		rule: "old",
-		file: SETTINGS,
-		why: `\`${pattern}\` in \`old\` matches no test file git tracks`,
-		fix: "take it out"
-	}));
-	if (base === void 0) return refused;
-	const wasListed = matcher(base.old);
-	const isGrown = (test) => ![test, base.renamedFrom.get(test)].some((path) => path !== void 0 && base.tests.has(path) && wasListed(path));
-	const isKept = matcher(old.filter((pattern) => base.old.includes(pattern)));
-	const grown = tests.filter(isGrown);
+// test-kinds/lists.ts
+/** The two lists that keep a test out of the check, the places still old and the walks, which only shrink. */
+/** Whatever is wrong with the lists, over every test file, a walk included. Without a `base` they are first lists, and free. */
+function judgeLists({ old, walks }, tests, base) {
+	const isWalk = matcher(walks);
+	const kinds = tests.filter((test) => !isWalk(test));
+	const dead = [...deadIn("walks", walks, tests), ...deadIn("old", old, kinds)];
+	if (base === void 0) return dead;
+	const wasWalk = matcher(base.settings.walks);
+	const wasOld = matcher(base.settings.old);
+	/** The paths a test file had at the base: its own, and the one it was renamed from. */
+	const had = (test) => [test, base.renamedFrom.get(test)].flatMap((path) => path !== void 0 && base.tests.has(path) ? [path] : []);
+	const newWalks = tests.filter((test) => !wasWalk(test) && !had(test).some(wasWalk));
+	const newOld = kinds.filter((test) => !had(test).some(wasOld));
+	const isKept = matcher(old.filter((pattern) => base.settings.old.includes(pattern)));
 	return [
-		...refused,
-		...old.flatMap((pattern) => {
-			const brought = base.old.includes(pattern) ? [] : grown.filter(matcher([pattern]));
-			if (brought.length === 0) return [];
-			return [{
-				rule: "old",
-				file: SETTINGS,
-				why: `\`${pattern}\` is new in \`old\`, the list only shrinks, and the list this branch started from did not name ${brought.join(", ")}`,
-				fix: "take it out, and make those tests the new way"
-			}];
-		}),
-		...grown.filter(isKept).map((file) => ({
+		...dead,
+		...grownBy("walks", walks, base.settings.walks, newWalks),
+		...grownBy("old", old, base.settings.old, newOld),
+		...newOld.filter(isKept).map((file) => ({
 			rule: "old",
 			file,
 			why: "this test file is new, and it lies where the tests are still made the old way",
@@ -247,22 +269,102 @@ function judgeOld(old, tests, base) {
 		}))
 	];
 }
+const deadIn = (list, patterns, tests) => patterns.filter((pattern) => !tests.some(matcher([pattern]))).map((pattern) => ({
+	rule: list,
+	file: SETTINGS,
+	why: `\`${pattern}\` in \`${list}\` matches no test file git tracks`,
+	fix: "take it out"
+}));
+/** Each pattern the base's list did not have that names one of `news`, the tests that list did not name. */
+const grownBy = (list, patterns, before, news) => patterns.flatMap((pattern) => {
+	const brought = before.includes(pattern) ? [] : news.filter(matcher([pattern]));
+	if (brought.length === 0) return [];
+	return [{
+		rule: list,
+		file: SETTINGS,
+		why: `\`${pattern}\` is new in \`${list}\`, the list only shrinks, and the list this branch started from did not name ${brought.join(", ")}`,
+		fix: "take it out, and make those tests the new way"
+	}];
+});
+// test-kinds/times.ts
+/** The most seconds one file of each kind may take. */
+const LIMITS = {
+	rule: 1,
+	database: 5,
+	browser: 10
+};
+/**
+* A file over its limit runs once more, by `alone`, which says how long that
+* took or why it cannot say. The shorter time counts, since the first run may
+* have waited for what ran beside it. Without `alone` the first one stands.
+*/
+function judgeTimes({ kind, files, times, all }, slower, alone) {
+	const usual = LIMITS[kind];
+	const limits = new Map(slower.map(({ file, seconds }) => [file, seconds]));
+	const refused = [];
+	const unjudged = [];
+	const spare = [];
+	for (const file of files) {
+		const first = times.get(file);
+		if (first === void 0) {
+			if (all) refused.push(absent$1(file, kind));
+			continue;
+		}
+		const limit = limits.get(file) ?? usual;
+		const again = first > limit ? alone?.(file) : void 0;
+		if (typeof again === "string") {
+			unjudged.push(`${file} took ${first} seconds, and its run alone says nothing: ${again}`);
+			continue;
+		}
+		const seconds = Math.min(first, again ?? first);
+		if (seconds > limit) refused.push(late(file, kind, limit, first, again));
+		else if (limits.has(file) && seconds <= usual) spare.push(`${file} took ${seconds} seconds, under the ${usual} of every ${kind} test: \`slower\` in ${SETTINGS} need not name it`);
+	}
+	return {
+		refused,
+		unjudged,
+		spare
+	};
+}
+const late = (file, kind, limit, first, again) => ({
+	rule: "time",
+	file,
+	why: `it took ${first} seconds${again === void 0 ? "" : `, and ${again} alone`}, what it loads and sets up included, and this ${kind} test has ${limit}`,
+	fix: `load less or split it, or give it a limit of its own in \`slower\` in ${SETTINGS}, with why`
+});
+const absent$1 = (file, kind) => ({
+	rule: "time",
+	file,
+	why: `this ${kind} test is in none of the reports, so nothing says how long it takes`,
+	fix: "run it in this lane, or name every report the lane wrote"
+});
 // test-kinds/check.ts
-/** The static half of the check: the settings, the list of old places, and what each new test file is named and loads. */
-async function checked(root, base) {
-	const path = join(root, SETTINGS);
-	if (!existsSync(path)) throw new Unable(`there is no ${SETTINGS} here: run this from the root of a repository that holds one`);
-	const read = (file) => readFileSync(join(root, file), "utf8");
-	const settings = settingsIn(read(SETTINGS), SETTINGS);
+/** The check over a repository: its settings and which of its test files are new, handed to the rules. */
+const readAt = (root) => (file) => readFileSync(join(root, file), "utf8");
+function testsIn(root) {
+	if (!existsSync(join(root, "test-kinds.json"))) throw new Unable(`there is no ${SETTINGS} here: run this from the root of a repository that holds one`);
+	const settings = settingsIn(readAt(root)(SETTINGS), SETTINGS);
 	const files = trackedFiles(root).filter((file) => existsSync(join(root, file)));
-	const tests = testsOf(settings, files);
+	const all = files.filter(isTest);
+	const isWalk = matcher(settings.walks);
 	const isOld = matcher(settings.old);
-	const fresh = tests.filter((test) => !isOld(test));
+	const tests = all.filter((test) => !isWalk(test));
+	return {
+		settings,
+		files,
+		all,
+		fresh: tests.filter((test) => !isOld(test)),
+		old: tests.filter(isOld)
+	};
+}
+async function checked(root, base) {
+	const { settings, files, all, fresh, old } = testsIn(root);
+	const read = readAt(root);
 	const parser = await loadParser("test-kinds");
 	return {
 		refused: [
 			...misfits(settings, files, fresh, read),
-			...judgeOld(settings.old, tests, baseList(root, base)),
+			...judgeLists(settings, all, baseAt(root, base)),
 			...fresh.filter((test) => kindOf(test) === void 0).map(misnamed),
 			...judgeLoads(parser, {
 				files,
@@ -270,21 +372,32 @@ async function checked(root, base) {
 			}, fresh, settings.never)
 		],
 		fresh: eachKind((kind) => fresh.filter((test) => kindOf(test) === kind).length),
-		old: tests.length - fresh.length
+		old: old.length
 	};
 }
-function testsOf({ walks }, files) {
-	const isWalk = matcher(walks);
-	return files.filter((file) => isTest(file) && !isWalk(file));
+/** Holds the new test files of one kind to their time, by the reports their run left. */
+function timed(root, { kind, reports, all, command }) {
+	const { settings, fresh } = testsIn(root);
+	const files = fresh.filter((test) => kindOf(test) === kind);
+	const times = longest(reports.map((report) => timesIn(report, root)));
+	return {
+		...judgeTimes({
+			kind,
+			files,
+			times,
+			all
+		}, settings.slower, command.length === 0 ? void 0 : (file) => alone(root, command, file)),
+		held: files.filter((file) => times.has(file)).length,
+		fresh: files.length
+	};
 }
-function baseList(root, rev) {
+function baseAt(root, rev) {
 	const commit = baseOf(root, rev, "old tests");
 	const text = fileAt(root, commit, SETTINGS);
 	if (text === void 0) return void 0;
-	const settings = settingsIn(text, `${SETTINGS} at ${commit}`);
 	return {
-		old: settings.old,
-		tests: new Set(testsOf(settings, filesAt(root, commit))),
+		settings: settingsIn(text, `${SETTINGS} at ${commit}`),
+		tests: new Set(filesAt(root, commit).filter(isTest)),
 		renamedFrom: new Map([...renamesSince(root, commit)].map(([from, to]) => [to, from]))
 	};
 }
@@ -302,17 +415,13 @@ const misfit = (why, rule = "settings") => ({
 	fix: "correct it or take it out"
 });
 const dead = (patterns, among) => patterns.filter((pattern) => !among.some(matcher([pattern])));
-function misfits({ walks, never, slower }, files, fresh, read) {
+function misfits({ never, slower }, files, fresh, read) {
 	const sources = files.filter(isSource);
 	const installed = packagesOf(files, read);
-	return [
-		...dead(walks, files).map((each) => misfit(`\`${each}\` in \`walks\` matches no file git tracks`)),
-		...Object.entries(never).flatMap(([kind, entries]) => {
-			const held = fresh.filter((test) => kindOf(test) === kind);
-			return entries.flatMap((entry) => [...absent(entry, sources, installed).map((each) => misfit(`${each} in \`never.${kind}\``)), ...dead(entry.except, held).map((each) => misfit(`\`${each}\` in an \`except\` of \`never.${kind}\` matches no new test of that kind`))]);
-		}),
-		...slower.flatMap(({ file, why }) => [...fresh.includes(file) ? [] : [misfit(`\`${file}\` in \`slower\` is no new test file`, "slower")], ...why === "" ? [misfit(`\`${file}\` in \`slower\` has no \`why\``, "slower")] : []])
-	];
+	return [...Object.entries(never).flatMap(([kind, entries]) => {
+		const held = fresh.filter((test) => kindOf(test) === kind);
+		return entries.flatMap((entry) => [...absent(entry, sources, installed).map((each) => misfit(`${each} in \`never.${kind}\``)), ...dead(entry.except, held).map((each) => misfit(`\`${each}\` in an \`except\` of \`never.${kind}\` matches no new test of that kind`))]);
+	}), ...slower.flatMap(({ file, why }) => [...fresh.includes(file) ? [] : [misfit(`\`${file}\` in \`slower\` is no new test file`, "slower")], ...why === "" ? [misfit(`\`${file}\` in \`slower\` has no \`why\``, "slower")] : []])];
 }
 function absent(target, sources, installed) {
 	if ("file" in target) return dead([target.file], sources).map((each) => `no source file git tracks matches \`${each}\``);
@@ -344,37 +453,83 @@ const isKnown = (name, installed) => /^(?:node|bun)(?::|$)/.test(packageName(nam
 * ```sh
 * test-kinds               # against where the branch and origin's default branch part
 * test-kinds --base <rev>  # against where the branch and that commit part
+*
+* # at the end of a lane, over the reports it wrote
+* test-kinds --times --kind rule <report.xml>... [--all] [-- <command that runs one file>]
 * ```
 *
 * Exits 0 when nothing is refused, 1 when something is, and 2 when it could
 * not judge.
 */
 const messageOf = (error) => error instanceof Error ? error.message : String(error);
-function asked(args) {
+const USAGE = "usage: test-kinds [--base <revision>], or test-kinds --times --kind rule|database|browser <report.xml>... [--all] [-- <command with {file} and {report}>]";
+function wordsOf(args) {
 	try {
-		const { values } = parseArgs({
+		return parseArgs({
 			args,
 			strict: true,
-			allowPositionals: false,
-			options: { base: { type: "string" } }
+			allowPositionals: true,
+			options: {
+				base: { type: "string" },
+				times: {
+					type: "boolean",
+					default: false
+				},
+				kind: { type: "string" },
+				all: {
+					type: "boolean",
+					default: false
+				}
+			}
 		});
-		return { base: values.base };
 	} catch (error) {
-		throw new Unable(`${messageOf(error)}; usage: test-kinds [--base <revision>]`, { cause: error });
+		throw new Unable(`${messageOf(error)}; ${USAGE}`, { cause: error });
 	}
+}
+/** What the words ask for: the times of one kind, or without `--times` the check against a base. */
+function asked(argv) {
+	const end = argv.indexOf("--");
+	const command = end === -1 ? [] : argv.slice(end + 1);
+	const { values, positionals: reports } = wordsOf(end === -1 ? [...argv] : argv.slice(0, end));
+	const { base, times, all } = values;
+	if (!times) {
+		if (values.kind !== void 0 || all || reports.length > 0 || end !== -1) throw new Unable(`a kind, a report, --all and a command go with --times; ${USAGE}`);
+		return { base };
+	}
+	const kind = KINDS.find((each) => each === values.kind);
+	if (kind === void 0 || reports.length === 0 || base !== void 0) throw new Unable(`--times takes a kind and at least one report, and no base; ${USAGE}`);
+	if (end !== -1 && !["{file}", "{report}"].every((hole) => command.join(" ").includes(hole))) throw new Unable(`the command after -- lacks {file} or {report}; ${USAGE}`);
+	return {
+		kind,
+		reports,
+		all,
+		command
+	};
 }
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 const sentence = ({ rule, file, to, why, fix }) => `${rule}: ${file}${to === void 0 ? "" : ` -> ${to}`}. ${capital(why)}. ${capital(fix)}.`;
-async function run() {
-	const { base } = asked(process.argv.slice(2));
-	const { refused, fresh, old } = await checked(process.cwd(), base);
+function print(refused) {
 	report(refused.map((finding) => ({
 		file: finding.file,
 		...finding.line === void 0 ? {} : { line: finding.line },
 		message: sentence(finding)
 	})));
+}
+const conclude = (refused, over) => notice(`test-kinds ${refused.length === 0 ? "passes" : `refuses ${refused.length}`}, over ${over}`);
+async function run() {
+	const words = asked(process.argv.slice(2));
+	if ("kind" in words) {
+		const { refused, unjudged, spare, held, fresh } = timed(process.cwd(), words);
+		print(refused);
+		for (const each of spare) notice(`test-kinds: ${each}`);
+		if (unjudged.length > 0) throw new Unable(unjudged.join("; "));
+		conclude(refused, `the times of ${held} of ${plural(fresh, `new ${words.kind} test`)}`);
+		return;
+	}
+	const { refused, fresh, old } = await checked(process.cwd(), words.base);
+	print(refused);
 	const kinds = Object.entries(fresh).map(([kind, many]) => `${many} ${kind}`);
-	notice(`test-kinds ${refused.length === 0 ? "passes" : `refuses ${refused.length}`}, over ${kinds.join(", ")} and ${plural(old, "old test file")}`);
+	conclude(refused, `${kinds.join(", ")} and ${plural(old, "old test file")}`);
 }
 run().catch((error) => {
 	report([{ message: `test-kinds: ${messageOf(error)}` }]);

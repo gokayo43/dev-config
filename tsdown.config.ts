@@ -1,9 +1,10 @@
 /**
- * Why these nineteen entries, and why no others.
+ * Why these twenty entries, and why no others.
  *
  * `architecture.ts` and its command, and the command `test-kinds`, run in a
  * consumer's checkout under Node as well as Bun: a repo may call the
  * architecture check from a Vitest suite, and may have no Bun at all.
+ * `test-kinds-vitest.ts` is a reporter Vitest loads, under Node.
  *
  * `count-budget.ts`, `invariant-sweep.ts`, `narrowing.ts` and `route-log.ts`
  * are imported by a repo's Playwright specs. Playwright's runner is node, and node refuses to
@@ -66,6 +67,7 @@ export default defineConfig({
     "route-log.ts",
     "run-container.ts",
     "test-kinds-command.ts",
+    "test-kinds-vitest.ts",
   ],
   platform: "neutral",
   dts: true,
