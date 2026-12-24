@@ -1,5 +1,6 @@
 /** Prisma's schema as the check needs it: each model, its table and its relations, and what the types Prisma makes of a model are for. */
 import { must } from "../narrowing.ts";
+import { LIBRARIES, type Library, ON_MYSQL } from "./libraries.ts";
 import { Unable } from "./syntax.ts";
 
 /** A field of a model that leads to another. */
@@ -23,18 +24,36 @@ const FIELD = /^(\w+)\s+(\w+)(?:\("(?:[^"\\]|\\.)*"\))?(\[\]|\?)?(?:\s*(@.*))?$/
 /** A text in quotes, which may hold what looks like a comment, or a comment. */
 const QUOTED_OR_COMMENT = /("(?:[^"\\\n]|\\.)*")|\/\/.*$|\/\*[\s\S]*?\*\//gm;
 
-/** The models of a schema, by name. */
-export function readSchema(text: string): Map<string, Model> {
-  const plain = text.replaceAll("\r\n", "\n").replaceAll(QUOTED_OR_COMMENT, "$1");
-  const blocks = [...plain.matchAll(BLOCK)]
-    .map(([, kind = "", name = "", body = ""]) => ({ kind, name, body }))
-    .filter(({ kind }) => kind === "model" || kind === "view");
+const plainOf = (text: string): string =>
+  text.replaceAll("\r\n", "\n").replaceAll(QUOTED_OR_COMMENT, "$1");
+
+interface Schema {
+  /** The models, by name. */
+  readonly models: ReadonlyMap<string, Model>;
+  /** What reaches the database the datasource names as its provider; MySQL's where it is one no library names. */
+  readonly library: Library;
+}
+
+export function readSchema(text: string): Schema {
+  const plain = plainOf(text);
+  const all = [...plain.matchAll(BLOCK)].map(([, kind = "", name = "", body = ""]) => ({
+    kind,
+    name,
+    body,
+  }));
+  const blocks = all.filter(({ kind }) => kind === "model" || kind === "view");
+  const provided = all
+    .filter(({ kind }) => kind === "datasource")
+    .map(({ body }) => /^\s*provider\s*=\s*"([^"]*)"/m.exec(body)?.[1] ?? "");
+  const library =
+    LIBRARIES.find(({ providers }) => provided.some((each) => providers.includes(each))) ??
+    ON_MYSQL;
   const [lost] = plain.replaceAll(BLOCK, "").trim().split("\n");
   if (lost !== undefined && lost !== "") {
     throw new Unable(`Prisma's schema has a line this check does not understand: \`${lost}\``);
   }
   const known = new Set(blocks.map(({ name }) => name));
-  return new Map(
+  const models = new Map(
     blocks.map(({ name, body }) => {
       const relations = new Map<string, Relation>();
       for (const line of joined(body)) {
@@ -53,6 +72,7 @@ export function readSchema(text: string): Map<string, Model> {
       return [name, { name, table, relations }];
     }),
   );
+  return { models, library };
 }
 
 /** The lines of a model, one that is written over several as one. */

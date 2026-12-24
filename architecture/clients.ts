@@ -4,7 +4,9 @@
  */
 import type { Node } from "oxc-parser";
 
+import { must } from "../narrowing.ts";
 import { type At, boundNames, type Module } from "./facts.ts";
+import { HANDS_OUT, HANDS_TO, LIBRARIES, type Library, libraryOf } from "./libraries.ts";
 import {
   bare,
   calledName,
@@ -21,10 +23,6 @@ import { type Asked, markOf, Question } from "./walk.ts";
 
 const NAMES = "prisma|tx|trx|db|database|client|orm";
 const CLIENT = new RegExp(`^#?(?:get|use|create|make)?(?:${NAMES})$`, "i");
-/** What runs SQL and holds no table: a pool, or one connection of it. */
-const RUNNER = new RegExp(`^#?(?:get|use|create|make)?(?:${NAMES}|pool|conn|connection)$`, "i");
-const CLIENT_TYPE = /(?:Prisma|Transaction|Tx|Db)\w*Client\b|\bMySql\w*(?:Database|Transaction)\b/;
-const RUNNER_TYPE = /\b(?:Pool|Connection)\b|\bPoolConnection\b/;
 const TRANSACTIONS: ReadonlySet<string> = new Set(["$transaction", "transaction"]);
 
 /** Whether a name is one a client goes by where nothing else tells. */
@@ -39,18 +37,44 @@ type On = { readonly wanted: Wanted } & (
   | { readonly madeBy: At }
 );
 
-/** That it is one, or that the text does not say, by each name it goes by; of a value that is none nothing is said. */
-type Answer = { readonly isClient: true } | { readonly name: string };
+/** That it is one, or by each name and each type it goes by where the text does not say; of a value that is none nothing is said. */
+type Answer =
+  | { readonly isClient: true }
+  | { readonly name: string }
+  | { readonly type: string }
+  /** The library that made it, client or not. */
+  | { readonly of: Library };
 
 /** What is done with a value of which only the names are known. */
 type Unsaid = (...names: readonly (string | undefined)[]) => void;
+/** How a client is known by its name and by its type, and what runs SQL and holds no table: a pool, or one connection of it. */
+interface Known {
+  readonly names: RegExp;
+  readonly types: RegExp;
+}
+
+const CLIENT_TYPE = new RegExp(
+  `(?:Prisma|Transaction|Tx|Db)\\w*Client\\b|\\b(?:${LIBRARIES.map(({ client }) => client).join("|")})\\b`,
+);
+const KNOWN_CLIENT: Known = { names: CLIENT, types: CLIENT_TYPE };
+/** What runs SQL is looked for by the names of the libraries that may be meant alone: `sql` is a client of Postgres's and a word of anyone's. */
+const KNOWN_RUNNER: ReadonlyMap<Library, Known> = new Map(
+  LIBRARIES.map((library) => [
+    library,
+    {
+      names: new RegExp(`^#?(?:get|use|create|make)?(?:${NAMES}|${library.runner})$`, "i"),
+      types: new RegExp(`${CLIENT_TYPE.source}|\\b(?:${library.runnerType})\\b`),
+    },
+  ]),
+);
+
 type Told = Pick<Asked<On, Answer>, "tell" | "pass"> & { readonly unsaid: Unsaid };
 
 export class Clients {
   readonly #values: Values;
   readonly #types: Types;
-  /** What the first parameter of every function a `$transaction` calls binds: the client, or what is taken out of it. */
-  readonly #handed = new Set<Binding>();
+  /** What a function binds that a client's method calls with a client, that client or what is taken out of it, and what the method is called on. */
+  readonly #handed = new Map<Binding, { readonly isTransaction: boolean; readonly of: At[] }>();
   readonly #question: Question<On, Answer>;
 
   constructor(values: Values, types: Types, modules: readonly Module[]) {
@@ -61,7 +85,11 @@ export class Clients {
         "at" in on
           ? `${on.wanted} ${markOf(placeWritten(on.at))}`
           : `${on.wanted} of ${markOf(placeOf(on.madeBy))}`,
-      same: (answer) => ("name" in answer ? answer.name : `is ${answer.isClient}`),
+      same: (answer) => {
+        if ("name" in answer) return `named ${answer.name}`;
+        if ("type" in answer) return `typed ${answer.type}`;
+        return "of" in answer ? `of ${LIBRARIES.indexOf(answer.of)}` : "is";
+      },
       work: (on, { tell, pass }) => {
         if ("madeBy" in on) {
           this.#class(on.madeBy, on.wanted, { tell, pass });
@@ -80,27 +108,53 @@ export class Clients {
       },
     });
     for (const module of modules) {
-      for (const each of module.transactions) {
-        for (const found of values.each({ module, ...each })) this.#hands(found);
+      for (const { method, of, scope, node } of module.handed) {
+        const on = { method, of: { module, scope, node: of } };
+        for (const found of values.each({ module, scope, node })) this.#hands(found, on);
       }
     }
   }
 
-  #hands(found: Found): void {
+  #hands(found: Found, { method, of }: { readonly method: string; readonly of: At }): void {
     if (!("at" in found) || !isFunction(found.at.node)) return;
     const { node, scope } = found.at;
-    const [first] = node.params;
-    for (const name of first === undefined ? [] : boundNames(first)) {
+    const client = node.params[HANDS_TO.get(method) ?? 0];
+    for (const name of client === undefined ? [] : boundNames(client)) {
       const binding = scopeWithin(node, scope).find(name);
-      if (binding !== undefined) this.#handed.add(binding);
+      if (binding === undefined) continue;
+      const known = this.#handed.get(binding);
+      const isTransaction = TRANSACTIONS.has(method) || known?.isTransaction === true;
+      this.#handed.set(binding, { isTransaction, of: [...(known?.of ?? []), of] });
     }
   }
 
-  is(at: At, wanted: Wanted = "client"): boolean {
-    const names = wanted === "client" ? CLIENT : RUNNER;
+  /** Whether it offers the tables. */
+  is(at: At): boolean {
+    return this.#isKnown(at, "client", [KNOWN_CLIENT]);
+  }
+
+  /** Whether it runs SQL, as one of these libraries' clients do. */
+  runs(at: At, libraries: readonly Library[]): boolean {
+    return this.#isKnown(
+      at,
+      "runner",
+      libraries.map((each) => must(KNOWN_RUNNER.get(each))),
+    );
+  }
+
+  /** The libraries whose client it is, as far as the text says what made it. */
+  madeBy(at: At): readonly Library[] {
     return this.#question
-      .ask({ at, wanted })
-      .some((each) => ("name" in each ? names.test(each.name) : each.isClient));
+      .ask({ at, wanted: "runner" })
+      .flatMap((each) => ("of" in each ? [each.of] : []));
+  }
+
+  #isKnown(at: At, wanted: Wanted, known: readonly Known[]): boolean {
+    return this.#question.ask({ at, wanted }).some((each) => {
+      if ("name" in each) return known.some(({ names }) => names.test(each.name));
+      if ("type" in each) return known.some(({ types }) => types.test(each.type));
+      return "isClient" in each;
+    });
   }
 
   /** Whether a name was taken out of a client: `const { loan } = prisma`, `async ({ loan }) => …`. */
@@ -111,21 +165,28 @@ export class Clients {
     if (owner !== undefined && CLIENT.test(owner)) return true;
     if (path?.length !== 1) return false;
     if (value !== undefined && this.is({ module, scope, node: value })) return true;
-    if (this.#handed.has(binding)) return true;
+    if (this.#handed.get(binding)?.isTransaction === true) return true;
     if (within === undefined) return false;
-    return this.#types.of({ type: within, module, scope }).some((each) => isTyped(each, "client"));
+    return this.#types
+      .of({ type: within, module, scope })
+      .some((each) => CLIENT_TYPE.test(writtenType(each)));
   }
 
   #value(found: Found, wanted: Wanted, told: Told): void {
     const { tell, pass, unsaid } = told;
     if ("whole" in found) return;
-    if ("package" in found) unsaid(found.name.split(".").at(-1));
-    else if ("global" in found) unsaid();
+    if ("package" in found) {
+      unsaid(found.name.split(".").at(-1));
+      tellMaker(found, wanted, tell);
+    } else if ("global" in found) unsaid();
     else if ("binding" in found) {
       const { binding, module } = found;
       const { value, scope, isRest, path } = binding;
-      if (this.#handed.has(binding) && path?.length !== 1) tell({ isClient: true });
-      else if (isRest === true && value !== undefined) {
+      const handed = path?.length === 1 ? undefined : this.#handed.get(binding);
+      if (handed !== undefined) {
+        if (handed.isTransaction) tell({ isClient: true });
+        for (const at of handed.of) pass({ at, wanted });
+      } else if (isRest === true && value !== undefined) {
         pass({ at: { module, scope, node: value }, wanted });
       } else this.#typed(found, wanted, told);
     } else {
@@ -157,13 +218,20 @@ export class Clients {
         pass({ at: { ...at, node: callee.object }, wanted: isPool ? wanted : "client" });
         return;
       }
+      if (HANDS_OUT.has(method ?? "") && wanted === "runner") {
+        pass({ at: { ...at, node: callee.object }, wanted });
+      }
     }
     for (const made of this.#values.each({ ...at, node: callee })) {
       const answers = "at" in made ? this.#values.returned(made.at) : [];
       for (const answer of answers) pass({ at: answer, wanted });
       if (answers.length > 0) continue;
-      if ("package" in made && made.name === "drizzle") tell({ isClient: true });
-      else {
+      if ("package" in made && made.name === "drizzle") {
+        tell({ isClient: true });
+        tellMaker(made, wanted, tell);
+      } else if ("package" in made && tellMaker(made, wanted, tell)) {
+        // What a driver makes is told by who made it.
+      } else {
         const [first] = call.arguments;
         const asked = first === undefined ? undefined : keyOf(first, true);
         this.#typed(at, wanted, told, calledName(callee, at.scope), asked);
@@ -183,7 +251,10 @@ export class Clients {
       const name = "package" in found ? found.name : found.global;
       // A client that is generated is in no file git tracks, so its name is all there is.
       if (name.endsWith("PrismaClient")) tell({ isClient: true });
-      else if ("package" in found && wanted === "runner") tell({ name });
+      else if ("package" in found && wanted === "runner") {
+        tell({ name });
+        tellMaker(found, wanted, tell);
+      }
     }
   }
 
@@ -209,9 +280,11 @@ export class Clients {
     wanted: Wanted,
     { tell, pass }: Pick<Told, "tell" | "pass">,
   ): void {
-    if (typings.some((each) => isTyped(each, wanted))) {
-      tell({ isClient: true });
-      return;
+    for (const each of typings) {
+      const type = writtenType(each);
+      if (type !== "") tell({ type });
+      const library = libraryOf(importedFrom(each) ?? "");
+      if (library !== undefined) tell({ of: library });
     }
     for (const { value } of typings) if (value !== undefined) pass({ at: value, wanted });
     // `Parameters<Parameters<typeof db.transaction>[0]>[0]`, what a transaction hands to its work.
@@ -225,15 +298,39 @@ export class Clients {
   }
 }
 
-/** Types that say what a value holds, so that a value of one is no client by its name. */
-const KNOWN =
-  /^(?:TS(?:String|Number|Boolean|Null|Undefined|Void|BigInt|Symbol|Never)Keyword|TSLiteralType|TSTypeLiteral|TSInterfaceDeclaration|TSFunctionType|TSMethodSignature|Class\w+|Function\w+|ArrowFunctionExpression|ObjectExpression)$/;
-
-/** Whether a type is a client's by the name it is written with. */
-function isTyped({ type, module }: Typing, wanted: Wanted): boolean {
+/** What a type is written with; nothing for one that says what the value holds instead. */
+function writtenType({ type, module }: Typing): string {
   const hasMembers = type.type === "TSInterfaceDeclaration" || isClass(type);
   // Of a class or an interface what stands before its members, the names of what it extends among it.
   const end = hasMembers ? type.body.start : type.end;
-  const text = hasMembers || !KNOWN.test(type.type) ? module.text.slice(type.start, end) : "";
-  return CLIENT_TYPE.test(text) || (wanted === "runner" && RUNNER_TYPE.test(text));
+  return hasMembers || !KNOWN.test(type.type) ? module.text.slice(type.start, end) : "";
 }
+
+/** The module a type is imported from by its name. */
+function importedFrom({ type, module }: Typing): string | undefined {
+  if (type.type !== "TSTypeReference") return undefined;
+  let name: Node = type.typeName;
+  while (name.type === "TSQualifiedName") name = name.left;
+  return name.type === "Identifier" ? module.top.names.get(name.name)?.from?.specifier : undefined;
+}
+
+/** Tells the library a package's name is of, and that it runs SQL where it is a driver's own; whether it told that. */
+function tellMaker(
+  { package: from, name }: { readonly package: string; readonly name: string },
+  wanted: Wanted,
+  tell: Told["tell"],
+): boolean {
+  const library = libraryOf(from);
+  if (library !== undefined) tell({ of: library });
+  // Bun's client reaches either database.
+  const isDriver =
+    (library !== undefined && !from.startsWith("drizzle-orm")) ||
+    (from === "bun" && name === "SQL");
+  if (!isDriver || wanted !== "runner") return false;
+  tell({ isClient: true });
+  return true;
+}
+
+/** Types that say what a value holds, so that a value of one is no client by its name. */
+const KNOWN =
+  /^(?:TS(?:String|Number|Boolean|Null|Undefined|Void|BigInt|Symbol|Never)Keyword|TSLiteralType|TSTypeLiteral|TSInterfaceDeclaration|TSFunctionType|TSMethodSignature|Class\w+|Function\w+|ArrowFunctionExpression|ObjectExpression)$/;

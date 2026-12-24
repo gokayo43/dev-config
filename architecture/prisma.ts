@@ -9,6 +9,7 @@ import { Clients, isClientName } from "./clients.ts";
 import { type At, CHOSEN, type Module, type ModuleFacts } from "./facts.ts";
 import { type Field, holdsNoField } from "./fields.ts";
 import { Inputs, isChosen } from "./prisma-inputs.ts";
+import type { Library } from "./libraries.ts";
 import { type Model, type PrismaType, readSchema } from "./schema.ts";
 import { mayHoldSql, SqlText } from "./sql-text.ts";
 import { bare, type Binding, type Call, keyOf, said } from "./syntax.ts";
@@ -110,6 +111,7 @@ class Prisma {
   readonly #types: Types;
   readonly #program: PrismaProgram;
   readonly #models: ReadonlyMap<string, Model>;
+  readonly #library: Library;
   readonly #delegates: ReadonlyMap<string, Model>;
   readonly #tally = new Tally();
   /** Each name a relation of some model has. */
@@ -124,7 +126,9 @@ class Prisma {
     this.#program = program;
     this.#values = program.values;
     this.#types = new Types(program.values);
-    this.#models = readSchema(program.schema);
+    const { models, library } = readSchema(program.schema);
+    this.#models = models;
+    this.#library = library;
     this.#relations = new Set(
       [...this.#models.values()].flatMap(({ relations }) => [...relations.keys()]),
     );
@@ -168,6 +172,7 @@ class Prisma {
     const clients = new Clients(this.#values, this.#types, modules);
     const texts = new SqlText(this.#values, this.#tally, {
       tablesOf: () => [],
+      libraries: [this.#library],
       clients,
       types: this.#types,
       functions: this.#program.sql,
@@ -181,9 +186,13 @@ class Prisma {
       if (typed.kind !== "columns") this.#read(at, { ...typed, as: typed.kind, at });
     }
     for (const each of this.#operations) this.#operation(each);
-    texts.finish(
-      new Map([...this.#models.values()].map(({ name, table }) => [table.toLowerCase(), name])),
-    );
+    const by = [this.#library];
+    texts.finish({
+      tables: new Map(
+        [...this.#models.values()].map(({ name, table }) => [table, { table: name, by }]),
+      ),
+      librariesOf: () => by,
+    });
     return {
       tables: new Set(this.#models.keys()),
       uses: this.#tally.uses,
@@ -225,7 +234,7 @@ class Prisma {
         ));
     const opens = (file: string, each: ModuleFacts): boolean =>
       words.some((word) => each.words.has(word)) ||
-      mayHoldSql(each, sql) ||
+      mayHoldSql(each, sql, [this.#library]) ||
       this.#inputs.mayUse(file) ||
       chooses(file, each);
     return [...facts]

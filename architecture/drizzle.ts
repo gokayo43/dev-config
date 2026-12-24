@@ -1,6 +1,6 @@
 /**
  * Which tables a program built on Drizzle reads and writes: each table
- * followed by object from the `mysqlTable` that declares it, relational
+ * followed by object from the call that declares it, relational
  * queries by the relations declared, and the SQL written as text. Every place
  * a table, or something that holds tables, is mentioned is accounted for: it
  * is a use the reader knows, one that goes nowhere, or it is unread.
@@ -10,6 +10,8 @@ import type { Node } from "oxc-parser";
 import { Clients } from "./clients.ts";
 import { type At, boundNames, type Module, type ModuleFacts } from "./facts.ts";
 import { Fields } from "./fields.ts";
+import { LIBRARIES, type Library } from "./libraries.ts";
+import { type Spoken, spokenIn } from "./spoken.ts";
 import { mayHoldSql, SqlText } from "./sql-text.ts";
 import { bare, keyOf, said, calledName } from "./syntax.ts";
 import {
@@ -44,10 +46,19 @@ const JOINS = new Set(
   ]),
 );
 /** Methods that take a table to name its columns, or the row lock's table, and read none of it. */
-const NAMES = new Set(["select", "selectDistinct", "returning", "for", "groupBy", "orderBy"]);
+const NAMES = new Set([
+  "select",
+  "selectDistinct",
+  "selectDistinctOn",
+  "returning",
+  "for",
+  "groupBy",
+  "orderBy",
+]);
 const FINDERS = new Set(["findFirst", "findMany"]);
-/** Makers of tables whose names this reader does not follow. */
-const MAKERS = ["mysqlTableCreator", "mysqlSchema"];
+/** What declares a table, in either dialect, and the makers of tables whose names this reader does not follow. */
+const TABLES = LIBRARIES.flatMap(({ tables }) => tables);
+const MAKERS = LIBRARIES.flatMap(({ makers }) => makers);
 
 type Call = Extract<Node, { type: "CallExpression" }>;
 type Member = Extract<Node, { type: "MemberExpression" }>;
@@ -77,7 +88,11 @@ class Drizzle {
   readonly #fields: Fields;
   readonly #program: Program;
   readonly #tally = new Tally();
-  readonly #tables = new Set<string>();
+  readonly #spoken: Spoken;
+  /** Every table, by the libraries whose call declares one of its name. */
+  readonly #tables = new Map<string, Set<Library>>();
+  /** The tables each file handles. */
+  readonly #handled = new Map<string, Set<string>>();
   /** The table each name `db.query` offers stands for; more than one where two tables share the name. */
   readonly #queried = new Map<string, Set<string>>();
   readonly #relations = new Map<string, Map<string, string>>();
@@ -93,6 +108,7 @@ class Drizzle {
   constructor(program: Program) {
     this.#program = program;
     const { values } = program;
+    this.#spoken = spokenIn(program.facts, values.graph);
     this.#values = values;
     this.#types = new Types(values);
     this.#fields = new Fields(values, this.#types);
@@ -147,6 +163,7 @@ class Drizzle {
     const clients = new Clients(this.#values, this.#types, modules);
     const texts = new SqlText(this.#values, this.#tally, {
       tablesOf: (at) => this.#tablesOf(at),
+      libraries: this.#spoken.all,
       clients,
       types: this.#types,
       functions: this.#program.sql,
@@ -156,9 +173,12 @@ class Drizzle {
       texts.visit(at, around.at(-1));
     });
     for (const { at, call } of this.#finds) this.#find(at, call);
-    texts.finish(new Map([...this.#tables].map((table) => [table.toLowerCase(), table])));
+    texts.finish({
+      tables: new Map([...this.#tables].map(([table, by]) => [table, { table, by }])),
+      librariesOf: this.#spoken.within({ by: this.#tables, in: this.#handled }),
+    });
     return {
-      tables: this.#tables,
+      tables: new Set(this.#tables.keys()),
       uses: this.#tally.uses,
       unread: this.#tally.unread,
       handsOut: (file) =>
@@ -174,7 +194,8 @@ class Drizzle {
         .map(({ from }) => from),
     );
     const opens = (facts: ModuleFacts): boolean =>
-      WORDS.some((word) => facts.words.has(word)) || mayHoldSql(facts, this.#program.sql);
+      WORDS.some((word) => facts.words.has(word)) ||
+      mayHoldSql(facts, this.#program.sql, this.#spoken.all);
     return [...this.#program.facts]
       .filter(([file, facts]) => taking.has(file) || opens(facts))
       .map(([file]) => this.#values.module(file))
@@ -215,7 +236,7 @@ class Drizzle {
     const handing = new Set<string>();
     const seen = new Set(
       [...this.#program.facts]
-        .filter(([, { words }]) => words.has("mysqlTable") || words.has("query"))
+        .filter(([, { words }]) => [...TABLES, "query"].some((word) => words.has(word)))
         .map(([file]) => file),
     );
     for (const file of seen) {
@@ -233,30 +254,39 @@ class Drizzle {
     return handing;
   }
 
-  #isLibrary(at: At, name?: string): boolean {
+  /** What Drizzle names what an expression comes to; none where it is not Drizzle's. */
+  #ofLibrary(at: At): string | undefined {
     const found = this.#values.follow(at);
-    return (
-      "package" in found &&
-      /^drizzle-orm(?:\/|$)/.test(found.package) &&
-      (name === undefined || found.name === name)
-    );
+    return "package" in found && /^drizzle-orm(?:\/|$)/.test(found.package)
+      ? found.name
+      : undefined;
   }
 
-  /** The table a `mysqlTable(…)` declares. */
+  #isLibrary(at: At, ...called: readonly string[]): boolean {
+    return called.includes(this.#ofLibrary(at) ?? "");
+  }
+
+  /** The table a `pgTable(…)` or a `mysqlTable(…)` declares. */
   #declared({ node, ...at }: At): string | undefined {
     const isTable =
-      node.type === "CallExpression" && this.#isLibrary({ ...at, node: node.callee }, "mysqlTable");
+      node.type === "CallExpression" && this.#isLibrary({ ...at, node: node.callee }, ...TABLES);
     const [name] = isTable ? node.arguments : [];
     return name === undefined ? undefined : keyOf(name, true);
   }
 
-  /** The table an `alias(…)` gives another name. */
+  /** The table an `alias(…)` gives another name, or `.enableRLS()` hands on. */
   #aliased({ node, ...at }: At): At | undefined {
-    const [first] = node.type === "CallExpression" ? node.arguments : [];
-    if (node.type !== "CallExpression" || first === undefined) return undefined;
-    const callee = { ...at, node: node.callee };
-    const isAlias = this.#isLibrary(callee, "alias") || this.#isLibrary(callee, "aliasedTable");
-    return isAlias ? { ...at, node: first } : undefined;
+    if (node.type !== "CallExpression") return undefined;
+    const callee = bare(node.callee);
+    if (
+      callee.type === "MemberExpression" &&
+      keyOf(callee.property, callee.computed) === "enableRLS"
+    ) {
+      return { ...at, node: callee.object };
+    }
+    const [first] = node.arguments;
+    const isAlias = this.#isLibrary({ ...at, node: callee }, "alias", "aliasedTable");
+    return isAlias && first !== undefined ? { ...at, node: first } : undefined;
   }
 
   #tablesOf(spot: Spot): readonly string[] {
@@ -282,6 +312,7 @@ class Drizzle {
       case "Identifier":
       case "ThisExpression":
         if (names(node, around)) return;
+        this.#handle(at);
         this.#mention(at, this.#holds(at) ?? this.#holdsQueries(at, clients), around);
         return;
       case "ImportExpression":
@@ -295,6 +326,15 @@ class Drizzle {
         return;
       default:
     }
+  }
+
+  /** Notes which tables a file handles, where they may tell in which of two dialects its SQL is. */
+  #handle(at: At): void {
+    if (this.#spoken.all.length === 1) return;
+    const { file } = at.module;
+    const known = this.#handled.get(file) ?? new Set();
+    for (const table of this.#tablesWithin(at)) known.add(table);
+    this.#handled.set(file, known);
   }
 
   #holdsQueries(at: At, clients: Clients): Holds {
@@ -446,7 +486,7 @@ class Drizzle {
     if (node.type === "MemberExpression") {
       if (NAMES.has(keyOf(node.property, node.computed) ?? "")) return true;
     }
-    if (this.#isLibrary(callee)) return true;
+    if (this.#ofLibrary(callee) !== undefined) return true;
     // `one(authors)` and `many(loans)`, which `relations` hands to the function it is given.
     return (
       ["one", "many"].includes(calledName(node, callee.scope) ?? "") &&
@@ -524,13 +564,16 @@ class Drizzle {
 
   #call(at: At, node: Call, around: readonly Node[], clients: Clients, texts: SqlText): void {
     const callee = { ...at, node: node.callee };
-    if (this.#isLibrary(callee)) {
-      if (MAKERS.some((name) => this.#isLibrary(callee, name))) this.#tally.stop(at);
+    if (this.#ofLibrary(callee) !== undefined) {
+      if (this.#isLibrary(callee, ...MAKERS)) this.#tally.stop(at);
       if (this.#isRelations(at)) this.#relate(at, node);
-      if (this.#isLibrary(callee, "mysqlTable")) {
+      if (this.#isLibrary(callee, ...TABLES)) {
         const name = this.#declared(at);
         if (name === undefined) this.#tally.stop(at);
-        else this.#tables.add(name);
+        else {
+          const by = LIBRARIES.filter(({ tables }) => this.#isLibrary(callee, ...tables));
+          this.#tables.set(name, new Set([...(this.#tables.get(name) ?? []), ...by]));
+        }
       }
       const tables = this.#tablesOf(at);
       if (tables.length > 0) this.#mention(at, { tables }, around);
@@ -553,7 +596,7 @@ class Drizzle {
 
   #isBuilder(name: string, node: Call, receiver: At, around: readonly Node[]): boolean {
     if (JOINS.has(name)) return true;
-    if (name === "from") return this.#startsSelect(receiver);
+    if (name === "from") return this.#startsQuery(receiver);
     const then = WRITES.get(name);
     if (then === undefined) return false;
     const after = chained(node, around);
@@ -562,18 +605,22 @@ class Drizzle {
 
   /** A builder's method given something the text does not say is a table. */
   #built(at: At, name: string, table: At, texts: SqlText): void {
-    if (this.#tablesOf(table).length > 0 || texts.table(table)) return;
+    if (this.#tablesOf(table).length > 0) return;
+    if (texts.table(table)) return;
     if (this.#isBuilt.ask(table).includes("no"))
       this.#tally.stop(at, `${name}(${said(table.node)})`);
   }
 
-  /** Whether a chain of calls begins with `select`: `Array.from` and its like begin with none. */
-  #startsSelect(receiver: At): boolean {
+  /** Whether a chain of calls begins with `select`, or is `update(…).set(…)`: `Array.from` and its like begin with none. */
+  #startsQuery(receiver: At): boolean {
     const found = this.#values.follow(receiver);
     let node = "at" in found ? found.at.node : receiver.node;
+    let isSet = false;
     while (node.type === "CallExpression" || node.type === "MemberExpression") {
       if (node.type === "MemberExpression") {
-        if ((keyOf(node.property, node.computed) ?? "").startsWith("select")) return true;
+        const method = keyOf(node.property, node.computed) ?? "";
+        if (method.startsWith("select") || (isSet && method === "update")) return true;
+        isSet ||= method === "set";
         node = bare(node.object);
       } else node = bare(node.callee);
     }
@@ -670,7 +717,7 @@ const WORDS = [
   ...JOINS,
   ...FINDERS,
   ...MAKERS,
-  "mysqlTable",
+  ...TABLES,
   "from",
   "query",
   "$count",
