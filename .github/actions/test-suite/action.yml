@@ -41,11 +41,12 @@ inputs:
     default: "false"
   test-suite-evidence:
     description: >-
-      The artifact name for the junit report. A matrix that runs more than one
-      leg MUST give each its own: an artifact name may be claimed once per run,
-      the default below is a constant, and the second leg to upload fails on the
-      duplicate. Empty takes that default, so a caller can pass this straight
-      through without having to know how "unset" is spelled.
+      The artifact name for the junit report, which is uploaded when this action
+      fails. A matrix that runs more than one leg MUST give each its own: an
+      artifact name may be claimed once per run, the default below is a constant,
+      and the second leg to upload fails on the duplicate. Empty takes that
+      default, so a caller can pass this straight through without having to know
+      how "unset" is spelled.
     default: ""
 
 runs:
@@ -221,10 +222,11 @@ runs:
     # The report the two checks above read, which is written into the runner and
     # deleted with it. A failing suite is exactly when the per-test detail is
     # worth having — which case skipped, what the timings were, the failure
-    # message bun truncated in the log — so it leaves the run whatever happened
-    # to it, and a cancelled run has nothing to say.
+    # message bun truncated in the log — so it leaves the run when the suite or
+    # a check on its report failed. A suite that passed and a cancelled run leave
+    # nothing, since stored files count against the account's storage.
     - name: Publish the junit report
-      if: ${{ !cancelled() }}
+      if: ${{ failure() }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         name: ${{ inputs['test-suite-evidence'] || 'test-suite-evidence' }}
