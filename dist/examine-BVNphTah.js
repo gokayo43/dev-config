@@ -602,7 +602,7 @@ function hoistInto(scope, statement) {
 	hoist(scope, statement);
 }
 /** The nodes that may open a scope; asked first, since every node a walk meets is asked. */
-const OPENS = /* @__PURE__ */ new Set([
+const OPENS$1 = /* @__PURE__ */ new Set([
 	"FunctionDeclaration",
 	"FunctionExpression",
 	"ArrowFunctionExpression",
@@ -624,7 +624,7 @@ const OPENED = /* @__PURE__ */ new WeakMap();
 * one scope, so that a name is the same binding to whoever comes by it.
 */
 function scopeWithin(node, outer) {
-	if (!OPENS.has(node.type)) return outer;
+	if (!OPENS$1.has(node.type)) return outer;
 	const known = OPENED.get(node);
 	if (known !== void 0) return known;
 	const scope = opened$1(node, outer);
@@ -903,25 +903,182 @@ function renamesSince(root, commit) {
 	}
 	return renames;
 }
-const STATEMENTS = "(?:select|update|delete|truncate|with|load\\s+data|(?:create|alter|drop|rename)\\s+(?:temporary\\s+)?table)\\s|(?:insert|replace)\\s+(?:(?:low_priority|delayed|high_priority|ignore)\\s+)*(?:into\\s|[\\w`]+\\s*(?:\\(|(?:values?|select|set|table)\\b))";
-/** A statement from its first words, in one case: prose begins with a capital alone. */
-const STATEMENT = new RegExp(`^(?:[\\s(]|--[^\\n]*\\n|/\\*(?!!)[^]*?\\*/|/\\*!\\d*)*(?:${STATEMENTS}|${STATEMENTS.replaceAll(/[a-z_]{2,}/g, (word) => word.toUpperCase())})`);
-/** A part of a statement, by a keyword in capitals or a name in backticks, which prose has not. */
-const FRAGMENT = /\b(?:from|join|into|update|table)\s+`|\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+[\w`]/;
+// architecture/dialects.ts
+/** Words that both have, then those of one. */
+const words = (...lists) => new Set(lists.flatMap((list) => list.split(" ")));
+const ENDS = "WHERE GROUP ORDER HAVING LIMIT WINDOW UNION EXCEPT INTERSECT SET SELECT VALUES RETURNING INTO FOR";
+const NO_ALIAS = "ON USING JOIN INNER LEFT RIGHT FULL OUTER CROSS NATURAL TABLESAMPLE TABLE LIKE TO ADD DROP ALTER RENAME";
+const KEYWORDS = "FROM UPDATE DELETE INSERT REPLACE TRUNCATE CREATE LOAD WITH AS AND OR NOT IN IS BY";
+const HOLDS_STATEMENT = "AS FROM JOIN EXISTS UNION EXCEPT INTERSECT ALL EXPLAIN";
+const NO_STATEMENT = "FOR KEY ON AFTER BEFORE OF NO";
+const OPENS = "FROM JOIN";
+/** A statement in one case: prose begins with a capital alone. */
+const statement = (begins) => new RegExp(`^(?:[\\s(]|--[^\\n]*\\n|/\\*(?!!)[^]*?\\*/|/\\*!\\d*)*(?:${begins}|${begins.replaceAll(/[a-z_]{2,}/g, (word) => word.toUpperCase())})`);
+const fragment = (quote) => new RegExp(`\\b(?:from|join|into|update|table)\\s+${quote}|\\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\\s+[\\w${quote}]`);
+const all = (does, list) => list.split(" ").map((word) => [word, does]);
+const MYSQL_ENDS = "VALUE DUPLICATE PROCEDURE LOCK PARTITION";
+const MYSQL_NO_ALIAS = "STRAIGHT_JOIN FORCE USE IGNORE MODIFY CHANGE CONVERT COMMENT ENGINE AUTO_INCREMENT";
+const MYSQL = {
+	tables: ["mysqlTable"],
+	makers: ["mysqlTableCreator", "mysqlSchema"],
+	packages: /^(?:drizzle-orm\/(?:mysql-core|mysql2|mysql-proxy|planetscale-serverless|tidb-serverless|singlestore(?:-\w+)?|(?:bun-sql|prisma)\/mysql)|mysql2?|mariadb|@planetscale\/database|@tidbcloud\/serverless)(?:\/|$)/,
+	client: "MySql\\w*(?:Database|Transaction)",
+	runner: "pool|conn|connection",
+	runnerType: "Pool|Connection|PoolConnection",
+	statement: statement("(?:select|update|delete|truncate|with|load\\s+data|(?:create|alter|drop|rename)\\s+(?:temporary\\s+)?table)\\s|(?:insert|replace)\\s+(?:(?:low_priority|delayed|high_priority|ignore)\\s+)*(?:into\\s|[\\w`]+\\s*(?:\\(|(?:values?|select|set|table)\\b))"),
+	fragment: fragment("`"),
+	quote: "`",
+	text: /['"]/y,
+	escapes: /./,
+	word: /[\p{L}\p{N}_$@]+/uy,
+	value: /^\d/,
+	space: /(?:\s+|--(?=\s|$)[^\n]*|#[^\n]*|\/\*!\d*|\*\/|\/\*[\s\S]*?\*\/)+/y,
+	nestsComments: false,
+	folds: false,
+	ends: words(ENDS, MYSQL_ENDS),
+	noAlias: words(ENDS, MYSQL_ENDS, NO_ALIAS, MYSQL_NO_ALIAS),
+	keywords: words(ENDS, MYSQL_ENDS, NO_ALIAS, MYSQL_NO_ALIAS, KEYWORDS),
+	holdsStatement: words(HOLDS_STATEMENT),
+	noStatement: words(NO_STATEMENT),
+	kinds: words("TEMPORARY UNIQUE FULLTEXT SPATIAL ONLINE OFFLINE"),
+	modifiers: words("LOW_PRIORITY HIGH_PRIORITY DELAYED QUICK IGNORE"),
+	forms: new Map([...all("join", "STRAIGHT_JOIN"), ...all("insert", "REPLACE")]),
+	first: new Map([
+		...all("load", "LOAD"),
+		...all("passed", "SHOW"),
+		...all("unknown", "CALL GRANT REVOKE LOCK HANDLER IMPORT PREPARE EXECUTE OPTIMIZE REPAIR CHECK CHECKSUM ANALYZE DESCRIBE FLUSH PURGE")
+	]),
+	afterColumn: /^IN$/,
+	opens: words(OPENS),
+	alters: [
+		[["WITH", "TABLE"], "table"],
+		[["RENAME", "COLUMN"], "none"],
+		[["RENAME", "INDEX"], "none"],
+		[["RENAME", "KEY"], "none"],
+		[["RENAME", "TO"], "table"],
+		[["RENAME", "AS"], "table"],
+		[["RENAME"], "table"]
+	],
+	namesBeforeUsing: true,
+	hasHeirs: false,
+	changesPastWith: false,
+	system: words("information_schema performance_schema mysql sys")
+};
+const POSTGRES_NO_ALIAS = "FROM ATTACH DETACH INHERIT PARTITION";
+const POSTGRES = {
+	tables: ["pgTable", "….withRLS"],
+	makers: ["pgTableCreator", "pgSchema"],
+	packages: /^(?:drizzle-orm\/(?:pg-core|postgres-js|node-postgres|pglite|pg-proxy|neon(?:-\w+)?|netlify-db|supabase|vercel-postgres|xata-http|effect-postgres|aws-data-api\/pg|prisma\/pg|bun-sql(?!\/(?:mysql|sqlite)))|pg|pg-(?:copy-streams|cursor|native|pool|promise|query-stream)|postgres|@electric-sql\/pglite|@neondatabase\/serverless|@vercel\/postgres)(?:\/|$)/,
+	client: "(?:\\w*Pg|Pglite|PostgresJs|Neon|BunSQL|NetlifyDb|Xata|AwsDataApi)\\w*(?:Database|Transaction)",
+	runner: "pool|conn|connection|sql|pg|postgres|pglite|neon",
+	runnerType: "Pool|PoolClient|Client|Connection|Sql|ReservedSql|TransactionSql|PGlite",
+	statement: statement("(?:select|update|delete|truncate|with|insert\\s+into|merge\\s+into|lock\\s+table|(?:create|alter|drop)\\s+(?:(?:global|local|temporary|temp|unlogged|foreign)\\s+)*table|create\\s+(?:unique\\s+)?index)\\s|copy\\s*\\(|copy\\s+[\\w\".]+\\s*(?:\\([^)]*\\)\\s*)?(?:from|to)\\s+(?:'|(?:stdin|stdout|program)\\b)|lock\\s+[\\w\".]+\\s+in\\s+(?:access|row|share|exclusive)\\s"),
+	fragment: fragment("\""),
+	quote: "\"",
+	text: /e?'/iy,
+	escapes: /e/i,
+	delimiter: /\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/uy,
+	word: /\$\d+|\d[\p{L}\p{N}_]*|[\p{L}_][\p{L}\p{N}_$]*/uy,
+	value: /^[\d$]/,
+	space: /(?:\s+|--[^\n]*)+/y,
+	nestsComments: true,
+	folds: true,
+	ends: words(ENDS),
+	noAlias: words(ENDS, NO_ALIAS, POSTGRES_NO_ALIAS),
+	keywords: words(ENDS, NO_ALIAS, POSTGRES_NO_ALIAS, KEYWORDS),
+	holdsStatement: words(HOLDS_STATEMENT, "MATERIALIZED LATERAL ARRAY COPY"),
+	noStatement: words(NO_STATEMENT, "DO THEN OR SHARE COMMIT"),
+	kinds: words("GLOBAL LOCAL TEMPORARY TEMP UNLOGGED FOREIGN UNIQUE"),
+	modifiers: /* @__PURE__ */ new Set(),
+	forms: new Map([
+		...all("merge", "MERGE"),
+		...all("into", "INTO"),
+		...all("like", "LIKE"),
+		...all("inherits", "INHERITS")
+	]),
+	first: new Map([
+		...all("copy", "COPY"),
+		...all("lock", "LOCK"),
+		...all("unknown", "CALL GRANT REVOKE DO EXECUTE ANALYZE VACUUM CLUSTER REINDEX REFRESH COMMENT SECURITY IMPORT REASSIGN REPACK")
+	]),
+	afterColumn: /^(?:IS|IN|NOT|LIKE|ILIKE|SIMILAR|BETWEEN|AND|OR|ASC|DESC|AS|[^\w(;])$/,
+	opens: words(OPENS, "SET INHERITS VACUUM ANALYZE REINDEX CLUSTER REPACK"),
+	alters: [
+		[["RENAME", "TO"], "table"],
+		[["ATTACH", "PARTITION"], "table"],
+		[["DETACH", "PARTITION"], "table"],
+		[["INHERIT"], "table"]
+	],
+	namesBeforeUsing: false,
+	hasHeirs: true,
+	changesPastWith: true,
+	system: words("information_schema pg_catalog pg_toast")
+};
+const DIALECTS = [MYSQL, POSTGRES];
+/**
+* Tells the dialects of a file by the packages it loads, itself or by another
+* file. Where it loads none they are those the program's tables are declared in.
+*/
+function spokenIn(facts, { edges }) {
+	const links = grouped(edges, ({ from }) => from, ({ to }) => to);
+	const filesWhere = (holds) => [...facts].filter(([, each]) => holds(each)).map(([file]) => file);
+	const loading = DIALECTS.map((dialect) => ({
+		dialect,
+		files: reaching(links, filesWhere(({ written }) => written.some(({ specifier }) => dialect.packages.test(specifier))))
+	})).filter(({ files }) => files.size > 0);
+	const declaring = DIALECTS.filter(({ tables, makers }) => filesWhere(({ words: used }) => [...tables, ...makers].some((name) => used.has(name))).length > 0);
+	const spoken = loading.map(({ dialect }) => dialect);
+	const others = [
+		declaring,
+		spoken,
+		[MYSQL]
+	].find((some) => some.length > 0) ?? [];
+	return {
+		all: spoken.length > 0 ? spoken : others,
+		of: (file) => {
+			const own = loading.filter(({ files }) => files.has(file));
+			return own.length === 0 ? others : own.map(({ dialect }) => dialect);
+		}
+	};
+}
 /** Whether a text begins with a statement. */
-const beginsStatement = (text) => STATEMENT.test(text);
+const beginsStatement = (text, { statement }) => statement.test(text);
 /** Whether a text is a statement or a part of one. */
-const readsAsSql = (text) => STATEMENT.test(text) || FRAGMENT.test(text);
-const WORD = /[\p{L}\p{N}_$@]+/uy;
-/** What stands between two words. MySQL runs what a comment holds that begins with `!`, so its marks alone are passed by. */
-const SPACE = /(?:\s+|--(?=\s|$)[^\n]*|#[^\n]*|\/\*!\d*|\*\/|\/\*[\s\S]*?\*\/)+/y;
-const QUOTES = /* @__PURE__ */ new Set([
-	"'",
-	"\"",
-	"`"
-]);
+const readsAsSql = (text, { statement, fragment }) => statement.test(text) || fragment.test(text);
+function foundAt(pattern, text, at) {
+	pattern.lastIndex = at;
+	return pattern.exec(text)?.[0];
+}
+function afterSpace(text, from, { space, nestsComments }) {
+	let at = from;
+	for (;;) {
+		const start = at;
+		at += foundAt(space, text, at)?.length ?? 0;
+		if (nestsComments && text.startsWith("/*", at)) at = afterComment(text, at);
+		if (at === start) return at;
+	}
+}
+/** Where a comment ends that may hold others. */
+function afterComment(text, from) {
+	let depth = 0;
+	for (const { 0: mark, index } of text.slice(from).matchAll(/\/\*|\*\//g)) {
+		depth += mark === "/*" ? 1 : -1;
+		if (depth === 0) return from + index + mark.length;
+	}
+	return text.length;
+}
+/** Where a value that stands in quotes, or between delimiters, ends; none where none begins here. */
+function afterText(text, at, dialect) {
+	const opening = foundAt(dialect.text, text, at);
+	if (opening !== void 0) return closing(text, at + opening.length - 1, dialect.escapes.test(opening)) + 1;
+	const delimiter = dialect.delimiter && foundAt(dialect.delimiter, text, at);
+	if (delimiter === void 0) return void 0;
+	const end = text.indexOf(delimiter, at + delimiter.length);
+	return end === -1 ? text.length : end + delimiter.length;
+}
+const holesIn = (text) => text.split("\0").length - 1;
 /** One pass over the pieces as one text, in which a hole is one character no SQL holds. */
-function tokens(pieces) {
+function tokens(pieces, dialect) {
 	const holes = [];
 	const ends = [];
 	let text = "";
@@ -956,30 +1113,35 @@ function tokens(pieces) {
 		};
 	};
 	while (at < text.length) {
-		SPACE.lastIndex = at;
-		const space = SPACE.exec(text);
-		if (space !== null) {
-			hole += space[0].split("\0").length - 1;
-			at += space[0].length;
+		const next = afterSpace(text, at, dialect);
+		if (next > at) {
+			hole += holesIn(text.slice(at, next));
+			at = next;
 			continue;
 		}
 		start = at;
+		const end = afterText(text, at, dialect);
+		if (end !== void 0) {
+			hole += holesIn(text.slice(at, end));
+			at = end;
+			found.push({ is: "value" });
+			continue;
+		}
 		const char = text.charAt(at);
-		if (QUOTES.has(char)) {
-			const end = closing(text, at, char);
-			const inside = text.slice(at + 1, end);
-			at = end + 1;
-			if (char === "`" && inside === "\0") found.push(take());
+		if (char === dialect.quote) {
+			const last = closing(text, at, false);
+			const inside = text.slice(at + 1, last);
+			at = last + 1;
+			if (inside === "\0") found.push(take());
 			else {
-				hole += inside.split("\0").length - 1;
+				hole += holesIn(inside);
 				for (const each of quoted(inside, char)) found.push(each);
 			}
 			continue;
 		}
 		if (char === "\0") {
 			at += 1;
-			WORD.lastIndex = at;
-			const after = WORD.exec(text)?.[0];
+			const after = foundAt(dialect.word, text, at);
 			const token = take();
 			if (after === void 0) found.push(token);
 			else {
@@ -991,8 +1153,7 @@ function tokens(pieces) {
 			}
 			continue;
 		}
-		WORD.lastIndex = at;
-		const word = WORD.exec(text)?.[0];
+		const word = foundAt(dialect.word, text, at);
 		if (word === void 0) {
 			found.push({
 				is: "mark",
@@ -1003,14 +1164,15 @@ function tokens(pieces) {
 		}
 		at += word.length;
 		const upper = word.toUpperCase();
-		if (text.charAt(at) === "\0" && !KEYWORDS.has(upper) && !/^\d/.test(word)) {
+		const isValue = dialect.value.test(word);
+		if (text.charAt(at) === "\0" && !dialect.keywords.has(upper) && !isValue) {
 			at += 1;
 			hole += 1;
 			found.push({
 				is: "glued",
 				text: `${word}…`
 			});
-		} else found.push(/^\d/.test(word) ? { is: "value" } : {
+		} else found.push(isValue ? { is: "value" } : {
 			is: "word",
 			text: word,
 			upper
@@ -1018,9 +1180,8 @@ function tokens(pieces) {
 	}
 	return tokenised;
 }
-/** What stands in quotes: a value, or a name for each way it may be written. */
+/** A name in quotes, for each way it may be written. */
 function quoted(inside, quote) {
-	if (quote !== "`") return [{ is: "value" }];
 	return inside.split(`\n`).flatMap((name, index) => [...index > 0 ? [{
 		is: "mark",
 		text: ""
@@ -1029,22 +1190,18 @@ function quoted(inside, quote) {
 		text: name.replaceAll("\0", "…")
 	} : {
 		is: "name",
-		text: name.replaceAll("``", "`")
+		text: name.replaceAll(quote + quote, quote)
 	}]);
 }
-function closing(text, from, quote) {
-	for (let at = from + 1; at < text.length; at += 1) if (text.charAt(at) === "\\" && quote !== "`") at += 1;
+function closing(text, from, hasEscapes) {
+	const quote = text.charAt(from);
+	for (let at = from + 1; at < text.length; at += 1) if (hasEscapes && text.charAt(at) === "\\") at += 1;
 	else if (text.charAt(at) === quote) {
 		if (text.charAt(at + 1) !== quote) return at;
 		at += 1;
 	}
 	return text.length;
 }
-/** The words that end a list of tables. */
-const ENDS = new Set("WHERE GROUP ORDER HAVING LIMIT WINDOW UNION EXCEPT INTERSECT SET SELECT VALUES VALUE DUPLICATE RETURNING PROCEDURE INTO FOR LOCK PARTITION".split(" "));
-/** The words that may follow a table where its alias would stand. */
-const NO_ALIAS = /* @__PURE__ */ new Set([...ENDS, ..."ON USING JOIN INNER LEFT RIGHT FULL OUTER CROSS NATURAL STRAIGHT_JOIN FORCE USE IGNORE LIKE TO ADD DROP MODIFY CHANGE RENAME ALTER CONVERT COMMENT ENGINE AUTO_INCREMENT TABLESAMPLE TABLE".split(" ")]);
-const KEYWORDS = /* @__PURE__ */ new Set([...NO_ALIAS, ..."FROM UPDATE DELETE INSERT REPLACE TRUNCATE CREATE LOAD WITH AS AND OR NOT IN IS BY".split(" ")]);
 /** Functions whose arguments hold the word FROM. */
 const TAKES_FROM = /* @__PURE__ */ new Set([
 	"EXTRACT",
@@ -1052,9 +1209,10 @@ const TAKES_FROM = /* @__PURE__ */ new Set([
 	"SUBSTRING",
 	"SUBSTR",
 	"MID",
-	"POSITION"
+	"POSITION",
+	"OVERLAY"
 ]);
-/** The words a whole statement follows, and those it follows in parentheses. */
+/** The words a whole statement follows. */
 const BEFORE_STATEMENT = /* @__PURE__ */ new Set([
 	"UNION",
 	"EXCEPT",
@@ -1062,41 +1220,6 @@ const BEFORE_STATEMENT = /* @__PURE__ */ new Set([
 	"ALL",
 	"EXPLAIN"
 ]);
-const HOLDS_STATEMENT = /* @__PURE__ */ new Set([
-	"AS",
-	"FROM",
-	"JOIN",
-	"EXISTS",
-	...BEFORE_STATEMENT
-]);
-/** What stands before UPDATE or DELETE where it begins no statement: FOR UPDATE, ON DUPLICATE KEY UPDATE, ON DELETE CASCADE. */
-const NO_STATEMENT = /* @__PURE__ */ new Set([
-	"FOR",
-	"KEY",
-	"ON",
-	"AFTER",
-	"BEFORE",
-	"OF",
-	"NO"
-]);
-/** What may stand between CREATE, ALTER or DROP and what it makes. */
-const KINDS$1 = /* @__PURE__ */ new Set([
-	"TEMPORARY",
-	"UNIQUE",
-	"FULLTEXT",
-	"SPATIAL",
-	"ONLINE",
-	"OFFLINE"
-]);
-const MODIFIERS = /* @__PURE__ */ new Set([
-	"LOW_PRIORITY",
-	"HIGH_PRIORITY",
-	"DELAYED",
-	"QUICK",
-	"IGNORE"
-]);
-/** Statements that act on something and are none of the forms this reader knows. */
-const UNKNOWN = new Set("CALL GRANT REVOKE LOCK HANDLER IMPORT PREPARE EXECUTE OPTIMIZE REPAIR CHECK CHECKSUM ANALYZE DESCRIBE FLUSH PURGE".split(" "));
 const frame = (inFunction, other) => ({
 	inFunction,
 	...other && { other },
@@ -1107,17 +1230,19 @@ var Reader = class {
 	uses = [];
 	unread = [];
 	#tokens;
+	#dialect;
 	#frames = [frame()];
 	/** The holes a table, a target or an alias was read from. */
 	#placed = /* @__PURE__ */ new Set();
 	#at = 0;
-	constructor(tokenised) {
+	constructor(tokenised, dialect) {
 		this.#tokens = tokenised;
+		this.#dialect = dialect;
 	}
 	read() {
 		this.#until(0);
 		while (this.#frames.length > 0) this.#close();
-		const loose = this.#tokens.flatMap((token, at) => token.is === "hole" && !this.#placed.has(token.hole) && !this.#isMark(at + 1, ".") ? [{
+		const loose = this.#tokens.flatMap((token, at) => token.is === "hole" && !this.#placed.has(token.hole) && !this.#isPart(at) ? [{
 			hole: token.hole,
 			by: token.by,
 			begins: this.#begins(at)
@@ -1128,12 +1253,16 @@ var Reader = class {
 			loose
 		};
 	}
+	/** Whether a value stands where a table only owns a column, `${books}.id`, or lends its row's type, `null::${books}`. */
+	#isPart(at) {
+		return this.#isMark(at + 1, ".") || this.#isMark(at - 1, ":") && this.#isMark(at - 2, ":");
+	}
 	/** Whether a statement begins at a place: the text's first, or one after another or in parentheses. */
 	#begins(at) {
 		if (at === 0) return "text";
 		if (this.#isEnd(at - 1) || BEFORE_STATEMENT.has(this.#upper(at - 1) ?? "")) return "part";
 		if (!this.#isMark(at - 1, "(")) return void 0;
-		return HOLDS_STATEMENT.has(this.#upper(at - 2) ?? "") ? "part" : this.#begins(at - 1);
+		return this.#dialect.holdsStatement.has(this.#upper(at - 2) ?? "") ? "part" : this.#begins(at - 1);
 	}
 	/** Reads on until no more than `depth` pairs of parentheses are open. */
 	#until(depth) {
@@ -1163,6 +1292,13 @@ var Reader = class {
 	#isEnd(at) {
 		return this.#isMark(at, ";") || this.#isMark(at, "");
 	}
+	/** Whether a statement begins here, the text's first or one after another. */
+	#isFirst(at) {
+		return at === 0 || this.#isEnd(at - 1);
+	}
+	#isOver(at) {
+		return at >= this.#tokens.length || this.#isEnd(at);
+	}
 	#mark(mark) {
 		this.#at += 1;
 		if (mark === "(") this.#frames.push(frame(this.#upper(this.#at - 2)));
@@ -1179,18 +1315,24 @@ var Reader = class {
 			this.#frames.push(frame(inFunction));
 		} else if (mark === ",") {
 			const { changing, listing } = this.#frame;
-			if (changing?.setting === true) this.#target(changing.targets);
-			else if (listing) this.#listed("read", this.#by);
+			if (listing) this.#listed("read", this.#by);
+			else if (changing?.setting === true) this.#target(changing.targets);
 		}
 	}
 	#word(word) {
 		const here = this.#frame;
+		const { ends, opens, forms, noStatement, modifiers, kinds } = this.#dialect;
 		const before = this.#upper(this.#at - 1);
-		const first = this.#at === 0 || this.#isEnd(this.#at - 1);
+		const first = this.#isFirst(this.#at);
 		const start = this.#at;
 		this.#at += 1;
-		if (ENDS.has(word)) here.listing = false;
-		if (this.#isMark(this.#at, "(") && word !== "FROM" && word !== "JOIN") return;
+		if (ends.has(word)) here.listing = false;
+		if (this.#isMark(this.#at, "(") && !opens.has(word)) return;
+		const form = forms.get(word);
+		if (form !== void 0) {
+			this.#own(form, start);
+			return;
+		}
 		switch (word) {
 			case "WITH":
 				this.#with();
@@ -1202,12 +1344,9 @@ var Reader = class {
 			case "JOIN":
 				this.#list("read");
 				return;
-			case "STRAIGHT_JOIN":
-				if (before !== "SELECT") this.#list("read");
-				return;
 			case "UPDATE":
-				if (NO_STATEMENT.has(before ?? "")) return;
-				this.#skip(MODIFIERS);
+				if (noStatement.has(before ?? "")) return;
+				this.#skip(modifiers);
 				here.changing = {
 					tables: [],
 					targets: [],
@@ -1221,15 +1360,14 @@ var Reader = class {
 				this.#target(here.changing.targets);
 				return;
 			case "DELETE":
-				if (!NO_STATEMENT.has(before ?? "")) this.#delete();
+				if (!noStatement.has(before ?? "")) this.#delete();
 				return;
 			case "INSERT":
-			case "REPLACE":
 				this.#insert(first);
 				return;
 			case "TRUNCATE":
 				this.#skip(/* @__PURE__ */ new Set(["TABLE"]));
-				this.#one("write");
+				this.#every("write");
 				return;
 			case "TABLE":
 				this.#one("read");
@@ -1238,17 +1376,51 @@ var Reader = class {
 			case "ALTER":
 			case "DROP":
 			case "RENAME":
-				this.#skip(KINDS$1);
+				this.#skip(kinds);
 				if (this.#upper(this.#at) === "TABLE" || first) this.#definition(word, start);
 				return;
 			default: if (first) this.#statement(word, start);
 		}
 	}
+	/** A word that only one of the dialects has. */
+	#own(form, start) {
+		switch (form) {
+			case "join":
+				if (this.#upper(start - 1) !== "SELECT") this.#list("read");
+				return;
+			case "insert":
+				this.#insert(this.#isFirst(start));
+				return;
+			case "merge":
+				if (this.#upper(this.#at) === "INTO") this.#merge();
+				return;
+			case "into":
+				this.#skip(this.#dialect.kinds);
+				this.#skip(/* @__PURE__ */ new Set(["TABLE"]));
+				this.#one("write");
+				return;
+			case "like":
+				if (this.#isMark(start - 1, "(") || this.#isMark(start - 1, ",")) this.#one("read");
+				return;
+			case "inherits":
+				if (!this.#isMark(this.#at, "(")) return;
+				this.#mark("(");
+				this.#list("read");
+		}
+	}
 	#insert(isStatement) {
-		this.#skip(MODIFIERS);
+		this.#skip(this.#dialect.modifiers);
 		if (this.#upper(this.#at) === "INTO") this.#at += 1;
 		else if (!isStatement) return;
 		this.#one("write");
+	}
+	/** `MERGE INTO books USING loans ON … WHEN …`, whose own UPDATE, DELETE and INSERT name no table. */
+	#merge() {
+		this.#at += 1;
+		this.#one("write");
+		if (this.#upper(this.#at) !== "USING") return;
+		this.#at += 1;
+		this.#list("read");
 	}
 	/** `WITH late AS (…), …`: each name hides a table once it is defined, and within its own definition where it is RECURSIVE. */
 	#with() {
@@ -1263,11 +1435,14 @@ var Reader = class {
 				while (at < this.#tokens.length && !this.#isMark(at, ")")) at += 1;
 				at += 1;
 			}
-			if (this.#upper(at) !== "AS" || !this.#isMark(at + 1, "(")) return;
-			const name = token.text.toLowerCase();
+			if (this.#upper(at) !== "AS") return;
+			at += 1;
+			while (["NOT", "MATERIALIZED"].includes(this.#upper(at) ?? "")) at += 1;
+			if (!this.#isMark(at, "(")) return;
+			const name = named$1(this.#nameOf(token), this.#dialect);
 			if (isRecursive) hidden.add(name);
 			const depth = this.#frames.length;
-			this.#at = at + 1;
+			this.#at = at;
 			this.#mark("(");
 			this.#until(depth);
 			hidden.add(name);
@@ -1277,18 +1452,49 @@ var Reader = class {
 	}
 	/** The statements only the beginning of a text tells apart from a column of the same name. */
 	#statement(word, start) {
-		if (word === "LOAD") {
-			while (this.#at < this.#tokens.length && this.#upper(this.#at) !== "INTO") this.#at += 1;
-			this.#skip(/* @__PURE__ */ new Set(["INTO", "TABLE"]));
-			this.#one("write");
-		} else if (word === "SHOW") this.#pass();
-		else if (UNKNOWN.has(word) && this.#upper(this.#at) !== "IN") this.#giveUp(start);
+		const does = this.#dialect.first.get(word);
+		const next = this.#tokens[this.#at];
+		const after = next?.is === "word" ? next.upper : next?.is === "mark" ? next.text : "";
+		if (does === void 0 || this.#dialect.afterColumn.test(after)) return;
+		switch (does) {
+			case "load":
+				while (this.#at < this.#tokens.length && this.#upper(this.#at) !== "INTO") this.#at += 1;
+				this.#skip(/* @__PURE__ */ new Set(["INTO", "TABLE"]));
+				this.#one("write");
+				return;
+			case "copy":
+				this.#copy(start);
+				return;
+			case "lock":
+				this.#skip(/* @__PURE__ */ new Set(["TABLE"]));
+				this.#every("read");
+				return;
+			case "passed":
+				this.#pass();
+				return;
+			case "unknown": this.#giveUp(start);
+		}
+	}
+	/** `COPY loans (id) FROM …` writes the table and `COPY loans TO …` reads it; what is copied of a query stands in parentheses. */
+	#copy(start) {
+		let at = this.#at;
+		while (!this.#isOver(at) && !["FROM", "TO"].includes(this.#upper(at) ?? "")) at += 1;
+		if (this.#isOver(at)) {
+			this.#giveUp(start);
+			return;
+		}
+		this.#one(this.#upper(at) === "FROM" ? "write" : "read");
+		this.#pass();
 	}
 	#definition(word, start) {
 		const what = this.#upper(this.#at);
 		this.#at += 1;
 		if (what === "INDEX") {
-			while (this.#at < this.#tokens.length && this.#upper(this.#at) !== "ON") this.#at += 1;
+			while (!this.#isOver(this.#at) && this.#upper(this.#at) !== "ON") this.#at += 1;
+			if (this.#isOver(this.#at)) {
+				this.#giveUp(start);
+				return;
+			}
 			this.#at += 1;
 			this.#one("write");
 			return;
@@ -1307,6 +1513,11 @@ var Reader = class {
 			this.#at += 1;
 			this.#one("read");
 		}
+		if (this.#isPhrase(["PARTITION", "OF"])) {
+			this.#at += 2;
+			this.#one("write");
+			this.#pass();
+		}
 		if (word === "ALTER") this.#alteration();
 		if (word !== "DROP" && word !== "RENAME") return;
 		const goesOn = () => this.#isMark(this.#at, ",") || word === "RENAME" && this.#upper(this.#at) === "TO";
@@ -1317,22 +1528,14 @@ var Reader = class {
 	}
 	/** The other tables an ALTER names: the one it swaps a partition with, and the name it gives. */
 	#alteration() {
-		while (this.#at < this.#tokens.length && !this.#isEnd(this.#at)) {
-			const word = this.#upper(this.#at);
-			const next = this.#upper(this.#at + 1) ?? "";
-			this.#at += 1;
-			if (word === "WITH" && next === "TABLE") {
-				this.#at += 1;
-				this.#one("write");
-			} else if (word === "RENAME" && ![
-				"COLUMN",
-				"INDEX",
-				"KEY"
-			].includes(next)) {
-				this.#skip(/* @__PURE__ */ new Set(["TO", "AS"]));
-				this.#one("write");
-			}
+		while (!this.#isOver(this.#at)) {
+			const [phrase, names] = this.#dialect.alters.find(([each]) => this.#isPhrase(each)) ?? [];
+			this.#at += phrase?.length ?? 1;
+			if (names === "table") this.#one("write");
 		}
+	}
+	#isPhrase(words) {
+		return words.every((word, index) => this.#upper(this.#at + index) === word);
 	}
 	/** Quotes the first words of a statement and passes it by. */
 	#giveUp(start) {
@@ -1350,17 +1553,17 @@ var Reader = class {
 	}
 	/** Goes on to the end of the statement. */
 	#pass() {
-		while (this.#at < this.#tokens.length && !this.#isEnd(this.#at)) this.#at += 1;
+		while (!this.#isOver(this.#at)) this.#at += 1;
 	}
 	/** `DELETE FROM t`, and `DELETE a, b FROM t AS a JOIN …`, which names what it deletes from first. */
 	#delete() {
-		this.#skip(MODIFIERS);
+		this.#skip(this.#dialect.modifiers);
 		if (this.#upper(this.#at) === "FROM") {
 			this.#at += 1;
 			const before = this.uses.length;
 			this.#list("write");
 			if (this.#upper(this.#at) !== "USING") return;
-			this.#frame.changing = {
+			if (this.#dialect.namesBeforeUsing) this.#frame.changing = {
 				tables: [],
 				targets: this.uses.splice(before).map(({ table, by }) => ({
 					by,
@@ -1412,7 +1615,15 @@ var Reader = class {
 		const by = this.#by;
 		this.#frame.listing = true;
 		this.#listed(does, by);
-		if (does === "read") return;
+		if (does === "write") this.#rest(does, by);
+	}
+	/** Each table of a list that no query stands in. */
+	#every(does) {
+		const by = this.#by;
+		this.#one(does, by);
+		this.#rest(does, by);
+	}
+	#rest(does, by) {
 		while (this.#isMark(this.#at, ",")) {
 			this.#at += 1;
 			this.#listed(does, by);
@@ -1443,7 +1654,7 @@ var Reader = class {
 	}
 	/** Each table that may be written in the place of the one that was just read. */
 	#others(does, by) {
-		while (this.#isMark(this.#at, "") && !NO_ALIAS.has(this.#upper(this.#at + 1) ?? "")) {
+		while (this.#isMark(this.#at, "") && !this.#dialect.noAlias.has(this.#upper(this.#at + 1) ?? "")) {
 			this.#at += 1;
 			if (this.#at < this.#tokens.length) this.#listed(does, by, true);
 		}
@@ -1451,21 +1662,22 @@ var Reader = class {
 	/** The table a word that takes one stands before; what stands there instead is quoted as unread. */
 	#one(does, by = this.#by, isOther = false) {
 		while (this.#isMark(this.#at, "")) this.#at += 1;
-		if (this.#upper(this.#at) === "LATERAL") {
+		if (this.#upper(this.#at) === "LATERAL" || this.#isPhrase(["ROWS", "FROM"])) {
 			this.#at += 1;
 			return;
 		}
+		const isEnclosed = this.#only();
 		const start = this.#at;
 		const { parts, glued } = this.#table();
+		if (isEnclosed || this.#dialect.hasHeirs && this.#isMark(this.#at, "*")) this.#at += 1;
 		const last = parts.at(-1);
 		if (glued !== void 0 || last === void 0) {
 			this.#lost(start, glued, by);
 			return;
 		}
-		if (this.#isMark(this.#at, "(") && this.#tokens[this.#at - 1]?.is === "word" && !this.#isInsert()) return;
-		const [only] = parts;
-		const isHidden = parts.length === 1 && only !== void 0 && "name" in only && this.#frames.some(({ hidden }) => hidden.has(only.name.toLowerCase()));
-		const table = qualified(parts) ?? last;
+		if (does === "read" && this.#isMade(start)) return;
+		const isHidden = this.#isHidden(parts, does);
+		const table = qualified(parts, this.#dialect) ?? last;
 		const alias = this.#alias();
 		const { changing } = this.#frame;
 		if (isHidden) {} else if (changing === void 0 || changing.setting) this.uses.push({
@@ -1480,6 +1692,21 @@ var Reader = class {
 			isOther
 		});
 		this.#others(does, by);
+	}
+	/** Goes past the ONLY before a table; whether parentheses stand around the table then. */
+	#only() {
+		if (!this.#dialect.hasHeirs || this.#upper(this.#at) !== "ONLY") return false;
+		this.#at += 1;
+		if (!this.#isMark(this.#at, "(")) return false;
+		this.#at += 1;
+		return true;
+	}
+	/** Whether a WITH around this place declares the name, which is then no table's. */
+	#isHidden([only, ...more], does) {
+		if ((does === "write" || this.#frame.changing?.setting === false) && this.#dialect.changesPastWith) return false;
+		if (only === void 0 || more.length > 0 || !("name" in only)) return false;
+		const name = named$1(only.name, this.#dialect);
+		return this.#frames.some(({ hidden }) => hidden.has(name));
 	}
 	#lost(start, glued, by) {
 		if (this.#upper(start) === "DUAL") return;
@@ -1501,7 +1728,7 @@ var Reader = class {
 			} else if (token?.is === "glued") {
 				glued = token.text;
 				parts.push({ name: token.text });
-			} else if (token?.is === "name" || token?.is === "word" && token.upper !== "DUAL") parts.push({ name: token.text });
+			} else if (token?.is === "name" || token?.is === "word" && token.upper !== "DUAL") parts.push({ name: this.#nameOf(token) });
 			else break;
 			this.#at += 1;
 			if (!this.#isMark(this.#at, ".")) break;
@@ -1512,15 +1739,16 @@ var Reader = class {
 			glued
 		};
 	}
-	/** Whether the parentheses after the table that was just read hold an INSERT's or a CREATE's columns. */
-	#isInsert() {
-		for (let at = this.#at - 2; at >= 0; at -= 1) {
-			const word = this.#upper(at);
-			if (word === "INTO" || word === "TABLE" || word === "INSERT" || word === "ON" || word === "EXISTS") return true;
-			if (this.#isMark(at, "")) at -= 1;
-			else if (word === "FROM" || word === "JOIN" || !this.#isMark(at, ".")) return false;
-		}
-		return false;
+	/** What the database knows a name by that is written so. */
+	#nameOf({ is, text }) {
+		return is === "word" && this.#dialect.folds ? text.toLowerCase() : text;
+	}
+	/** Whether the name that was just read from `start` on is a function's, which makes the rows; a COPY's table has its columns there. */
+	#isMade(start) {
+		if (!this.#isMark(this.#at, "(") || this.#tokens[this.#at - 1]?.is !== "word") return false;
+		let at = start - 1;
+		while (this.#isMark(at, "") || this.#isMark(at, ".")) at -= 2;
+		return this.#upper(at) !== "COPY";
 	}
 	#alias() {
 		if (this.#upper(this.#at) === "AS") this.#at += 1;
@@ -1530,7 +1758,7 @@ var Reader = class {
 			if (this.#upper(this.#at - 1) === "AS") this.#at += 1;
 			return;
 		}
-		if (token?.is !== "name" && (token?.is !== "word" || NO_ALIAS.has(token.upper))) return void 0;
+		if (token?.is !== "name" && (token?.is !== "word" || this.#dialect.noAlias.has(token.upper))) return void 0;
 		this.#at += 1;
 		return token.text;
 	}
@@ -1574,22 +1802,17 @@ var Reader = class {
 		});
 	}
 };
-/** Schemas of the server's own, whose names are no table of the program. */
-const SYSTEM = /* @__PURE__ */ new Set([
-	"information_schema",
-	"performance_schema",
-	"mysql",
-	"sys"
-]);
+/** A name as it is compared with another. */
+const named$1 = (name, { folds }) => folds ? name : name.toLowerCase();
 /** A table of one of the server's own schemas, by its whole name. */
-function qualified(parts) {
+function qualified(parts, { system }) {
 	const [schema, table] = parts;
 	if (schema === void 0 || table === void 0) return void 0;
-	return "name" in schema && "name" in table && SYSTEM.has(schema.name.toLowerCase()) ? { name: `${schema.name}.${table.name}` } : void 0;
+	return "name" in schema && "name" in table && system.has(schema.name.toLowerCase()) ? { name: `${schema.name}.${table.name}` } : void 0;
 }
 /** Every table the text names, with what the text does to it. */
-function readSql(pieces) {
-	return new Reader(tokens(pieces)).read();
+function readSql(pieces, dialect) {
+	return new Reader(tokens(pieces, dialect), dialect).read();
 }
 // architecture/walk.ts
 var Open = class {
@@ -1959,6 +2182,7 @@ function nameAt(node, scope) {
 	if (node.type === "ThisExpression") return scope.find("this");
 	return node.type === "Identifier" ? scope.find(node.name) : void 0;
 }
+const mayBeSql = (text) => DIALECTS.some((each) => readsAsSql(text, each));
 /** Opens one file; none where it does not parse. */
 function opened(parser, file, text, steps) {
 	const program = parser.parse(file, text);
@@ -2042,10 +2266,10 @@ function opened(parser, file, text, steps) {
 				}
 				return;
 			case "Literal":
-				holdsSql ||= typeof node.value === "string" && readsAsSql(node.value);
+				holdsSql ||= typeof node.value === "string" && mayBeSql(node.value);
 				return;
 			case "TemplateElement":
-				holdsSql ||= readsAsSql(node.value.cooked ?? node.value.raw);
+				holdsSql ||= mayBeSql(node.value.cooked ?? node.value.raw);
 				return;
 			case "TaggedTemplateExpression":
 				if (node.tag.type === "Identifier") words.add(node.tag.name);
@@ -3365,22 +3589,34 @@ function annotationOf(param) {
 // architecture/clients.ts
 const NAMES$1 = "prisma|tx|trx|db|database|client|orm";
 const CLIENT = new RegExp(`^#?(?:get|use|create|make)?(?:${NAMES$1})$`, "i");
-/** What runs SQL and holds no table: a pool, or one connection of it. */
-const RUNNER = new RegExp(`^#?(?:get|use|create|make)?(?:${NAMES$1}|pool|conn|connection)$`, "i");
-const CLIENT_TYPE = /(?:Prisma|Transaction|Tx|Db)\w*Client\b|\bMySql\w*(?:Database|Transaction)\b/;
-const RUNNER_TYPE = /\b(?:Pool|Connection)\b|\bPoolConnection\b/;
 const TRANSACTIONS = /* @__PURE__ */ new Set(["$transaction", "transaction"]);
 /** Whether a name is one a client goes by where nothing else tells. */
 const isClientName = (name) => CLIENT.test(name);
+function knownIn(dialects) {
+	const all = (of) => dialects.map(of).join("|");
+	const client = `(?:Prisma|Transaction|Tx|Db)\\w*Client\\b|\\b(?:${all(({ client: type }) => type)})\\b`;
+	return {
+		names: {
+			client: CLIENT,
+			runner: new RegExp(`^#?(?:get|use|create|make)?(?:${NAMES$1}|${all(({ runner }) => runner)})$`, "i")
+		},
+		types: {
+			client: new RegExp(client),
+			runner: new RegExp(`${client}|\\b(?:${all(({ runnerType }) => runnerType)})\\b`)
+		}
+	};
+}
 var Clients = class {
 	#values;
 	#types;
+	#known;
 	/** What the first parameter of every function a `$transaction` calls binds: the client, or what is taken out of it. */
 	#handed = /* @__PURE__ */ new Set();
 	#question;
-	constructor(values, types, modules) {
+	constructor(values, types, { modules, dialects }) {
 		this.#values = values;
 		this.#types = types;
+		this.#known = knownIn(dialects);
 		this.#question = new Question(values.steps, {
 			place: (on) => "at" in on ? `${on.wanted} ${markOf(placeWritten(on.at))}` : `${on.wanted} of ${markOf(placeOf(on.madeBy))}`,
 			same: (answer) => "name" in answer ? answer.name : `is ${answer.isClient}`,
@@ -3427,7 +3663,7 @@ var Clients = class {
 		}
 	}
 	is(at, wanted = "client") {
-		const names = wanted === "client" ? CLIENT : RUNNER;
+		const names = this.#known.names[wanted];
 		return this.#question.ask({
 			at,
 			wanted
@@ -3451,7 +3687,7 @@ var Clients = class {
 			type: within,
 			module,
 			scope
-		}).some((each) => isTyped(each, "client"));
+		}).some((each) => this.#isTyped(each, "client"));
 	}
 	#value(found, wanted, told) {
 		const { tell, pass, unsaid } = told;
@@ -3564,7 +3800,7 @@ var Clients = class {
 	}
 	/** What types say of a value: that it is a client, or the same as another value. */
 	#said(typings, wanted, { tell, pass }) {
-		if (typings.some((each) => isTyped(each, wanted))) {
+		if (typings.some((each) => this.#isTyped(each, wanted))) {
 			tell({ isClient: true });
 			return;
 		}
@@ -3581,16 +3817,16 @@ var Clients = class {
 			wanted: "client"
 		});
 	}
+	/** Whether a type is a client's by the name it is written with. */
+	#isTyped({ type, module }, wanted) {
+		const hasMembers = type.type === "TSInterfaceDeclaration" || isClass(type);
+		const end = hasMembers ? type.body.start : type.end;
+		const text = hasMembers || !KNOWN.test(type.type) ? module.text.slice(type.start, end) : "";
+		return this.#known.types[wanted].test(text);
+	}
 };
 /** Types that say what a value holds, so that a value of one is no client by its name. */
 const KNOWN = /^(?:TS(?:String|Number|Boolean|Null|Undefined|Void|BigInt|Symbol|Never)Keyword|TSLiteralType|TSTypeLiteral|TSInterfaceDeclaration|TSFunctionType|TSMethodSignature|Class\w+|Function\w+|ArrowFunctionExpression|ObjectExpression)$/;
-/** Whether a type is a client's by the name it is written with. */
-function isTyped({ type, module }, wanted) {
-	const hasMembers = type.type === "TSInterfaceDeclaration" || isClass(type);
-	const end = hasMembers ? type.body.start : type.end;
-	const text = hasMembers || !KNOWN.test(type.type) ? module.text.slice(type.start, end) : "";
-	return CLIENT_TYPE.test(text) || wanted === "runner" && RUNNER_TYPE.test(text);
-}
 // architecture/tables.ts
 /** What a reader found so far, each at the place in the text that says it. */
 var Tally = class {
@@ -3873,6 +4109,7 @@ const LIBRARY = /^(?:drizzle-orm(?:\/|$)|@prisma\/client(?:\/|$))/;
 const BUILDS = /* @__PURE__ */ new Set([
 	"select",
 	"selectDistinct",
+	"selectDistinctOn",
 	"insert",
 	"update",
 	"delete"
@@ -3922,7 +4159,7 @@ var SqlText = class {
 		switch (node.type) {
 			case "TaggedTemplateExpression":
 				if (this.#isSql(at, node)) this.#fragments.add(at);
-				else if (textsOf(node.quasi).some(readsAsSql)) this.#strays.push(at);
+				else if (textsOf(node.quasi).some((text) => readsAsSql(text, this.#rules.dialect))) this.#strays.push(at);
 				return;
 			case "NewExpression":
 			case "CallExpression":
@@ -3932,7 +4169,7 @@ var SqlText = class {
 			case "TemplateLiteral":
 			case "BinaryExpression":
 				if (parent?.type === "TaggedTemplateExpression" || isPart) return;
-				if (textsOf(node).some(readsAsSql)) this.#strays.push(at);
+				if (textsOf(node).some((text) => readsAsSql(text, this.#rules.dialect))) this.#strays.push(at);
 				return;
 		}
 	}
@@ -3942,7 +4179,7 @@ var SqlText = class {
 		return name !== void 0 && (TEMPLATES.has(name) || this.#functions.has(name)) || this.#isLibrary({
 			...at,
 			node: tag
-		}, "sql") || beginsStatement(textsOf(quasi)[0] ?? "") || quasi.expressions.some((each) => this.#rules.tablesOf({
+		}, "sql") || beginsStatement(textsOf(quasi)[0] ?? "", this.#rules.dialect) || quasi.expressions.some((each) => this.#rules.tablesOf({
 			...at,
 			node: each
 		}).length > 0);
@@ -4192,13 +4429,24 @@ var SqlText = class {
 		const isInside = writing.open.has(to);
 		const sides = this.#sides(at, of, writing);
 		if (sides.some((side) => side === void 0)) return void 0;
-		const pieces = apart(sides.filter((side) => side !== void 0), at);
+		const pieces = this.#apart(sides.filter((side) => side !== void 0), at);
 		if (of === "fragments" || isInside) return pieces;
 		const added = this.#values.changes(at).filter(({ does }) => does === "add");
 		return [...pieces, ...added.flatMap((each) => written({
 			opens: to,
 			write: (inner) => this.#part(each.at, inner)
 		}, writing) ?? [])];
+	}
+	/** Texts of which one is written, each apart from the next; the new line ends a comment. */
+	#apart(sides, by) {
+		return sides.flatMap((side, index) => {
+			if (index === 0) return side;
+			const first = side.find((piece) => !("text" in piece) || piece.text.trim() !== "");
+			return [{
+				text: `\n${first !== void 0 && "text" in first && beginsStatement(first.text, this.#rules.dialect) ? "" : ""}`,
+				by
+			}, ...side];
+		});
 	}
 	/** The text of one fragment, the fragments it holds written out in it. */
 	#pieces(at, { quasi }, writing) {
@@ -4218,7 +4466,7 @@ var SqlText = class {
 		};
 		const sides = this.#sides(hole, "fragments", writing);
 		const known = sides.filter((side) => side !== void 0);
-		return apart(known.length < sides.length ? [[{
+		return this.#apart(known.length < sides.length ? [[{
 			hole,
 			by
 		}], ...known] : known, by);
@@ -4245,7 +4493,7 @@ var SqlText = class {
 		}, "identifier")) {
 			const name = this.#whole(text, "texts", writing);
 			const quote = {
-				text: "`",
+				text: this.#rules.dialect.quote,
 				by: at
 			};
 			return name === void 0 ? void 0 : [
@@ -4298,7 +4546,7 @@ var SqlText = class {
 			all,
 			opens: /* @__PURE__ */ new Set([to])
 		}, writing);
-		return sides.some((side) => side === void 0) ? void 0 : apart(sides.filter((side) => side !== void 0), at);
+		return sides.some((side) => side === void 0) ? void 0 : this.#apart(sides.filter((side) => side !== void 0), at);
 	}
 	/** A part of a text: what it spells, or a hole. */
 	#part(at, writing) {
@@ -4364,8 +4612,10 @@ var SqlText = class {
 		}, writing);
 		return this.#listed(text, between, (each) => this.#part(each, writing));
 	}
-	/** Reads all the SQL, now that `named` holds every table by its name in the database, in lower case. */
-	finish(named) {
+	/** Reads all the SQL, now that `tables` holds every table by its name in the database. */
+	finish(tables) {
+		const { dialect } = this.#rules;
+		const named = new Map([...tables].map(([name, table]) => [named$1(name, dialect), table]));
 		const taken = new Set([...this.#sites.values()].flatMap(({ pieces }) => [...writersOf(pieces)]));
 		for (const at of [...this.#fragments].toSorted(inSource).toReversed()) {
 			if (taken.has(at.node)) continue;
@@ -4376,7 +4626,7 @@ var SqlText = class {
 			const isTemplate = at.node.type === "TaggedTemplateExpression";
 			const pieces = isTemplate ? this.#fragment(at) : this.#textAt(at) ?? [];
 			for (const node of writersOf(pieces)) taken.add(node);
-			const isKnown = readSql(pieces).uses.some((use) => (this.#tables(use, named) ?? []).length > 0);
+			const isKnown = readSql(pieces, this.#rules.dialect).uses.some((use) => (this.#tables(use, named) ?? []).length > 0);
 			if (isTemplate && !isKnown) this.#sites.delete(at.node);
 			else if (!isTemplate && isKnown) this.#tally.stop(at);
 		}
@@ -4393,7 +4643,7 @@ var SqlText = class {
 		for (const { at, pieces } of sites) cover(at, pieces);
 	}
 	#read(pieces, named, isWhole) {
-		const { uses, unread, loose } = readSql(pieces);
+		const { uses, unread, loose } = readSql(pieces, this.#rules.dialect);
 		for (const use of uses) {
 			const tables = this.#tables(use, named);
 			for (const table of tables ?? []) this.#tally.use(use.by, table, use.does);
@@ -4410,7 +4660,7 @@ var SqlText = class {
 	/** The tables one use names; none given back where nothing says which they are. */
 	#tables({ table, column }, named) {
 		if ("name" in table) {
-			const known = named.get(table.name.toLowerCase());
+			const known = named.get(named$1(table.name, this.#rules.dialect));
 			return known === void 0 ? void 0 : [known];
 		}
 		const { hole } = table;
@@ -4476,15 +4726,6 @@ function textsOf(node) {
 		default: return [];
 	}
 }
-/** Texts of which one is written, each apart from the next; the new line ends a comment. */
-const apart = (sides, by) => sides.flatMap((side, index) => {
-	if (index === 0) return side;
-	const first = side.find((piece) => !("text" in piece) || piece.text.trim() !== "");
-	return [{
-		text: `\n${first !== void 0 && "text" in first && beginsStatement(first.text) ? "" : ""}`,
-		by
-	}, ...side];
-});
 /** Whether a value can be no text: a number, a literal of another kind, a query a builder makes. */
 function isNoText(found) {
 	if (isNothing(found) || "whole" in found) return true;
@@ -4516,14 +4757,16 @@ const JOINS = new Set([
 const NAMES = /* @__PURE__ */ new Set([
 	"select",
 	"selectDistinct",
+	"selectDistinctOn",
 	"returning",
 	"for",
 	"groupBy",
 	"orderBy"
 ]);
 const FINDERS = /* @__PURE__ */ new Set(["findFirst", "findMany"]);
-/** Makers of tables whose names this reader does not follow. */
-const MAKERS = ["mysqlTableCreator", "mysqlSchema"];
+/** What declares a table, in either dialect, and the makers of tables whose names this reader does not follow. */
+const TABLES = DIALECTS.flatMap(({ tables }) => tables);
+const MAKERS = DIALECTS.flatMap(({ makers }) => makers);
 function readDrizzle(program) {
 	return new Drizzle(program).read();
 }
@@ -4594,19 +4837,27 @@ var Drizzle = class {
 	}
 	read() {
 		const modules = this.#opened(this.#handing());
-		const clients = new Clients(this.#values, this.#types, modules);
-		const texts = new SqlText(this.#values, this.#tally, {
+		const spoken = spokenIn(this.#program.facts, this.#values.graph);
+		const clients = new Clients(this.#values, this.#types, {
+			modules,
+			dialects: spoken.all
+		});
+		const texts = new Map(DIALECTS.map((dialect) => [dialect, new SqlText(this.#values, this.#tally, {
 			tablesOf: (at) => this.#tablesOf(at),
+			dialect,
 			clients,
 			types: this.#types,
 			functions: this.#program.sql
-		});
+		})]));
+		const textsIn = (file) => spoken.of(file).map((dialect) => must(texts.get(dialect)));
 		visitEach(this.#values, modules, (at, around) => {
-			this.#visit(at, around, clients, texts);
-			texts.visit(at, around.at(-1));
+			const own = textsIn(at.module.file);
+			this.#visit(at, around, clients, own);
+			for (const each of own) each.visit(at, around.at(-1));
 		});
 		for (const { at, call } of this.#finds) this.#find(at, call);
-		texts.finish(new Map([...this.#tables].map((table) => [table.toLowerCase(), table])));
+		const named = new Map([...this.#tables].map((table) => [table, table]));
+		for (const each of texts.values()) each.finish(named);
 		return {
 			tables: this.#tables,
 			uses: this.#tally.uses,
@@ -4642,7 +4893,7 @@ var Drizzle = class {
 	#handing() {
 		const importers = grouped(this.#values.graph.edges.filter(({ runtime }) => runtime), ({ to }) => to, ({ from }) => from);
 		const handing = /* @__PURE__ */ new Set();
-		const seen = new Set([...this.#program.facts].filter(([, { words }]) => words.has("mysqlTable") || words.has("query")).map(([file]) => file));
+		const seen = new Set([...this.#program.facts].filter(([, { words }]) => [...TABLES, "query"].some((word) => words.has(word))).map(([file]) => file));
 		for (const file of seen) {
 			for (const { name, spot } of this.#values.exports(file)) {
 				const tables = this.#tablesOf(spot);
@@ -4653,27 +4904,31 @@ var Drizzle = class {
 		}
 		return handing;
 	}
-	#isLibrary(at, name) {
+	#isLibrary(at, ...called) {
 		const found = this.#values.follow(at);
-		return "package" in found && /^drizzle-orm(?:\/|$)/.test(found.package) && (name === void 0 || found.name === name);
+		return "package" in found && /^drizzle-orm(?:\/|$)/.test(found.package) && (called.length === 0 || called.includes(found.name));
 	}
-	/** The table a `mysqlTable(…)` declares. */
+	/** The table a `pgTable(…)` or a `mysqlTable(…)` declares. */
 	#declared({ node, ...at }) {
 		const [name] = node.type === "CallExpression" && this.#isLibrary({
 			...at,
 			node: node.callee
-		}, "mysqlTable") ? node.arguments : [];
+		}, ...TABLES) ? node.arguments : [];
 		return name === void 0 ? void 0 : keyOf(name, true);
 	}
-	/** The table an `alias(…)` gives another name. */
+	/** The table an `alias(…)` gives another name, or `.enableRLS()` hands on. */
 	#aliased({ node, ...at }) {
-		const [first] = node.type === "CallExpression" ? node.arguments : [];
-		if (node.type !== "CallExpression" || first === void 0) return void 0;
-		const callee = {
+		if (node.type !== "CallExpression") return void 0;
+		const callee = bare(node.callee);
+		if (callee.type === "MemberExpression" && keyOf(callee.property, callee.computed) === "enableRLS") return {
 			...at,
-			node: node.callee
+			node: callee.object
 		};
-		return this.#isLibrary(callee, "alias") || this.#isLibrary(callee, "aliasedTable") ? {
+		const [first] = node.arguments;
+		return this.#isLibrary({
+			...at,
+			node: callee
+		}, "alias", "aliasedTable") && first !== void 0 ? {
 			...at,
 			node: first
 		} : void 0;
@@ -4898,9 +5153,9 @@ var Drizzle = class {
 			node: node.callee
 		};
 		if (this.#isLibrary(callee)) {
-			if (MAKERS.some((name) => this.#isLibrary(callee, name))) this.#tally.stop(at);
+			if (this.#isLibrary(callee, ...MAKERS)) this.#tally.stop(at);
 			if (this.#isRelations(at)) this.#relate(at, node);
-			if (this.#isLibrary(callee, "mysqlTable")) {
+			if (this.#isLibrary(callee, ...TABLES)) {
 				const name = this.#declared(at);
 				if (name === void 0) this.#tally.stop(at);
 				else this.#tables.add(name);
@@ -4934,7 +5189,7 @@ var Drizzle = class {
 	}
 	#isBuilder(name, node, receiver, around) {
 		if (JOINS.has(name)) return true;
-		if (name === "from") return this.#startsSelect(receiver);
+		if (name === "from") return this.#startsQuery(receiver);
 		const then = WRITES$1.get(name);
 		if (then === void 0) return false;
 		const after = chained(node, around);
@@ -4942,15 +5197,19 @@ var Drizzle = class {
 	}
 	/** A builder's method given something the text does not say is a table. */
 	#built(at, name, table, texts) {
-		if (this.#tablesOf(table).length > 0 || texts.table(table)) return;
+		if (this.#tablesOf(table).length > 0) return;
+		if (texts.map((each) => each.table(table)).includes(true)) return;
 		if (this.#isBuilt.ask(table).includes("no")) this.#tally.stop(at, `${name}(${said(table.node)})`);
 	}
-	/** Whether a chain of calls begins with `select`: `Array.from` and its like begin with none. */
-	#startsSelect(receiver) {
+	/** Whether a chain of calls begins with `select`, or is `update(…).set(…)`: `Array.from` and its like begin with none. */
+	#startsQuery(receiver) {
 		const found = this.#values.follow(receiver);
 		let node = "at" in found ? found.at.node : receiver.node;
+		let isSet = false;
 		while (node.type === "CallExpression" || node.type === "MemberExpression") if (node.type === "MemberExpression") {
-			if ((keyOf(node.property, node.computed) ?? "").startsWith("select")) return true;
+			const method = keyOf(node.property, node.computed) ?? "";
+			if (method.startsWith("select") || isSet && method === "update") return true;
+			isSet ||= method === "set";
 			node = bare(node.object);
 		} else node = bare(node.callee);
 		return false;
@@ -5061,7 +5320,7 @@ const WORDS = [
 	...JOINS,
 	...FINDERS,
 	...MAKERS,
-	"mysqlTable",
+	...TABLES,
 	"from",
 	"query",
 	"$count"
@@ -6146,9 +6405,14 @@ const BLOCK = /^[ \t]*(\w+)[ \t]+(\w+)[ \t]*\{[ \t]*$([\s\S]*?)^[ \t]*\}/gm;
 const FIELD = /^(\w+)\s+(\w+)(?:\("(?:[^"\\]|\\.)*"\))?(\[\]|\?)?(?:\s*(@.*))?$/;
 /** A text in quotes, which may hold what looks like a comment, or a comment. */
 const QUOTED_OR_COMMENT = /("(?:[^"\\\n]|\\.)*")|\/\/.*$|\/\*[\s\S]*?\*\//gm;
+const plainOf = (text) => text.replaceAll("\r\n", "\n").replaceAll(QUOTED_OR_COMMENT, "$1");
+/** What the schema's database writes, by the provider its datasource names. */
+function dialectOf(text) {
+	return [...plainOf(text).matchAll(BLOCK)].filter(([, kind]) => kind === "datasource").some(([, , , body = ""]) => /^\s*provider\s*=\s*"(?:postgres(?:ql)?|cockroachdb)"/m.test(body)) ? POSTGRES : MYSQL;
+}
 /** The models of a schema, by name. */
 function readSchema(text) {
-	const plain = text.replaceAll("\r\n", "\n").replaceAll(QUOTED_OR_COMMENT, "$1");
+	const plain = plainOf(text);
 	const blocks = [...plain.matchAll(BLOCK)].map(([, kind = "", name = "", body = ""]) => ({
 		kind,
 		name,
@@ -6751,9 +7015,14 @@ var Prisma = class {
 	}
 	read() {
 		const modules = this.#opened();
-		const clients = new Clients(this.#values, this.#types, modules);
+		const dialect = dialectOf(this.#program.schema);
+		const clients = new Clients(this.#values, this.#types, {
+			modules,
+			dialects: [dialect]
+		});
 		const texts = new SqlText(this.#values, this.#tally, {
 			tablesOf: () => [],
+			dialect,
 			clients,
 			types: this.#types,
 			functions: this.#program.sql
@@ -6769,7 +7038,7 @@ var Prisma = class {
 			at
 		});
 		for (const each of this.#operations) this.#operation(each);
-		texts.finish(new Map([...this.#models.values()].map(({ name, table }) => [table.toLowerCase(), name])));
+		texts.finish(new Map([...this.#models.values()].map(({ name, table }) => [table, name])));
 		return {
 			tables: new Set(this.#models.keys()),
 			uses: this.#tally.uses,

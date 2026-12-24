@@ -9,7 +9,7 @@ import { Clients, isClientName } from "./clients.ts";
 import { type At, CHOSEN, type Module, type ModuleFacts } from "./facts.ts";
 import { type Field, holdsNoField } from "./fields.ts";
 import { Inputs, isChosen } from "./prisma-inputs.ts";
-import { type Model, type PrismaType, readSchema } from "./schema.ts";
+import { type Model, type PrismaType, dialectOf, readSchema } from "./schema.ts";
 import { mayHoldSql, SqlText } from "./sql-text.ts";
 import { bare, type Binding, type Call, keyOf, said } from "./syntax.ts";
 import {
@@ -165,9 +165,11 @@ class Prisma {
 
   read(): TableReading {
     const modules = this.#opened();
-    const clients = new Clients(this.#values, this.#types, modules);
+    const dialect = dialectOf(this.#program.schema);
+    const clients = new Clients(this.#values, this.#types, { modules, dialects: [dialect] });
     const texts = new SqlText(this.#values, this.#tally, {
       tablesOf: () => [],
+      dialect,
       clients,
       types: this.#types,
       functions: this.#program.sql,
@@ -181,9 +183,7 @@ class Prisma {
       if (typed.kind !== "columns") this.#read(at, { ...typed, as: typed.kind, at });
     }
     for (const each of this.#operations) this.#operation(each);
-    texts.finish(
-      new Map([...this.#models.values()].map(({ name, table }) => [table.toLowerCase(), name])),
-    );
+    texts.finish(new Map([...this.#models.values()].map(({ name, table }) => [table, name])));
     return {
       tables: new Set(this.#models.keys()),
       uses: this.#tally.uses,

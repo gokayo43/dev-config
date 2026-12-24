@@ -1,6 +1,7 @@
 /** What one file says of its imports, its exports and the clock, and where a reader of its tables begins: all of it from one walk over its syntax. */
 import type { Expression, Node, Program } from "oxc-parser";
 
+import { DIALECTS } from "./dialects.ts";
 import { readsAsSql } from "./sql.ts";
 import {
   bare,
@@ -342,6 +343,8 @@ function nameAt(node: Node, scope: Scope): Binding | undefined {
   return node.type === "Identifier" ? scope.find(node.name) : undefined;
 }
 
+const mayBeSql = (text: string): boolean => DIALECTS.some((each) => readsAsSql(text, each));
+
 /** Opens one file; none where it does not parse. */
 export function opened(
   parser: Parser,
@@ -420,10 +423,10 @@ export function opened(
         }
         return;
       case "Literal":
-        holdsSql ||= typeof node.value === "string" && readsAsSql(node.value);
+        holdsSql ||= typeof node.value === "string" && mayBeSql(node.value);
         return;
       case "TemplateElement":
-        holdsSql ||= readsAsSql(node.value.cooked ?? node.value.raw);
+        holdsSql ||= mayBeSql(node.value.cooked ?? node.value.raw);
         return;
       case "TaggedTemplateExpression":
         if (node.tag.type === "Identifier") words.add(node.tag.name);

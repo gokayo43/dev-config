@@ -4,6 +4,7 @@
  */
 import type { Node } from "oxc-parser";
 
+import type { Dialect } from "./dialects.ts";
 import { type At, boundNames, type Module } from "./facts.ts";
 import {
   bare,
@@ -21,10 +22,6 @@ import { type Asked, markOf, Question } from "./walk.ts";
 
 const NAMES = "prisma|tx|trx|db|database|client|orm";
 const CLIENT = new RegExp(`^#?(?:get|use|create|make)?(?:${NAMES})$`, "i");
-/** What runs SQL and holds no table: a pool, or one connection of it. */
-const RUNNER = new RegExp(`^#?(?:get|use|create|make)?(?:${NAMES}|pool|conn|connection)$`, "i");
-const CLIENT_TYPE = /(?:Prisma|Transaction|Tx|Db)\w*Client\b|\bMySql\w*(?:Database|Transaction)\b/;
-const RUNNER_TYPE = /\b(?:Pool|Connection)\b|\bPoolConnection\b/;
 const TRANSACTIONS: ReadonlySet<string> = new Set(["$transaction", "transaction"]);
 
 /** Whether a name is one a client goes by where nothing else tells. */
@@ -44,18 +41,51 @@ type Answer = { readonly isClient: true } | { readonly name: string };
 
 /** What is done with a value of which only the names are known. */
 type Unsaid = (...names: readonly (string | undefined)[]) => void;
+/** How a client is known by its name and by its type, and what runs SQL and holds no table: a pool, or one connection of it. */
+interface Known {
+  readonly names: Readonly<Record<Wanted, RegExp>>;
+  readonly types: Readonly<Record<Wanted, RegExp>>;
+}
+
+function knownIn(dialects: readonly Dialect[]): Known {
+  const all = (of: (dialect: Dialect) => string): string => dialects.map(of).join("|");
+  const client = `(?:Prisma|Transaction|Tx|Db)\\w*Client\\b|\\b(?:${all(({ client: type }) => type)})\\b`;
+  return {
+    names: {
+      client: CLIENT,
+      runner: new RegExp(
+        `^#?(?:get|use|create|make)?(?:${NAMES}|${all(({ runner }) => runner)})$`,
+        "i",
+      ),
+    },
+    types: {
+      client: new RegExp(client),
+      runner: new RegExp(`${client}|\\b(?:${all(({ runnerType }) => runnerType)})\\b`),
+    },
+  };
+}
+
 type Told = Pick<Asked<On, Answer>, "tell" | "pass"> & { readonly unsaid: Unsaid };
 
 export class Clients {
   readonly #values: Values;
   readonly #types: Types;
+  readonly #known: Known;
   /** What the first parameter of every function a `$transaction` calls binds: the client, or what is taken out of it. */
   readonly #handed = new Set<Binding>();
   readonly #question: Question<On, Answer>;
 
-  constructor(values: Values, types: Types, modules: readonly Module[]) {
+  constructor(
+    values: Values,
+    types: Types,
+    {
+      modules,
+      dialects,
+    }: { readonly modules: readonly Module[]; readonly dialects: readonly Dialect[] },
+  ) {
     this.#values = values;
     this.#types = types;
+    this.#known = knownIn(dialects);
     this.#question = new Question<On, Answer>(values.steps, {
       place: (on) =>
         "at" in on
@@ -97,7 +127,7 @@ export class Clients {
   }
 
   is(at: At, wanted: Wanted = "client"): boolean {
-    const names = wanted === "client" ? CLIENT : RUNNER;
+    const names = this.#known.names[wanted];
     return this.#question
       .ask({ at, wanted })
       .some((each) => ("name" in each ? names.test(each.name) : each.isClient));
@@ -113,7 +143,9 @@ export class Clients {
     if (value !== undefined && this.is({ module, scope, node: value })) return true;
     if (this.#handed.has(binding)) return true;
     if (within === undefined) return false;
-    return this.#types.of({ type: within, module, scope }).some((each) => isTyped(each, "client"));
+    return this.#types
+      .of({ type: within, module, scope })
+      .some((each) => this.#isTyped(each, "client"));
   }
 
   #value(found: Found, wanted: Wanted, told: Told): void {
@@ -209,7 +241,7 @@ export class Clients {
     wanted: Wanted,
     { tell, pass }: Pick<Told, "tell" | "pass">,
   ): void {
-    if (typings.some((each) => isTyped(each, wanted))) {
+    if (typings.some((each) => this.#isTyped(each, wanted))) {
       tell({ isClient: true });
       return;
     }
@@ -223,17 +255,17 @@ export class Clients {
       if (isWork) pass({ at: { ...at, node: node.object }, wanted: "client" });
     }
   }
+
+  /** Whether a type is a client's by the name it is written with. */
+  #isTyped({ type, module }: Typing, wanted: Wanted): boolean {
+    const hasMembers = type.type === "TSInterfaceDeclaration" || isClass(type);
+    // Of a class or an interface what stands before its members, the names of what it extends among it.
+    const end = hasMembers ? type.body.start : type.end;
+    const text = hasMembers || !KNOWN.test(type.type) ? module.text.slice(type.start, end) : "";
+    return this.#known.types[wanted].test(text);
+  }
 }
 
 /** Types that say what a value holds, so that a value of one is no client by its name. */
 const KNOWN =
   /^(?:TS(?:String|Number|Boolean|Null|Undefined|Void|BigInt|Symbol|Never)Keyword|TSLiteralType|TSTypeLiteral|TSInterfaceDeclaration|TSFunctionType|TSMethodSignature|Class\w+|Function\w+|ArrowFunctionExpression|ObjectExpression)$/;
-
-/** Whether a type is a client's by the name it is written with. */
-function isTyped({ type, module }: Typing, wanted: Wanted): boolean {
-  const hasMembers = type.type === "TSInterfaceDeclaration" || isClass(type);
-  // Of a class or an interface what stands before its members, the names of what it extends among it.
-  const end = hasMembers ? type.body.start : type.end;
-  const text = hasMembers || !KNOWN.test(type.type) ? module.text.slice(type.start, end) : "";
-  return CLIENT_TYPE.test(text) || (wanted === "runner" && RUNNER_TYPE.test(text));
-}

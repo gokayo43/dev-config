@@ -1,5 +1,6 @@
 /** Prisma's schema as the check needs it: each model, its table and its relations, and what the types Prisma makes of a model are for. */
 import { must } from "../narrowing.ts";
+import { type Dialect, MYSQL, POSTGRES } from "./dialects.ts";
 import { Unable } from "./syntax.ts";
 
 /** A field of a model that leads to another. */
@@ -23,9 +24,21 @@ const FIELD = /^(\w+)\s+(\w+)(?:\("(?:[^"\\]|\\.)*"\))?(\[\]|\?)?(?:\s*(@.*))?$/
 /** A text in quotes, which may hold what looks like a comment, or a comment. */
 const QUOTED_OR_COMMENT = /("(?:[^"\\\n]|\\.)*")|\/\/.*$|\/\*[\s\S]*?\*\//gm;
 
+const plainOf = (text: string): string =>
+  text.replaceAll("\r\n", "\n").replaceAll(QUOTED_OR_COMMENT, "$1");
+
+/** What the schema's database writes, by the provider its datasource names. */
+export function dialectOf(text: string): Dialect {
+  const sources = [...plainOf(text).matchAll(BLOCK)].filter(([, kind]) => kind === "datasource");
+  const isPostgres = sources.some(([, , , body = ""]) =>
+    /^\s*provider\s*=\s*"(?:postgres(?:ql)?|cockroachdb)"/m.test(body),
+  );
+  return isPostgres ? POSTGRES : MYSQL;
+}
+
 /** The models of a schema, by name. */
 export function readSchema(text: string): Map<string, Model> {
-  const plain = text.replaceAll("\r\n", "\n").replaceAll(QUOTED_OR_COMMENT, "$1");
+  const plain = plainOf(text);
   const blocks = [...plain.matchAll(BLOCK)]
     .map(([, kind = "", name = "", body = ""]) => ({ kind, name, body }))
     .filter(({ kind }) => kind === "model" || kind === "view");

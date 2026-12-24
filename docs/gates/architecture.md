@@ -153,8 +153,17 @@ misspelt one would switch its rule off.
 ### Tables
 
 `tables.reader` is `drizzle` or `prisma`. Of Drizzle's tables it knows those
-`mysqlTable` makes; one of `mysqlTableCreator` or `mysqlSchema` is an `unread`
-where it is made. The other fields:
+`mysqlTable`, `pgTable` and `pgTable.withRLS` make. One of `mysqlTableCreator`,
+`mysqlSchema`, `pgTableCreator` or `pgSchema` is an `unread` where it is made.
+
+SQL is read as MySQL or as Postgres, and no field of the map says which. In a
+Prisma program the `provider` of the schema's `datasource` tells. In a Drizzle
+program a file is read in the dialect of the driver, or of Drizzle's module for
+it, that the file loads, itself or through the files it loads. A file that loads
+neither is read as the program's tables are declared. A file that leads to both
+is read as both, and what either finds counts.
+
+The other fields:
 
 - `schema`: Prisma's schema, a file or a folder; `prisma/schema.prisma` where
   left out.
@@ -169,7 +178,7 @@ where it is made. The other fields:
   arguments from 1. `{ key: "schema" }` takes the table by a key of an argument
   and `{ columnOf: 1 }` from a column of it. The gate takes `does` at its word,
   though what Drizzle's and Prisma's own methods do outranks it.
-- `sql`: further functions whose text is SQL.
+- `sql`: further functions whose text is SQL, such as PGlite's `exec`.
 - `handlers`: files that work on any table handed to them as the program runs,
   each with its reason. It lifts an `unread` there that could not tell which
   table, or could not read some SQL. It never lifts a `read`, a `write` or
@@ -258,19 +267,24 @@ hands out and how many others read each.
 ### What counts as a write
 
 - Drizzle: `insert`, `update` and `delete` of the table on any receiver. Reads
-  are `from`, the joins, `$count`, `db.query.<table>` and each table a `with`
-  reaches by the declared relations.
+  are `from`, that of an `update(…).set(…)` among them, the joins, `$count`,
+  `db.query.<table>` and each table a `with` reaches by the declared relations.
 - Prisma: the nine write methods on the model's delegate, on any receiver, and a
   nested write of a related model inside `data`, `create` or `update`.
   `connect` and `disconnect` on the side that holds the key set that row's own
   key, and are no write of the other model.
-- SQL: `INSERT`, `REPLACE`, `UPDATE`, `DELETE`, `TRUNCATE`, `LOAD DATA`, and
-  `CREATE`, `ALTER`, `DROP` and `RENAME TABLE`. `FROM` and `JOIN` read. SQL is a
-  template under any tag whose text begins a statement or that holds a table,
-  and what is given to `execute`, `query`, the raw methods and the map's `sql`
-  functions. The name of a `WITH` hides a table only after its own definition,
-  and inside it only under `RECURSIVE`. A fragment counts for the file its text
-  is written in, whichever file's statement holds it.
+- SQL: `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, `CREATE INDEX`, and `CREATE`,
+  `ALTER` and `DROP TABLE`; in MySQL also `REPLACE`, `LOAD DATA` and
+  `RENAME TABLE`, and in Postgres `MERGE INTO`, `COPY … FROM` and
+  `SELECT … INTO`. `FROM`, `JOIN` and `USING` read, and so do Postgres's
+  `COPY … TO` and `LOCK TABLE`, since a lock changes no row. SQL is a template
+  under any tag whose text begins a statement or that holds a table, and what is
+  given to `execute`, `query`, the raw methods and the map's `sql` functions.
+  The name of a `WITH` hides a table only after its own definition, and inside
+  it only under `RECURSIVE`; in Postgres it hides none that is changed.
+  Postgres's names are compared as it compares them, `Books` as `books` and
+  `"Books"` as it stands. A fragment counts for the file its text is written in,
+  whichever file's statement holds it.
 
 What a client is, is told by the value or by its type, `typeof prisma` and the
 parameter of a `$transaction` callback among them. Where neither tells, as with
@@ -304,7 +318,8 @@ row is passed over, such as a column taken from a table, a comparison and
   those fields may name
 - SQL that cannot be followed to its text, that the gate cannot classify, or
   that names a table the program does not declare, such as one of
-  `information_schema`
+  `information_schema` or `pg_catalog`. A `DO` block, a `CREATE FUNCTION` and a
+  `VACUUM` are among what it cannot classify
 - `$queryRawTyped`, whose text is in a `.sql` file
 - a file that does not parse
 
@@ -338,6 +353,8 @@ is no `unread`: it exits 2.
   `rows.map((row) => save(row))`, and it is read
 - a table taken back out of a column or a client, as `books.id.table` or
   `db._.fullSchema.loans`
+- a table named in a value, as in `'books'::regclass`, and what a function, a
+  trigger or a view of the database does with a table
 - SQL that shows and changes nothing (`SHOW …`); a fragment in small letters
   handed on by itself (`join loans on …`); an `UPDATE` of a join in brackets
 - a module a worker loads by its address, `import.meta.glob`, and a

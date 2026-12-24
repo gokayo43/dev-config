@@ -2,10 +2,12 @@
 import type { Node } from "oxc-parser";
 
 import type { Clients } from "./clients.ts";
+import type { Dialect } from "./dialects.ts";
 import type { At, ModuleFacts } from "./facts.ts";
 import {
   ALSO,
   beginsStatement,
+  named as spelt,
   OTHERWISE,
   type Piece,
   readsAsSql,
@@ -36,6 +38,7 @@ const LIBRARY = /^(?:drizzle-orm(?:\/|$)|@prisma\/client(?:\/|$))/;
 const BUILDS: ReadonlySet<string> = new Set([
   "select",
   "selectDistinct",
+  "selectDistinctOn",
   "insert",
   "update",
   "delete",
@@ -101,6 +104,7 @@ const NO_TEXT: ReadonlySet<string> = new Set<Node["type"]>([
 export interface SqlRules {
   /** The tables an expression stands for; none where it is no table. */
   readonly tablesOf: (at: At) => readonly string[];
+  readonly dialect: Dialect;
   readonly clients: Clients;
   readonly types: Types;
   /** Further functions whose text is SQL. */
@@ -137,7 +141,8 @@ export class SqlText {
     switch (node.type) {
       case "TaggedTemplateExpression":
         if (this.#isSql(at, node)) this.#fragments.add(at);
-        else if (textsOf(node.quasi).some(readsAsSql)) this.#strays.push(at);
+        else if (textsOf(node.quasi).some((text) => readsAsSql(text, this.#rules.dialect)))
+          this.#strays.push(at);
         return;
       case "NewExpression":
       case "CallExpression":
@@ -147,7 +152,8 @@ export class SqlText {
       case "TemplateLiteral":
       case "BinaryExpression":
         if (parent?.type === "TaggedTemplateExpression" || isPart) return;
-        if (textsOf(node).some(readsAsSql)) this.#strays.push(at);
+        if (textsOf(node).some((text) => readsAsSql(text, this.#rules.dialect)))
+          this.#strays.push(at);
         return;
       default:
     }
@@ -159,7 +165,7 @@ export class SqlText {
     return (
       (name !== undefined && (TEMPLATES.has(name) || this.#functions.has(name))) ||
       this.#isLibrary({ ...at, node: tag }, "sql") ||
-      beginsStatement(textsOf(quasi)[0] ?? "") ||
+      beginsStatement(textsOf(quasi)[0] ?? "", this.#rules.dialect) ||
       quasi.expressions.some((each) => this.#rules.tablesOf({ ...at, node: each }).length > 0)
     );
   }
@@ -406,7 +412,7 @@ export class SqlText {
     const isInside = writing.open.has(to);
     const sides = this.#sides(at, of, writing);
     if (sides.some((side) => side === undefined)) return undefined;
-    const pieces = apart(
+    const pieces = this.#apart(
       sides.filter((side) => side !== undefined),
       at,
     );
@@ -419,6 +425,17 @@ export class SqlText {
           written({ opens: to, write: (inner) => this.#part(each.at, inner) }, writing) ?? [],
       ),
     ];
+  }
+
+  /** Texts of which one is written, each apart from the next; the new line ends a comment. */
+  #apart(sides: readonly Pieces[], by: At): Pieces {
+    return sides.flatMap((side, index): Pieces => {
+      if (index === 0) return side;
+      const first = side.find((piece) => !("text" in piece) || piece.text.trim() !== "");
+      const isStatement =
+        first !== undefined && "text" in first && beginsStatement(first.text, this.#rules.dialect);
+      return [{ text: `\n${isStatement ? OTHERWISE : ALSO}`, by }, ...side];
+    });
   }
 
   /** The text of one fragment, the fragments it holds written out in it. */
@@ -435,7 +452,7 @@ export class SqlText {
     const sides = this.#sides(hole, "fragments", writing);
     const known = sides.filter((side) => side !== undefined);
     // A value beside a fragment stands in its place as well.
-    return apart(known.length < sides.length ? [[{ hole, by }], ...known] : known, by);
+    return this.#apart(known.length < sides.length ? [[{ hole, by }], ...known] : known, by);
   }
 
   /** What one value of a hole writes into the text; none where it is a parameter, a column or a table. */
@@ -453,7 +470,7 @@ export class SqlText {
     if (this.#isRaw(node.callee, at)) return this.#whole(text, "texts", writing);
     if (this.#isLibrary({ ...at, node: node.callee }, "identifier")) {
       const name = this.#whole(text, "texts", writing);
-      const quote = { text: "`", by: at };
+      const quote = { text: this.#rules.dialect.quote, by: at };
       return name === undefined ? undefined : [quote, ...name, quote];
     }
     return this.#joined(at, node, writing);
@@ -496,7 +513,7 @@ export class SqlText {
     const sides = this.#written(to, { all, opens: new Set([to]) }, writing);
     return sides.some((side) => side === undefined)
       ? undefined
-      : apart(
+      : this.#apart(
           sides.filter((side) => side !== undefined),
           at,
         );
@@ -551,8 +568,10 @@ export class SqlText {
     return this.#listed(text, between, (each) => this.#part(each, writing));
   }
 
-  /** Reads all the SQL, now that `named` holds every table by its name in the database, in lower case. */
-  finish(named: ReadonlyMap<string, string>): void {
+  /** Reads all the SQL, now that `tables` holds every table by its name in the database. */
+  finish(tables: ReadonlyMap<string, string>): void {
+    const { dialect } = this.#rules;
+    const named = new Map([...tables].map(([name, table]) => [spelt(name, dialect), table]));
     const taken = new Set(
       [...this.#sites.values()].flatMap(({ pieces }) => [...writersOf(pieces)]),
     );
@@ -566,7 +585,7 @@ export class SqlText {
       const isTemplate = at.node.type === "TaggedTemplateExpression";
       const pieces = isTemplate ? this.#fragment(at) : (this.#textAt(at) ?? []);
       for (const node of writersOf(pieces)) taken.add(node);
-      const isKnown = readSql(pieces).uses.some(
+      const isKnown = readSql(pieces, this.#rules.dialect).uses.some(
         (use) => (this.#tables(use, named) ?? []).length > 0,
       );
       if (isTemplate && !isKnown) this.#sites.delete(at.node);
@@ -592,7 +611,7 @@ export class SqlText {
   }
 
   #read(pieces: Pieces, named: ReadonlyMap<string, string>, isWhole: boolean): void {
-    const { uses, unread, loose } = readSql(pieces);
+    const { uses, unread, loose } = readSql(pieces, this.#rules.dialect);
     for (const use of uses) {
       const tables = this.#tables(use, named);
       for (const table of tables ?? []) this.#tally.use(use.by, table, use.does);
@@ -615,7 +634,7 @@ export class SqlText {
     named: ReadonlyMap<string, string>,
   ): readonly string[] | undefined {
     if ("name" in table) {
-      const known = named.get(table.name.toLowerCase());
+      const known = named.get(spelt(table.name, this.#rules.dialect));
       return known === undefined ? undefined : [known];
     }
     const { hole } = table;
@@ -679,15 +698,6 @@ function textsOf(node: Node): string[] {
       return [];
   }
 }
-
-/** Texts of which one is written, each apart from the next; the new line ends a comment. */
-const apart = (sides: readonly Pieces[], by: At): Pieces =>
-  sides.flatMap((side, index): Pieces => {
-    if (index === 0) return side;
-    const first = side.find((piece) => !("text" in piece) || piece.text.trim() !== "");
-    const isStatement = first !== undefined && "text" in first && beginsStatement(first.text);
-    return [{ text: `\n${isStatement ? OTHERWISE : ALSO}`, by }, ...side];
-  });
 
 /** Whether a value can be no text: a number, a literal of another kind, a query a builder makes. */
 function isNoText(found: Found): boolean {
