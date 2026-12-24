@@ -243,9 +243,10 @@ on:
         default: ""
       db-gate-evidence:
         description: >-
-          The artifact name for everything the database gate leaves behind. A matrix
-          that runs more than one leg must give each its own or the run fails on the
-          duplicate. Empty takes db-gate's own name, which is where that default lives.
+          The artifact name for everything the database gate leaves behind when one of
+          its steps fails. A matrix that runs more than one leg must give each its own
+          or the run fails on the duplicate. Empty takes db-gate's own name, which is
+          where that default lives.
         type: string
         default: ""
       test-network:
@@ -258,9 +259,10 @@ on:
         default: ""
       test-suite-evidence:
         description: >-
-          The artifact name for the junit report. A matrix that runs more than one leg
-          must give each its own or the run fails on the duplicate. Empty takes
-          test-suite's own name, which is where that default lives.
+          The artifact name for the junit report, uploaded when the suite fails. A
+          matrix that runs more than one leg must give each its own or the run fails
+          on the duplicate. Empty takes test-suite's own name, which is where that
+          default lives.
         type: string
         default: ""
       fuzz-seed:
@@ -554,38 +556,38 @@ jobs:
           fi
           exit "$wrong"
 
-      - uses: gokayo43/dev-config/.github/actions/secret-scan@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+      - uses: gokayo43/dev-config/.github/actions/secret-scan@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       # The declarative gates read the tree as committed, so they run before the
       # install: a repo that has drifted out of the contract says so in seconds
       # rather than after a full dependency resolution.
-      - uses: gokayo43/dev-config/.github/actions/repo-contract@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+      - uses: gokayo43/dev-config/.github/actions/repo-contract@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
         with:
           database: ${{ inputs.database }}
           exemptions: ${{ inputs.contract-exemptions }}
           data-jobs-external: ${{ inputs['data-jobs-external'] }}
           operations-timed-otherwise: ${{ inputs['operations-timed-otherwise'] }}
 
-      - uses: gokayo43/dev-config/.github/actions/stack-gate@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+      - uses: gokayo43/dev-config/.github/actions/stack-gate@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
         with:
           stack-allowlist: ${{ inputs.stack-allowlist }}
 
       # The caller's own workflows were schema-checked and pin-checked by
       # nothing until this ran here. Needs the Bun that setup-bun installed.
-      - uses: gokayo43/dev-config/.github/actions/lint-workflows@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+      - uses: gokayo43/dev-config/.github/actions/lint-workflows@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
 
-      - uses: gokayo43/dev-config/.github/actions/suppression-hygiene@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+      - uses: gokayo43/dev-config/.github/actions/suppression-hygiene@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
 
       - if: inputs['duplicate-code']
-        uses: gokayo43/dev-config/.github/actions/duplicate-code@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+        uses: gokayo43/dev-config/.github/actions/duplicate-code@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
 
       # docs/gates/shell-scripts.md — nothing else here reads a repo's own shell.
-      - uses: gokayo43/dev-config/.github/actions/shell-scripts@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+      - uses: gokayo43/dev-config/.github/actions/shell-scripts@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
 
       - if: inputs.compose
-        uses: gokayo43/dev-config/.github/actions/compose-lint@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+        uses: gokayo43/dev-config/.github/actions/compose-lint@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
 
       # Directly before the caller's setup, so it too runs after the read-only
       # gates and before the install, and the caller's command already finds
@@ -638,7 +640,7 @@ jobs:
           SETUP_COMMAND: ${{ inputs['setup-command'] }}
         run: bash -eo pipefail -c "$SETUP_COMMAND"
 
-      - uses: gokayo43/dev-config/.github/actions/install@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+      - uses: gokayo43/dev-config/.github/actions/install@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -648,7 +650,7 @@ jobs:
       # packages alone leaves lint, knip and the root typecheck reading files
       # nothing wrote this run.
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+        uses: gokayo43/dev-config/.github/actions/build@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -669,7 +671,7 @@ jobs:
           bun run typecheck ${TURBO_AFFECTED:-}
       - run: bun run knip
 
-      - uses: gokayo43/dev-config/.github/actions/test-suite@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+      - uses: gokayo43/dev-config/.github/actions/test-suite@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
         with:
           nightly: ${{ inputs.nightly }}
           test-network: ${{ inputs['test-network'] }}
@@ -682,8 +684,9 @@ jobs:
       # The bound is here rather than inside the action because a composite
       # action's own steps take no timeout-minutes; this is the only place a
       # caller can put one. Ten, short enough that a lane stuck on one mutant
-      # does not eat the job's bound, fifteen minutes by default, and take
-      # the evidence of every step before it down with it. The lane ends its own run at nine
+      # does not eat the job's bound, fifteen minutes by default: a job that
+      # reaches its bound is cancelled, and `nightly-issue.yml` files nothing for
+      # a cancelled run. The lane ends its own run at nine
       # (`RUN_DEADLINE_MS`) and says how far it got, so these ten are what
       # catches the lane itself hanging. A mutant costs a test run, and one
       # that hangs costs a whole case limit, a minute by default. A run
@@ -692,7 +695,7 @@ jobs:
       # minutes hold, and it then points at changing fewer domain files.
       - if: inputs['mutation-lane']
         timeout-minutes: 10
-        uses: gokayo43/dev-config/.github/actions/mutation-lane@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+        uses: gokayo43/dev-config/.github/actions/mutation-lane@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
         with:
           mutation-floor: ${{ inputs['mutation-floor'] }}
           mutation-tests: ${{ inputs['mutation-tests'] }}
@@ -768,12 +771,12 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
-      - uses: gokayo43/dev-config/.github/actions/install@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+      - uses: gokayo43/dev-config/.github/actions/install@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+        uses: gokayo43/dev-config/.github/actions/build@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -802,7 +805,7 @@ jobs:
                   console.log(`PORT=${s.port}`); s.stop(true);' >> "$GITHUB_ENV"
           printf 'DATABASE_URL=%s\nREDIS_URL=%s\n' "$DATABASE_URL" "$REDIS_URL" >> "$GITHUB_ENV"
 
-      - uses: gokayo43/dev-config/.github/actions/db-gate@6d0d13ccb25ff106333ec76c757b578c80494c2d # v0.92.0
+      - uses: gokayo43/dev-config/.github/actions/db-gate@aef8849538c3686445735794cc79ec3186074520 # v0.94.0
         with:
           upgrade-gate: ${{ inputs.upgrade-gate }}
           semantic-fixtures: ${{ inputs['semantic-fixtures'] }}

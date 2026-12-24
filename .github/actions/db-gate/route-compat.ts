@@ -269,9 +269,9 @@ export async function routeCompat({
 }: Compatibility): Promise<Verdict> {
   const routes = canonical(served);
   const content = snapshotOf(served);
-  // Written whichever way the run goes: on a red run it is the file to copy, and
-  // on a green one it is what this app declared, kept beside the gate's other
-  // evidence for the run after it.
+  // Written whichever way this floor goes: where it refuses, this is the file to
+  // copy, and where a later step fails it is what this app declared, kept beside
+  // the gate's other evidence.
   await Bun.write(evidence, content);
 
   const file = await committed(root, content);
