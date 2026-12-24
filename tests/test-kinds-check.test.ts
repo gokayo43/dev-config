@@ -17,6 +17,7 @@ interface Entry {
   readonly package?: string;
   readonly why: string;
   readonly except?: readonly string[];
+  readonly but?: readonly string[];
 }
 
 /** The settings as a person writes them, right or wrong. */
@@ -37,7 +38,7 @@ const about = (name: string): string =>
   Array.from({ length: 12 }, (_, at) => `export const ${name}${at} = "${name} ${at}";\n`).join("");
 
 const START: Tree = {
-  "package.json": '{ "dependencies": { "mysql2": "3.0.0" } }',
+  "package.json": '{ "dependencies": { "mysql2": "3.0.0", "@radix-ui/react-tabs": "1.0.0" } }',
   "tsconfig.json": "{}",
   "src/client.ts": 'import mysql from "mysql2";\nexport const db = mysql.createPool({});\n',
   ...listed("tests/integration/", "tests/unit/"),
@@ -326,10 +327,10 @@ describe("the settings", () => {
             { file: "src/clients.ts", why },
             { file: "src/client.ts", why, except: ["tests/parts/rights/"] },
             { package: "mysql2/promise", why },
-            ...["fs", "node:*", "bun:sqlite"].map((name) => ({ package: name, why })),
+            ...["fs", "node:*", "bun:sqlite", "@radix-ui"].map((name) => ({ package: name, why })),
           ],
           database: [{ file: "package.json", why }],
-          browser: [{ package: "mysql", why }],
+          browser: ["mysql", "@radix"].map((name) => ({ package: name, why })),
         },
         slower: {
           "tests/parts/gone.test.ts": { seconds: 3, why },
@@ -342,6 +343,7 @@ describe("the settings", () => {
       "settings test-kinds.json: `tests/parts/rights/` in an `except` of `never.rule` matches no new test of that kind",
       "settings test-kinds.json: no source file git tracks matches `package.json` in `never.database`",
       "settings test-kinds.json: no package.json names `mysql` in `never.browser`",
+      "settings test-kinds.json: no package.json names `@radix` in `never.browser`",
       "settings test-kinds.json: `tests/parts/gone.test.ts` in `slower` is no new test file",
       "settings test-kinds.json: `tests/unit/cars.test.ts` in `slower` is no new test file",
     ]);
@@ -355,6 +357,21 @@ describe("the settings", () => {
     ["a list that is none", '{ "old": "tests/" }', "is no list of paths"],
     ["no reason", '{ "never": { "rule": [{ "package": "a" }] } }', "has no `why`"],
     ["no end", '{ "never": { "rule": [{ "why": "c" }] } }', "names no `file` or `package`"],
+    [
+      "a `but` that is not under its package",
+      '{ "never": { "rule": [{ "package": "@a/b", "but": ["@a/bc"], "why": "c" }] } }',
+      "names `@a/bc`, which is not under `@a/b`",
+    ],
+    [
+      "a `but` that is the package itself",
+      '{ "never": { "rule": [{ "package": "@a/b", "but": ["@a/b"], "why": "c" }] } }',
+      "names `@a/b`, which is not under `@a/b`",
+    ],
+    [
+      "a `but` beside a file",
+      '{ "never": { "rule": [{ "file": "a.ts", "but": ["b"], "why": "c" }] } }',
+      "goes with a `package`",
+    ],
     [
       "two ends",
       '{ "never": { "rule": [{ "package": "a", "file": "b", "why": "c" }] } }',

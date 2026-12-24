@@ -71,7 +71,7 @@ const OF_THE_RUNTIME = /^(?:node|bun)(?::|$)/;
 /** The package a name or a path under it belongs to. */
 const ownerOf = (name: string): string => name.split("/", name.startsWith("@") ? 2 : 1).join("/");
 
-/** Every package a package.json of the repository names. */
+/** Every package a package.json of the repository names, and every scope one of them is in. */
 function packagesOf(files: readonly string[], read: Sources["read"]): Set<string> {
   return new Set(
     files
@@ -88,7 +88,11 @@ function packagesOf(files: readonly string[], read: Sources["read"]): Set<string
         }
         return DEPENDENCY_FIELDS.flatMap((field) => {
           const named = isObject(manifest) ? manifest[field] : undefined;
-          return isObject(named) ? Object.keys(named) : [];
+          return isObject(named)
+            ? Object.keys(named).flatMap((name) =>
+                name.startsWith("@") ? [name, name.slice(0, name.indexOf("/"))] : [name],
+              )
+            : [];
         });
       }),
   );

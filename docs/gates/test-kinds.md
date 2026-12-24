@@ -102,8 +102,11 @@ it with 2.
   line, sorted, since many branches take lines out of it at once. Without it
   every test is new.
 - `never` is what no test of a kind may load. An entry names a `file` or a
-  `package`, which covers what lies under it, and says `why`. `except` names the
-  test files it does not hold for.
+  `package`, and says `why`. `except` names the test files it does not hold for.
+  A `package` covers what lies under it: `@radix-ui` is every package of that
+  scope, `node:fs` is also `fs`, and `node:*` is every module of Node's by either
+  name. `but` names what lies under it and may be loaded all the same:
+  `{ "package": "@prisma/client", "but": ["@prisma/client/runtime/library.js"], "why": "…" }`.
 - `slower` gives one file a limit of its own, and says `why`. One that stays
   under its kind's limit all the same is told in a notice, and refused by
   nothing.

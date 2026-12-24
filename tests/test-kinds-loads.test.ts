@@ -22,10 +22,10 @@ const PROGRAM: Tree = {
 };
 const NEVER: Settings["never"] = {
   rule: [
-    { file: "src/db/", why: "it opens the database", except: ["tests/parts/rights/"] },
-    { package: "mysql2", why: "it is the database client", except: [] },
+    { file: "src/db/", why: "it opens the database", except: ["tests/parts/rights/"], but: [] },
+    { package: "mysql2", why: "it is the database client", except: [], but: [] },
   ],
-  database: [{ file: "src/index.ts", why: "it is the whole server", except: [] }],
+  database: [{ file: "src/index.ts", why: "it is the whole server", except: [], but: [] }],
   browser: [],
 };
 
@@ -114,7 +114,7 @@ describe("a rule's test that loads the database", () => {
 
   test("is refused by its own rule, whatever the entry gives as its reason", () => {
     const why = "this makes a page without a browser";
-    const never = { ...NEVER, rule: [{ package: "mysql2", why, except: [] }] };
+    const never = { ...NEVER, rule: [{ package: "mysql2", why, except: [], but: [] }] };
     expect(judged({ [RULE]: 'import mysql from "mysql2";\nmysql.createPool({});' }, never)).toEqual(
       [`reach ${RULE}:1 -> mysql2: ${why}; it is reached by ${RULE} -> mysql2`],
     );
@@ -124,6 +124,56 @@ describe("a rule's test that loads the database", () => {
     const path = "tests/parts/rights/doors.test.ts";
     expect(judged({ [path]: 'import { db } from "~/db/client";\ndb.end();' })).toEqual([
       `reach ${path}:1 -> mysql2/promise: it is the database client; it is reached by ${path} -> src/db/client.ts -> mysql2/promise`,
+    ]);
+  });
+
+  test("a path in `but` is let in as it is written there, and nothing beside it", () => {
+    const entry = { package: "@db/client", why: "it is the client", except: [] };
+    const never = { ...NEVER, rule: [{ ...entry, but: ["@db/client/money.js"] }] };
+    const loads = (name: string): string[] =>
+      judged({ [RULE]: `import { a } from "${name}";\na();` }, never);
+    expect(loads("@db/client/money.js")).toEqual([]);
+    for (const name of [
+      "@db/client",
+      "@db/client/money",
+      "@db/client/money.jsx",
+      "@db/client/pool",
+    ]) {
+      expect(loads(name)).toEqual([
+        `reach ${RULE}:1 -> ${name}: it is the client; it is reached by ${RULE} -> ${name}`,
+      ]);
+    }
+  });
+
+  test("a file that loads what `but` lets in is still refused for the rest it loads", () => {
+    const entry = { package: "@db/client", why: "it is the client", except: [] };
+    const never = { ...NEVER, rule: [{ ...entry, but: ["@db/client/money.js"] }] };
+    const tree = {
+      [RULE]: 'import { a } from "~/a";\na();',
+      "src/a.ts":
+        'import { round } from "@db/client/money.js";\nimport { pool } from "@db/client";\nexport const a = () => round(pool);',
+    };
+    expect(judged(tree, never)).toEqual([
+      `reach ${RULE}:1 -> @db/client: it is the client; it is reached by ${RULE} -> src/a.ts -> @db/client`,
+    ]);
+  });
+
+  test("a scope is every package in it, and `node:*` every module of Node's by either name", () => {
+    const rule = ["@radix-ui", "node:*"].map((name) => ({
+      package: name,
+      why: "never",
+      except: [],
+      but: [],
+    }));
+    const text = ["@radix-ui/react-tabs", "path", "node:fs/promises", "@radix-uix/a", "paths"]
+      .map((name, at) => `import a${at} from "${name}";\na${at}();`)
+      .join("\n");
+    const met = (line: number, name: string): string =>
+      `reach ${RULE}:${line} -> ${name}: never; it is reached by ${RULE} -> ${name}`;
+    expect(judged({ [RULE]: text }, { ...NEVER, rule })).toEqual([
+      met(1, "@radix-ui/react-tabs"),
+      met(3, "node:path"),
+      met(5, "node:fs/promises"),
     ]);
   });
 
