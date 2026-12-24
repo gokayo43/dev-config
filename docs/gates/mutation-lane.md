@@ -77,6 +77,7 @@ was a green run before it was a refusal:
 | a name that is itself a glob (`[id].ts`, the one every router here produces) | escapes it, so the file is mutated like any other              |
 | a name no escape can express (`{`, `}` and `!` have none)                    | refuses, naming the file Stryker reported it could not resolve |
 | a project below the git root (every monorepo)                                | reads the diff `--relative`, so the paths are the project's    |
+| a path that opens with `!`, which Stryker takes for an exclusion             | writes it from `./`, so the file is mutated like any other     |
 
 The third row is why the check is _requested-versus-resolved_ rather than
 escaping alone: Stryker resolves what it can and finishes cleanly over the rest,

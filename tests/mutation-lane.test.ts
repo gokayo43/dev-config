@@ -436,6 +436,23 @@ describe("the mutation lane", () => {
     ]);
   });
 
+  // Kills a path handed over as it stands: Stryker takes the entry for an
+  // exclusion, reports no pattern it could not resolve, and the lane passed
+  // the file as one that held no mutants.
+  test("a domain file whose path opens with an exclamation mark is still mutated", async () => {
+    const before = {
+      ...BEFORE,
+      ".oxlintrc.json": OXLINTRC.replace("src/domain", "!domain"),
+      "!domain/rate.ts": RATE,
+    };
+    const verdict = await lane([before, { ...before, "!domain/fee.ts": WITH_FEE.trimStart() }]);
+
+    expect(messages(verdict)).toEqual([
+      containing("!domain/fee.ts: write the test that reaches line 1"),
+      containing("!domain/fee.ts: write the test that reaches line 2"),
+    ]);
+  });
+
   // The residue of the same crossing: three characters have no working escape,
   // so the lane reads Stryker's own report of what it could not resolve rather
   // than trusting the escape to have covered everything.

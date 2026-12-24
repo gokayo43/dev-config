@@ -343,10 +343,12 @@ function minutes(ms: number): string {
  * characters have no working form at all — `{`, `}` and `!`, where a class is
  * either ignored or read as negation — so escaping is half the answer and the
  * unresolved-pattern check below is the other half: whatever the escape cannot
- * express is refused by name rather than passed over.
+ * express is refused by name rather than passed over. A `!` that opens the path
+ * is the one it would not see: Stryker reads the entry as an exclusion and
+ * reports nothing, so the path is written from `./`.
  */
 function literal(path: string): string {
-  return path.replace(/[*?[\]()+@|]/g, (mark) => `[${mark}]`);
+  return path.replace(/[*?[\]()+@|]/g, (mark) => `[${mark}]`).replace(/^!/, "./!");
 }
 
 /** What Stryker says, once per `mutate` entry it could not resolve to a file. */
