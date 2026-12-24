@@ -161,7 +161,7 @@ function aliasesOf(
   const text = read(tsconfig);
   if (text === undefined) {
     throw new Unable(
-      `the map reads the aliases from ${tsconfig}, which is not in the repository${through.length === 0 ? "" : `, though ${through.at(-1) ?? ""} extends it`}`,
+      `the aliases are read from ${tsconfig}, which is not in the repository${through.length === 0 ? "" : `, though ${through.at(-1) ?? ""} extends it`}`,
     );
   }
   const config = readJson(parser, tsconfig, text);
@@ -199,6 +199,43 @@ function aliasesOf(
     .map((each) => aliasesOf(parser, each, read, [...through, tsconfig]))
     .findLast(({ aliases }) => aliases.length > 0);
   return { aliases: inherited?.aliases ?? [], baseUrl: baseUrl ?? inherited?.baseUrl };
+}
+
+/**
+ * Whether the compiler leaves an import standing when nothing of it is used, or
+ * its types alone: `verbatimModuleSyntax`, from the config or the last of those
+ * it extends that says so. `read` answers for the installed packages too, since
+ * a shared config is where a repository often has it from.
+ */
+export function keepsImports(
+  parser: Parser,
+  tsconfig: string,
+  read: (path: string) => string | undefined,
+): boolean {
+  const saidBy = (path: string, through: readonly string[]): boolean | undefined => {
+    const text = read(path);
+    if (text === undefined || through.includes(path)) return undefined;
+    const config = readJson(parser, path, text);
+    const said = field(field(config, "compilerOptions"), "verbatimModuleSyntax");
+    if (typeof said === "boolean") return said;
+    return strings(field(config, "extends"))
+      .map((each) => {
+        const base = each.startsWith(".")
+          ? posix.join(posix.dirname(path), each)
+          : posix.join("node_modules", each);
+        const at = [base, `${base}.json`, `${base}/tsconfig.json`].find(
+          (candidate) => read(candidate) !== undefined,
+        );
+        if (at === undefined) {
+          throw new Unable(
+            `${path} extends ${each}, which is not here: install the packages first`,
+          );
+        }
+        return saidBy(at, [...through, path]);
+      })
+      .findLast((each) => each !== undefined);
+  };
+  return saidBy(tsconfig, []) ?? false;
 }
 
 /** One file's import of another, every statement that names it taken together. */

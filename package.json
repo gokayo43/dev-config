@@ -1,6 +1,6 @@
 {
   "name": "@gokayo43/dev-config",
-  "version": "0.92.1",
+  "version": "0.93.0",
   "description": "Shared TypeScript, lint, format, knip, Renovate and Lighthouse configuration for Bun projects.",
   "license": "MIT",
   "repository": {
@@ -13,7 +13,8 @@
     "capacity-ramp": "./capacity-ramp.ts",
     "dev-server": "./dev-server.ts",
     "duplicate-code": "./duplicate-code.ts",
-    "request-timing-report": "./request-timing-report.ts"
+    "request-timing-report": "./request-timing-report.ts",
+    "test-kinds": "./dist/test-kinds-command.js"
   },
   "files": [
     "tsconfig.base.json",
@@ -74,6 +75,10 @@
     "./architecture": {
       "types": "./dist/architecture.d.ts",
       "default": "./dist/architecture.js"
+    },
+    "./test-kinds/vitest": {
+      "types": "./dist/test-kinds-vitest.d.ts",
+      "default": "./dist/test-kinds-vitest.js"
     },
     "./count-budget": {
       "types": "./dist/count-budget.d.ts",
@@ -182,7 +187,8 @@
     "tailwindcss": "4.3.5",
     "tsdown": "0.23.7",
     "typescript": "7.0.2",
-    "vite": "8.3.8"
+    "vite": "8.3.8",
+    "vitest": "4.1.12"
   },
   "peerDependencies": {
     "@playwright/test": ">=1.62",
@@ -192,7 +198,8 @@
     "eslint-plugin-boundaries": ">=7",
     "fast-check": ">=4",
     "knip": ">=6.38",
-    "oxc-parser": ">=0.148"
+    "oxc-parser": ">=0.148",
+    "vitest": ">=4.1"
   },
   "peerDependenciesMeta": {
     "@playwright/test": {
@@ -217,6 +224,9 @@
       "optional": true
     },
     "oxc-parser": {
+      "optional": true
+    },
+    "vitest": {
       "optional": true
     }
   },

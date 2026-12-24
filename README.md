@@ -53,6 +53,7 @@ settings every repo shares; what a single gate asserts, and why, lives beside it
 | `duplicate-code`      | [docs/gates/duplicate-code.md](docs/gates/duplicate-code.md)                                                                                                                                                                                           |
 | `test-suite`          | [docs/gates/test-suite.md](docs/gates/test-suite.md)                                                                                                                                                                                                   |
 | `architecture`        | [docs/gates/architecture.md](docs/gates/architecture.md), which a repo runs itself, as the command `architecture` or from a test                                                                                                                       |
+| `test-kinds`          | [docs/gates/test-kinds.md](docs/gates/test-kinds.md), which a repo runs itself, as the command `test-kinds`                                                                                                                                            |
 
 Beside the gates CI runs are the modules a consuming repo **imports**. A gate
 refuses a tree from the outside; an export is code the repo calls, and it is the
@@ -82,6 +83,7 @@ through `files` and `exports`, and each has a page of its own:
 | [`characterization-net`](docs/exports/characterization-net.md)    | a golden suite and its updater          | the harness rules that keep a large golden net honest                                                                                                    |
 | [`narrowing`](docs/exports/narrowing.md)                          | any suite or spec                       | `only`, `nth`, `must` and `rejectionOf`: a value the compiler could not prove present, or a throw naming what was found                                  |
 | [`to-match-object`](docs/exports/to-match-object.md)              | `[test] preload` in `bunfig.toml`       | `toMatchObject` tells apart two different dates, errors, maps or sets, which Bun's own calls a match                                                     |
+| [`test-kinds/vitest`](docs/gates/test-kinds.md)                   | `reporters` in Vitest's settings        | how long each file took, what it loads included, in the form `test-kinds --times` reads                                                                  |
 | [`bun-test`](docs/exports/bun-test.md)                            | `compilerOptions.types`                 | `.resolves` and `.rejects` chains typed as promises, so an await of one passes `await-thenable` and a missing one is reported                            |
 | [`css-custom-properties`](docs/exports/css-custom-properties.md)  | `compilerOptions.types`                 | any `--name` as a key of React's `CSSProperties`, so a runtime value reaches `style` without a cast                                                      |
 
@@ -93,8 +95,9 @@ that file's name and place are part of what this package promises. Of the rest,
 `request-timing/elysia`, `request-timing/mysql2`, `request-timing/bun-redis`,
 `request-timing/fetch`, `request-timing/tanstack-start`,
 `request-timing/bun-sql`, `request-timing/next`, `request-timing/trpc`,
-`invariant-sweep`, `count-budget`, `narrowing`, `run-container` and
-`architecture`, and the command `bun-tools`, are **built** — `bun run build` writes them to `dist/`,
+`invariant-sweep`, `count-budget`, `narrowing`, `run-container`,
+`architecture` and `test-kinds/vitest`, and the commands `bun-tools` and
+`test-kinds`, are **built** — `bun run build` writes them to `dist/`,
 which is committed and held equal to a fresh build by `tests/dist.test.ts` — and
 the others ship their source. `tsdown.config.ts` has why those and no others.
 Either way the `.ts` files stay the sources.
@@ -116,19 +119,20 @@ and `narrowing` is one import:
 import { must, nth, only, rejectionOf } from "@gokayo43/dev-config/narrowing";
 ```
 
-Six root modules are **commands** a repo runs rather than imports: installing
+Seven root modules are **commands** a repo runs rather than imports: installing
 this package puts each in `node_modules/.bin`, so `bun run <command>` reaches it
 with no script of the repo's own. `architecture` needs one, since the map at the
 root has its name.
 
-| Command                 | What it answers                                                                         | Page                                                               |
-| ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `architecture`          | what the architecture gate refuses, and the list of exceptions it still accepts         | [docs/gates/architecture.md](docs/gates/architecture.md)           |
-| `bun-tools`             | lint, format and type findings, from one pinned Bun on any runtime                      | [docs/commands/bun-tools.md](docs/commands/bun-tools.md)           |
-| `capacity-ramp`         | how many simultaneous users an address holds, and which path slowed first when it broke | [docs/commands/capacity-ramp.md](docs/commands/capacity-ramp.md)   |
-| `dev-server`            | one boot of the checkout's app per worktree, with an empty Postgres of its own          | [One dev server per worktree](#one-dev-server-per-worktree), below |
-| `duplicate-code`        | what the duplicate-code gate says of HEAD, before the check workflow runs it            | [docs/commands/duplicate-code.md](docs/commands/duplicate-code.md) |
-| `request-timing-report` | per operation, where a log's requests spent their time                                  | [docs/exports/request-timing.md](docs/exports/request-timing.md)   |
+| Command                 | What it answers                                                                                  | Page                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| `architecture`          | what the architecture gate refuses, and the list of exceptions it still accepts                  | [docs/gates/architecture.md](docs/gates/architecture.md)           |
+| `bun-tools`             | lint, format and type findings, from one pinned Bun on any runtime                               | [docs/commands/bun-tools.md](docs/commands/bun-tools.md)           |
+| `capacity-ramp`         | how many simultaneous users an address holds, and which path slowed first when it broke          | [docs/commands/capacity-ramp.md](docs/commands/capacity-ramp.md)   |
+| `dev-server`            | one boot of the checkout's app per worktree, with an empty Postgres of its own                   | [One dev server per worktree](#one-dev-server-per-worktree), below |
+| `duplicate-code`        | what the duplicate-code gate says of HEAD, before the check workflow runs it                     | [docs/commands/duplicate-code.md](docs/commands/duplicate-code.md) |
+| `request-timing-report` | per operation, where a log's requests spent their time                                           | [docs/exports/request-timing.md](docs/exports/request-timing.md)   |
+| `test-kinds`            | which new tests are not made the new way or take too long, and whether the list of old ones grew | [docs/gates/test-kinds.md](docs/gates/test-kinds.md)               |
 
 Gate code is deliberately **not** importable by the repos it gates — a gate in
 `node_modules` runs only if the repo's workflow remembers to, and it moves
@@ -139,6 +143,7 @@ importing one stays unsupported. The gate that decides is still the
 workflow's step. [`architecture`](docs/gates/architecture.md) is the one gate a
 repo imports and runs itself, since its map is the repo's own code: the repo's
 workflow names the command as a step, and a test may call it.
+[`test-kinds`](docs/gates/test-kinds.md) is run the same way, as a command alone.
 
 ## TypeScript
 

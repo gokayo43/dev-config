@@ -19,7 +19,7 @@ import { parseArgs } from "node:util";
 
 import { notice, plural, report } from "./.github/actions/_lib/gate.ts";
 import { EXCEPTIONS, examined, type Verdict } from "./architecture/examine.ts";
-import type { Finding } from "./architecture/findings.ts";
+import { capital, problemOf } from "./architecture/findings.ts";
 import { MAP, mapOf } from "./architecture/load.ts";
 import { asText } from "./architecture/exceptions.ts";
 import { Unable } from "./architecture/syntax.ts";
@@ -56,11 +56,6 @@ function asked(args: string[]): Asked {
   }
 }
 
-const sentence = ({ rule, from, to, why, fix }: Finding): string =>
-  `${rule}: ${from} -> ${to}. ${capital(why)}. ${capital(fix)}.`;
-
-const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
-
 function print({ refused, errors, problems, accepted, handedOut }: Verdict): void {
   for (const [subject, tables] of grouped(
     handedOut,
@@ -76,11 +71,7 @@ function print({ refused, errors, problems, accepted, handedOut }: Verdict): voi
       file: file ?? MAP,
       message: `map: ${file === undefined ? "" : `${file}: `}${capital(message)}.`,
     })),
-    ...refused.map((finding) => ({
-      file: finding.from,
-      ...(finding.line === undefined ? {} : { line: finding.line }),
-      message: sentence(finding),
-    })),
+    ...refused.map(({ from, ...finding }) => problemOf({ ...finding, file: from })),
     ...problems.map((message) => ({
       file: EXCEPTIONS,
       message: `exceptions: ${capital(message)}.`,

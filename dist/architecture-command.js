@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-import { a as grouped, c as plural, i as asText, l as report, n as examined, o as isObject, r as Unable, s as notice, t as EXCEPTIONS } from "./examine-1PtBXTSN.js";
+import { G as report, H as isObject, I as capital, N as grouped, R as problemOf, U as notice, W as plural } from "./import-rules-Ra7ToY94.js";
+import { n as examined, r as asText, t as EXCEPTIONS } from "./examine-B8pM5sQF.js";
 import { n as messageOf } from "./errors-GgzA-H3D.js";
+import { a as Unable } from "./map-Do_CWkD-.js";
 import { join } from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -61,8 +63,6 @@ function asked(args) {
 		throw new Unable(`${messageOf(error)}; usage: architecture [--base <revision>] [--shrink | --record]`, { cause: error });
 	}
 }
-const sentence = ({ rule, from, to, why, fix }) => `${rule}: ${from} -> ${to}. ${capital(why)}. ${capital(fix)}.`;
-const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 function print({ refused, errors, problems, accepted, handedOut }) {
 	for (const [subject, tables] of grouped(handedOut, (each) => each.subject, ({ table, readers }) => `${table} (${readers})`)) notice(`${subject} hands out these tables, each with how many others read it: ${tables.join(", ")}`);
 	report([
@@ -70,10 +70,9 @@ function print({ refused, errors, problems, accepted, handedOut }) {
 			file: file ?? "architecture.ts",
 			message: `map: ${file === void 0 ? "" : `${file}: `}${capital(message)}.`
 		})),
-		...refused.map((finding) => ({
-			file: finding.from,
-			...finding.line === void 0 ? {} : { line: finding.line },
-			message: sentence(finding)
+		...refused.map(({ from, ...finding }) => problemOf({
+			...finding,
+			file: from
 		})),
 		...problems.map((message) => ({
 			file: EXCEPTIONS,

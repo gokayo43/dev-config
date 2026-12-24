@@ -38,7 +38,7 @@ export async function loadParser(
     oxc = await load();
   } catch (error) {
     throw new Unable(
-      "the architecture check reads source with oxc-parser, which could not be loaded here: install it with `bun add -d oxc-parser` or `npm install -D oxc-parser`",
+      "this check reads source with oxc-parser, which could not be loaded here: install it with `bun add -d oxc-parser` or `npm install -D oxc-parser`",
       { cause: error },
     );
   }

@@ -22,6 +22,7 @@ const config: KnipConfig = {
     ".github/actions/**/*.ts",
     "architecture/**/*.ts",
     "anti-slop/**/*.js",
+    "test-kinds/**/*.ts",
     "tests/**/*.ts",
   ],
   // The mutation lane's own two packages, which its suite drives against this

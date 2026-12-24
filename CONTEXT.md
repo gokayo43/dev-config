@@ -31,11 +31,17 @@ exception: a repo's own test may ask `checkArchitecture` for the verdict of the
 imports: installing the package puts it in `node_modules/.bin`, and
 `bun run <command>` reaches it with no script of the repo's own, except for
 `architecture`, whose map at the root has its name. Distinct from
-an export, which a repo imports, and in all but two cases from a gate, since a
+an export, which a repo imports, and in all but three cases from a gate, since a
 person or an agent runs it and no build fails by it. `duplicate-code` runs the
 duplicate-code gate in a checkout, and CI runs that gate as a step, never the
-command. `architecture` is how its gate runs everywhere, in a checkout and in
-the repo's CI.
+command. `architecture` and `test-kinds` are how those gates run everywhere, in
+a checkout and in the repo's CI.
+
+**Test kind** — what a new test file is, said by its name: a rule, called with
+its facts, the database, or a page in a browser. A test file is _old_ while it
+lies in a place `test-kinds.json` lists as still made the old way and in none it
+names for new tests, and _new_ otherwise. The list of old places only gets
+shorter.
 
 **Map** — what a repo says of its own shape in `architecture.ts`: the place of
 every file, the subjects, which of them may use which, and who owns each table.

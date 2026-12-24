@@ -160,6 +160,9 @@ jobs:
           exemptions: config-lineage ci-call secrets
 
       - uses: ./.github/actions/stack-gate
+        with:
+          stack-allowlist: |
+            vitest -- test-kinds ships a reporter for the repositories that run Vitest, and its suite runs the real one
 
       - uses: ./.github/actions/suppression-hygiene
 
