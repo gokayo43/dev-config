@@ -1,8 +1,13 @@
 /** What a new test file loads as it runs, held against what its kind may never load. */
-import { opened } from "../architecture/facts.ts";
+import { type ModuleFacts, opened } from "../architecture/facts.ts";
 import type { Finding as Judged } from "../architecture/findings.ts";
-import { isSource, resolver } from "../architecture/imports.ts";
-import { inspect, type Repository } from "../architecture/inspect.ts";
+import {
+  judgeReading,
+  judgeUnreachable,
+  linksOf,
+  type Loads,
+} from "../architecture/import-rules.ts";
+import { graphOf, resolver } from "../architecture/imports.ts";
 import { type Architecture, matcher } from "../architecture/map.ts";
 import type { Parser } from "../architecture/syntax.ts";
 import type { Steps } from "../architecture/walk.ts";
@@ -16,85 +21,74 @@ const PAGE = "this makes a page without a browser";
 const PAGE_FIX =
   "test it in a real browser, in a file named <capability>.browser.test.tsx, or test the function behind the page";
 
+/** What the check reads: every file git tracks, and what each holds. */
+interface Sources {
+  readonly files: readonly string[];
+  readonly read: (path: string) => string;
+}
+
 export function judgeLoads(
   parser: Parser,
-  { files, read }: Repository,
+  sources: Sources,
   tests: readonly string[],
   never: Settings["never"],
 ): Finding[] {
   if (tests.length === 0) return [];
-  const loaded = loadedBy(parser, { files, read }, tests);
-  const { findings } = inspect(parser, mapOf(tests, never), {
-    files,
-    // Whatever no new test loads is not judged, and a large program read whole takes 3 GB.
-    read: (path) => (loaded.links.has(path) || !isSource(path) ? read(path) : ""),
-  });
-  const isErased = ({ from, to }: Judged): boolean => loaded.erased.get(from)?.has(to) === true;
+  const loads = loadsOf(parser, sources, tests, mapOf(tests, never));
   return [
-    ...findings.filter(({ rule }) => rule === "unreachable").map(reached),
-    ...simulated(tests, read),
-    ...lost(
-      tests,
-      loaded.links,
-      findings.filter((each) => each.rule === "unread" && !isErased(each)),
-    ),
+    ...judgeUnreachable(loads).map(reached),
+    ...simulated(tests, sources.read),
+    ...lost(tests, linksOf(loads), judgeReading(loads)),
   ];
 }
 
-interface Loaded {
-  /** Each file a new test loads, with those it loads itself. */
-  readonly links: Links;
-  /** The modules each file names in types alone, which the compiler erases. */
-  readonly erased: ReadonlyMap<string, ReadonlySet<string>>;
-}
-
-function loadedBy(parser: Parser, { files, read }: Repository, tests: readonly string[]): Loaded {
+/** Every file the tests load as they run, and what each of them loads; an import of types alone is erased. */
+function loadsOf(
+  parser: Parser,
+  { files, read }: Sources,
+  tests: readonly string[],
+  map: Architecture,
+): Loads {
   const all = new Set(files);
   const resolve = resolver(parser, TSCONFIG, all, (path) =>
     all.has(path) ? read(path) : undefined,
   );
   const steps: Steps = { taken: 0 };
-  const links = new Map<string, string[]>();
-  const erased = new Map<string, ReadonlySet<string>>();
+  const modules = new Map<string, ModuleFacts>();
+  const unparsed: string[] = [];
   // A set hands out what is added while it is walked.
   const found = new Set(tests);
   for (const file of found) {
-    const written = opened(parser, file, read(file), steps)?.facts.written ?? [];
-    const run = new Set(written.filter(({ runtime }) => runtime).map(({ specifier }) => specifier));
-    const next = [...run].flatMap((specifier) => {
+    const facts = opened(parser, file, read(file), steps)?.facts;
+    if (facts === undefined) {
+      unparsed.push(file);
+      continue;
+    }
+    const written = facts.written.filter(({ runtime }) => runtime);
+    modules.set(file, { ...facts, written });
+    for (const { specifier } of written) {
       const to = resolve(file, specifier);
-      return "file" in to ? [to.file] : [];
-    });
-    for (const each of next) found.add(each);
-    links.set(file, next);
-    erased.set(
-      file,
-      new Set(written.map(({ specifier }) => specifier).filter((each) => !run.has(each))),
-    );
+      if ("file" in to) found.add(to.file);
+    }
   }
-  return { links, erased };
+  return { map, places: new Map(), modules, graph: graphOf(modules, resolve), unparsed };
 }
 
 function mapOf(tests: readonly string[], never: Settings["never"]): Architecture {
-  const unreachable =
-    tests.length === 0
-      ? []
-      : [
-          {
-            from: { files: tests },
-            // `@happy-dom` covers every package under that name.
-            to: ["jsdom", "happy-dom", "@happy-dom"].map((name) => ({ package: name })),
-            why: PAGE,
-          },
-          ...Object.entries(never).flatMap(([kind, entries]) =>
-            entries.flatMap(({ why, except, ...to }) => {
-              const isExcepted = matcher(except);
-              const held = tests.filter((test) => kindOf(test) === kind && !isExcepted(test));
-              return held.length === 0 ? [] : [{ from: { files: held }, to: [to], why }];
-            }),
-          ),
-        ];
-  return { base: ["**"], subjects: {}, tsconfig: TSCONFIG, unreachable };
+  const page = {
+    from: { files: tests },
+    // `@happy-dom` covers every package under that name.
+    to: ["jsdom", "happy-dom", "@happy-dom"].map((name) => ({ package: name })),
+    why: PAGE,
+  };
+  const kept = Object.entries(never).flatMap(([kind, entries]) =>
+    entries.map(({ why, except, ...to }) => {
+      const isExcepted = matcher(except);
+      const files = tests.filter((test) => kindOf(test) === kind && !isExcepted(test));
+      return { from: { files }, to: [to], why };
+    }),
+  );
+  return { subjects: {}, unreachable: [page, ...kept] };
 }
 
 function reached({ from, to, line, why, fix }: Judged): Finding {
@@ -112,7 +106,7 @@ function reached({ from, to, line, why, fix }: Judged): Finding {
 /** Vitest takes the environment of a file from the first text of this form in it, wherever that stands. */
 const ENVIRONMENT = /@(?:vitest|jest)-environment\s+([\w-]+)\b/;
 
-const simulated = (tests: readonly string[], read: Repository["read"]): Finding[] =>
+const simulated = (tests: readonly string[], read: Sources["read"]): Finding[] =>
   tests.flatMap((file) => {
     const environment = ENVIRONMENT.exec(read(file))?.[1];
     return environment === "jsdom" || environment === "happy-dom"

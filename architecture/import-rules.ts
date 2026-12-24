@@ -297,7 +297,11 @@ const isJudgedNeitherWay = (place: Place | undefined): boolean =>
 
 // --- the two walks ---
 
-function linksOf({ graph, places }: Facts): Map<string, string[]> {
+/** What the rules on chains are judged over. */
+export type Loads = Pick<Facts, "map" | "places" | "modules" | "graph" | "unparsed">;
+
+/** Each file with those it loads as the program runs. */
+export function linksOf({ graph, places }: Loads): Map<string, string[]> {
   return grouped(
     graph.edges.filter(({ to, runtime }) => runtime && !isJudgedNeitherWay(places.get(to))),
     ({ from }) => from,
@@ -322,7 +326,7 @@ function judgeCircles(facts: Facts): Finding[] {
 }
 
 function startsOf(
-  { modules }: Facts,
+  { modules }: Pick<Facts, "modules">,
   from: NonNullable<Architecture["unreachable"]>[number]["from"],
 ): string[] {
   const files = [...modules.keys()];
@@ -331,7 +335,7 @@ function startsOf(
     : files.filter((file) => modules.get(file)?.directives.includes(from.directive));
 }
 
-function judgeUnreachable(facts: Facts): Finding[] {
+export function judgeUnreachable(facts: Loads): Finding[] {
   const { map, graph } = facts;
   if ((map.unreachable ?? []).length === 0) return [];
   const links = linksOf(facts);
@@ -383,7 +387,7 @@ function deadDirectives(facts: Facts): MapError[] {
   );
 }
 
-function judgeReading({ places, modules, graph, unparsed }: Facts): Finding[] {
+export function judgeReading({ places, modules, graph, unparsed }: Loads): Finding[] {
   return [
     ...unparsed.map((from) =>
       unread(

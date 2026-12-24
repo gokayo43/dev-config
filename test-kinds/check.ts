@@ -9,8 +9,8 @@ import { matcher, type PathPattern, type Target } from "../architecture/map.ts";
 import { loadParser, Unable } from "../architecture/syntax.ts";
 import type { Finding } from "./findings.ts";
 import { judgeLoads } from "./loads.ts";
+import { type Base, judgeLists } from "./lists.ts";
 import { eachKind, isTest, kindOf, type PerKind } from "./names.ts";
-import { type BaseList, judgeOld } from "./old.ts";
 import { SETTINGS, type Settings, settingsIn } from "./settings.ts";
 
 export interface Checked {
@@ -32,14 +32,16 @@ export async function checked(root: string, base?: string): Promise<Checked> {
   const settings = settingsIn(read(SETTINGS), SETTINGS);
   // A file deleted and not yet staged is tracked still.
   const files = trackedFiles(root).filter((file) => existsSync(join(root, file)));
-  const tests = testsOf(settings, files);
+  const all = files.filter(isTest);
+  const isWalk = matcher(settings.walks);
+  const tests = all.filter((test) => !isWalk(test));
   const isOld = matcher(settings.old);
   const fresh = tests.filter((test) => !isOld(test));
   const parser = await loadParser("test-kinds");
   return {
     refused: [
       ...misfits(settings, files, fresh, read),
-      ...judgeOld(settings.old, tests, baseList(root, base)),
+      ...judgeLists(settings, all, baseAt(root, base)),
       ...fresh.filter((test) => kindOf(test) === undefined).map(misnamed),
       ...judgeLoads(parser, { files, read }, fresh, settings.never),
     ],
@@ -48,19 +50,13 @@ export async function checked(root: string, base?: string): Promise<Checked> {
   };
 }
 
-function testsOf({ walks }: Settings, files: readonly string[]): string[] {
-  const isWalk = matcher(walks);
-  return files.filter((file) => isTest(file) && !isWalk(file));
-}
-
-function baseList(root: string, rev: string | undefined): BaseList | undefined {
+function baseAt(root: string, rev: string | undefined): Base | undefined {
   const commit = baseOf(root, rev, "old tests");
   const text = fileAt(root, commit, SETTINGS);
   if (text === undefined) return undefined;
-  const settings = settingsIn(text, `${SETTINGS} at ${commit}`);
   return {
-    old: settings.old,
-    tests: new Set(testsOf(settings, filesAt(root, commit))),
+    settings: settingsIn(text, `${SETTINGS} at ${commit}`),
+    tests: new Set(filesAt(root, commit).filter(isTest)),
     renamedFrom: new Map([...renamesSince(root, commit)].map(([from, to]) => [to, from])),
   };
 }
@@ -84,7 +80,7 @@ const dead = (patterns: readonly PathPattern[], among: readonly string[]): PathP
   patterns.filter((pattern) => !among.some(matcher([pattern])));
 
 function misfits(
-  { walks, never, slower }: Settings,
+  { never, slower }: Settings,
   files: readonly string[],
   fresh: readonly string[],
   read: (path: string) => string,
@@ -92,9 +88,6 @@ function misfits(
   const sources = files.filter(isSource);
   const installed = packagesOf(files, read);
   return [
-    ...dead(walks, files).map((each) =>
-      misfit(`\`${each}\` in \`walks\` matches no file git tracks`),
-    ),
     ...Object.entries(never).flatMap(([kind, entries]) => {
       const held = fresh.filter((test) => kindOf(test) === kind);
       return entries.flatMap((entry) => [

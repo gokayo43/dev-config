@@ -1,6 +1,6 @@
 /** What the check refuses, as every rule of it answers. */
 export interface Finding {
-  readonly rule: "name" | "reach" | "page" | "old" | "slower" | "settings";
+  readonly rule: "name" | "reach" | "page" | "old" | "walks" | "slower" | "settings";
   readonly file: string;
   readonly line?: number;
   /** What the file has a chain to, for a rule on what it loads. */

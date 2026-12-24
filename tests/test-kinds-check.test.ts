@@ -1,6 +1,6 @@
 /**
  * What `test-kinds` says of a repository's settings, its test files' names and
- * its list of old places, over real histories, since git alone says which file
+ * its lists of old places and of walks, over real histories, since git alone says which file
  * is new and which was renamed.
  */
 import { describe, expect, test } from "bun:test";
@@ -182,6 +182,70 @@ describe("the list of old places only shrinks", () => {
   });
 });
 
+describe("the list of walks takes no test out of the check", () => {
+  const WALKED: Tree = {
+    ...START,
+    ...settings({ walks: ["e2e/"], old: ["tests/unit/"] }),
+    "e2e/order.spec.ts": about("order"),
+  };
+  const { "e2e/order.spec.ts": order = "", ...others } = WALKED;
+  const walks = (...patterns: readonly string[]): Tree =>
+    settings({ walks: patterns, old: ["tests/unit/"] });
+
+  test.each<[string, Tree]>([
+    ["a new walk", { ...WALKED, "e2e/invoice.spec.ts": about("invoice") }],
+    [
+      "a new walk, under a pattern written finer",
+      { ...WALKED, ...walks("e2e/*.spec.ts"), "e2e/invoice.spec.ts": about("invoice") },
+    ],
+    [
+      "the walks moved to another folder",
+      { ...others, ...walks("walks/"), "walks/order.spec.ts": order },
+    ],
+  ])("%s passes", async (_, tree) => {
+    expect(await refused(WALKED, tree)).toEqual([]);
+  });
+
+  const isNewPattern = (pattern: string, files: string): string =>
+    `walks test-kinds.json: \`${pattern}\` is new in \`walks\`, the list only shrinks, and the list this branch started from did not name ${files}`;
+
+  test.each<[string, Tree, string[]]>([
+    [
+      "a new test's folder added",
+      { ...WALKED, ...walks("e2e/", "tests/parts/") },
+      [isNewPattern("tests/parts/", "tests/parts/price.test.ts")],
+    ],
+    [
+      "an old test's folder added",
+      { ...WALKED, ...settings({ walks: ["e2e/", "tests/unit/"] }) },
+      [isNewPattern("tests/unit/", "tests/unit/cars.test.ts, tests/unit/stock.test.ts")],
+    ],
+    [
+      "a folder added for a test no branch held before",
+      { ...WALKED, ...walks("e2e/", "slow/"), "slow/year.test.ts": about("year") },
+      [isNewPattern("slow/", "slow/year.test.ts")],
+    ],
+    [
+      "a pattern that matches no test yet",
+      { ...WALKED, ...walks("e2e/", "later/"), "later/make.ts": about("make") },
+      ["walks test-kinds.json: `later/` in `walks` matches no test file git tracks"],
+    ],
+    [
+      "a walk made an old test",
+      { ...WALKED, ...settings({ old: ["e2e/", "tests/unit/"] }) },
+      [
+        "old test-kinds.json: `e2e/` is new in `old`, the list only shrinks, and the list this branch started from did not name e2e/order.spec.ts",
+      ],
+    ],
+  ])("%s is refused", async (_, tree, found) => {
+    expect(await refused(WALKED, tree)).toEqual(found);
+  });
+
+  test("the first list is free", async () => {
+    expect(await refused(without(WALKED, SETTINGS), WALKED)).toEqual([]);
+  });
+});
+
 describe("the settings", () => {
   const why = "it is the database client";
 
@@ -189,7 +253,6 @@ describe("the settings", () => {
     const tree = {
       ...START,
       ...settings({
-        walks: ["e2e/"],
         old: ["tests/integration/", "tests/unit/"],
         never: {
           rule: [
@@ -209,7 +272,6 @@ describe("the settings", () => {
       }),
     };
     expect(await refused(tree)).toEqual([
-      "settings test-kinds.json: `e2e/` in `walks` matches no file git tracks",
       "settings test-kinds.json: no source file git tracks matches `src/clients.ts` in `never.rule`",
       "settings test-kinds.json: `tests/parts/rights/` in an `except` of `never.rule` matches no new test of that kind",
       "settings test-kinds.json: no source file git tracks matches `package.json` in `never.database`",
