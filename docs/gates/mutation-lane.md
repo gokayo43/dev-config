@@ -95,6 +95,15 @@ one-line edit inside an existing function sits inside a mutant of the whole
 enclosing block, and failing on that one would fail the branch for code it did
 not write. The block belongs to whoever wrote the block.
 
+A moved file's lines belong to whoever wrote them, wherever the file came from.
+The lane looks for the old name in the whole repository, however many files
+moved, so a file moved into the domain and left as it was is not mutated at all,
+and one moved and edited is mutated whole and held to its edited lines. **A
+green lane therefore does not say that a file moved in from an ungraded folder
+is tested.** The branch that moves it is held to the floor over it, once it
+edits it, and to nothing else. Whoever wants it graded runs the lane over a
+branch that adds the file as new.
+
 Three statuses count as undetected on a line this branch wrote, and they ask for
 different things:
 

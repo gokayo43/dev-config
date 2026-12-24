@@ -281,6 +281,23 @@ describe("the mutation lane", () => {
     expect(verdict.table).toEqual(containing("| Undetected on this branch's own lines | 0 |"));
   });
 
+  // The same four, in a file moved into the domain from a folder the lane does
+  // not read. Kills a lane that takes the move for writing.
+  test("a mutant a moved file brought along does not fail the branch that moved it", async () => {
+    const before = without(BEFORE_WITH_A_GAP, "src/domain/pricing.ts");
+    const verdict = await lane([
+      { ...before, "src/lib/pricing.ts": PRICING_WITH_A_GAP },
+      repo({
+        "src/domain/pricing.ts": PRICING_WITH_A_GAP + WITH_FEE,
+        "tests/pricing.test.ts": FEE_TEST,
+      }),
+    ]);
+
+    expect(messages(verdict)).toEqual([]);
+    expect(verdict.table).toEqual(containing("| Undetected | 4 |"));
+    expect(verdict.table).toEqual(containing("| Undetected on this branch's own lines | 0 |"));
+  });
+
   test("the floor is what those four are still measured against", async () => {
     const verdict = await lane(
       [

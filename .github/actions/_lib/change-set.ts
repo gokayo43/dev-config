@@ -38,6 +38,13 @@ const HUNK = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/;
 const OPENS = "diff --git ";
 const NAMES = "+++ b/";
 
+/**
+ * Renames looked for however many files moved. Past `diff.renameLimit`, a
+ * thousand by default, git stops comparing contents and reads an edited file of
+ * a moved folder as a new one, with a warning no gate reads.
+ */
+const ALL_RENAMES = "-l0";
+
 interface Changed {
   /** Every line this branch wrote, per file the caller keeps. */
   readonly changed: Map<string, Set<number>>;
@@ -56,11 +63,16 @@ interface Changed {
  * context the hunk header covers untouched lines either side, and a finding
  * sitting in one of them would be reported as something this branch introduced.
  * `--diff-filter=d` drops what the branch deleted, since a gate is handed paths
- * to read. `--relative` makes the reported paths the project's rather than the
- * repository top's, which is the same statement the repo contract and the
- * upgrade gate make with `<rev>:./path`: a monorepo's project sits below the
- * top, and a path measured from the top would be one the gate cannot resolve
- * from the project.
+ * to read. The reported paths are the project's rather than the repository
+ * top's, which is the same statement the repo contract and the upgrade gate
+ * make with `<rev>:./path`: a monorepo's project sits below the top, and a path
+ * measured from the top would be one the gate cannot resolve from the project.
+ *
+ * A moved file's lines are not the branch's, wherever it came from. Git pairs a
+ * file with its old name only among the paths it is asked about, so asked with
+ * `pathspecs` alone it reads a file moved in from outside them as one the
+ * branch wrote whole. The old names are therefore read off the whole
+ * repository first, and the diff is asked for each file beside its own.
  *
  * The diff is the base's tree against `HEAD`'s, asked from a scratch
  * repository, never against the working tree: a file's lines then come out of
@@ -75,6 +87,26 @@ async function changeSet(
   keeps: (path: string) => boolean,
 ): Promise<Changed> {
   await using scratch = await scratchRepository(root);
+  const within = [...pathspecs, NOT_A_DEPENDENCY].map((each) => fromTop(scratch.prefix, each));
+  const trees = [rev, scratch.head];
+  const [named, renamed] = await Promise.all([
+    scratch.git([
+      "diff",
+      "--name-only",
+      "-z",
+      "--no-renames",
+      "--diff-filter=d",
+      ...trees,
+      "--",
+      ...within,
+    ]),
+    scratch.git(["diff", "--name-status", "-z", ALL_RENAMES, "--diff-filter=R", ...trees]),
+  ]);
+  if (!named.ok || !renamed.ok) throw new Error(`git diff against ${rev} failed in ${root}`);
+  const files = new Set(listed(named));
+  // No path at all would ask for the whole repository.
+  if (files.size === 0) return { changed: new Map(), problems: [] };
+
   const diff = await scratch.git([
     // The scratch repository's git reads no config of the reader's, so no
     // setting a developer made for themselves can reshape the text read back
@@ -108,13 +140,12 @@ async function changeSet(
     "--no-textconv",
     "--src-prefix=a/",
     "--dst-prefix=b/",
-    `--relative=${scratch.prefix}`,
+    ALL_RENAMES,
     "--unified=0",
     "--diff-filter=d",
-    rev,
-    scratch.head,
+    ...trees,
     "--",
-    ...[...pathspecs, NOT_A_DEPENDENCY].map((pathspec) => fromTop(scratch.prefix, pathspec)),
+    ...[...files, ...oldNames(listed(renamed), files)].map((path) => `:(literal)${path}`),
   ]);
   if (!diff.ok) throw new Error(`git diff against ${rev} failed in ${root}`);
 
@@ -131,9 +162,9 @@ async function changeSet(
     }
     if (unnamed !== undefined && line.startsWith(NAMES)) {
       // git delimits the name with a tab when it holds a space.
-      const named = line.slice(NAMES.length);
-      const tab = named.indexOf("\t");
-      const file = tab === -1 ? named : named.slice(0, tab);
+      const path = line.slice(NAMES.length);
+      const tab = path.indexOf("\t");
+      const file = (tab === -1 ? path : path.slice(0, tab)).slice(scratch.prefix.length);
       unnamed = undefined;
       if (keeps(file)) {
         lines = new Set();
@@ -159,6 +190,14 @@ async function changeSet(
     for (let at = start; at < start + count; at += 1) lines.add(at);
   }
   return { changed, problems };
+}
+
+/** The paths git printed with `-z`, each as it is, with nothing quoted. */
+const listed = ({ stdout }: Ran): string[] => stdout.split("\0").filter((path) => path !== "");
+
+/** The old names of those of `files` that moved, out of `--name-status -z`: a status, an old name and a new one each. */
+function oldNames(renames: readonly string[], files: ReadonlySet<string>): string[] {
+  return renames.filter((_, at) => at % 3 === 1 && files.has(renames[at + 1] ?? ""));
 }
 
 function unnamedProblem(header: string): string {
