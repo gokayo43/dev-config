@@ -436,7 +436,24 @@ describe("the mutation lane", () => {
     ]);
   });
 
-  // The residue of the same crossing: three characters have no working escape,
+  // Kills a path handed over as it stands: Stryker takes the entry for an
+  // exclusion, reports no pattern it could not resolve, and the lane passed
+  // the file as one that held no mutants.
+  test("a domain file whose path opens with an exclamation mark is still mutated", async () => {
+    const before = {
+      ...BEFORE,
+      ".oxlintrc.json": OXLINTRC.replace("src/domain", "!domain"),
+      "!domain/rate.ts": RATE,
+    };
+    const verdict = await lane([before, { ...before, "!domain/fee.ts": WITH_FEE.trimStart() }]);
+
+    expect(messages(verdict)).toEqual([
+      containing("!domain/fee.ts: write the test that reaches line 1"),
+      containing("!domain/fee.ts: write the test that reaches line 2"),
+    ]);
+  });
+
+  // The residue of the same crossing: a set in braces has no working escape,
   // so the lane reads Stryker's own report of what it could not resolve rather
   // than trusting the escape to have covered everything.
   test("a domain file Stryker cannot resolve is named rather than passed over", async () => {
@@ -750,9 +767,8 @@ describe("the mutation lane", () => {
     expect(verdict.note).toBe("the suite this run mutated does not pass unmutated");
   });
 
-  // What the reader of the fec shape now sees. The report behind it is still 4
-  // of 4 `RuntimeError`, but nothing is read off it: the run that produced it
-  // was already failing.
+  // The report behind it is 4 of 4 `RuntimeError`, and nothing is read off it:
+  // the run that produced it was already failing.
   test("a suite the run cannot load fails the lane rather than passing with nothing graded", async () => {
     const verdict = await lane([
       withBrowserSuite({ "src/domain/pricing.ts": PRICING, "tests/pricing.test.ts": TOTAL_TEST }),
