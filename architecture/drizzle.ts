@@ -10,8 +10,8 @@ import type { Node } from "oxc-parser";
 import { Clients } from "./clients.ts";
 import { type At, boundNames, type Module, type ModuleFacts } from "./facts.ts";
 import { Fields } from "./fields.ts";
-import { LIBRARIES, spokenIn } from "./libraries.ts";
-import { must } from "../narrowing.ts";
+import { LIBRARIES, type Library } from "./libraries.ts";
+import { type Spoken, spokenIn } from "./spoken.ts";
 import { mayHoldSql, SqlText } from "./sql-text.ts";
 import { bare, keyOf, said, calledName } from "./syntax.ts";
 import {
@@ -88,7 +88,11 @@ class Drizzle {
   readonly #fields: Fields;
   readonly #program: Program;
   readonly #tally = new Tally();
-  readonly #tables = new Set<string>();
+  readonly #spoken: Spoken;
+  /** Every table, by the libraries whose call declares one of its name. */
+  readonly #tables = new Map<string, Set<Library>>();
+  /** The tables each file handles. */
+  readonly #handled = new Map<string, Set<string>>();
   /** The table each name `db.query` offers stands for; more than one where two tables share the name. */
   readonly #queried = new Map<string, Set<string>>();
   readonly #relations = new Map<string, Map<string, string>>();
@@ -104,6 +108,7 @@ class Drizzle {
   constructor(program: Program) {
     this.#program = program;
     const { values } = program;
+    this.#spoken = spokenIn(program.facts, values.graph);
     this.#values = values;
     this.#types = new Types(values);
     this.#fields = new Fields(values, this.#types);
@@ -155,33 +160,25 @@ class Drizzle {
 
   read(): TableReading {
     const modules = this.#opened(this.#handing());
-    const spoken = spokenIn(this.#program.facts, this.#values.graph);
-    const clients = new Clients(this.#values, this.#types, { modules, libraries: spoken.all });
-    const texts = new Map(
-      LIBRARIES.map((library) => [
-        library,
-        new SqlText(this.#values, this.#tally, {
-          tablesOf: (at) => this.#tablesOf(at),
-          dialect: library.dialect,
-          clients,
-          types: this.#types,
-          functions: this.#program.sql,
-        }),
-      ]),
-    );
-    const textsIn = new Map(
-      modules.map(({ file }) => [file, spoken.of(file).map((library) => must(texts.get(library)))]),
-    );
+    const clients = new Clients(this.#values, this.#types, modules);
+    const texts = new SqlText(this.#values, this.#tally, {
+      tablesOf: (at) => this.#tablesOf(at),
+      libraries: this.#spoken.all,
+      clients,
+      types: this.#types,
+      functions: this.#program.sql,
+    });
     visitEach(this.#values, modules, (at, around) => {
-      const own = must(textsIn.get(at.module.file));
-      this.#visit(at, around, clients, own);
-      for (const each of own) each.visit(at, around.at(-1));
+      this.#visit(at, around, clients, texts);
+      texts.visit(at, around.at(-1));
     });
     for (const { at, call } of this.#finds) this.#find(at, call);
-    const named = new Map([...this.#tables].map((table) => [table, table]));
-    for (const each of texts.values()) each.finish(named);
+    texts.finish({
+      tables: new Map([...this.#tables].map(([table, by]) => [table, { table, by }])),
+      librariesOf: this.#spoken.within({ by: this.#tables, in: this.#handled }),
+    });
     return {
-      tables: this.#tables,
+      tables: new Set(this.#tables.keys()),
       uses: this.#tally.uses,
       unread: this.#tally.unread,
       handsOut: (file) =>
@@ -197,7 +194,8 @@ class Drizzle {
         .map(({ from }) => from),
     );
     const opens = (facts: ModuleFacts): boolean =>
-      WORDS.some((word) => facts.words.has(word)) || mayHoldSql(facts, this.#program.sql);
+      WORDS.some((word) => facts.words.has(word)) ||
+      mayHoldSql(facts, this.#program.sql, this.#spoken.all);
     return [...this.#program.facts]
       .filter(([file, facts]) => taking.has(file) || opens(facts))
       .map(([file]) => this.#values.module(file))
@@ -308,12 +306,13 @@ class Drizzle {
     return this.#tablesWithin(at).length > 0 ? "collection" : undefined;
   }
 
-  #visit(at: At, around: readonly Node[], clients: Clients, texts: readonly SqlText[]): void {
+  #visit(at: At, around: readonly Node[], clients: Clients, texts: SqlText): void {
     const { node } = at;
     switch (node.type) {
       case "Identifier":
       case "ThisExpression":
         if (names(node, around)) return;
+        this.#handle(at);
         this.#mention(at, this.#holds(at) ?? this.#holdsQueries(at, clients), around);
         return;
       case "ImportExpression":
@@ -327,6 +326,15 @@ class Drizzle {
         return;
       default:
     }
+  }
+
+  /** Notes which tables a file handles, where they may tell in which of two dialects its SQL is. */
+  #handle(at: At): void {
+    if (this.#spoken.all.length === 1) return;
+    const { file } = at.module;
+    const known = this.#handled.get(file) ?? new Set();
+    for (const table of this.#tablesWithin(at)) known.add(table);
+    this.#handled.set(file, known);
   }
 
   #holdsQueries(at: At, clients: Clients): Holds {
@@ -554,13 +562,7 @@ class Drizzle {
     );
   }
 
-  #call(
-    at: At,
-    node: Call,
-    around: readonly Node[],
-    clients: Clients,
-    texts: readonly SqlText[],
-  ): void {
+  #call(at: At, node: Call, around: readonly Node[], clients: Clients, texts: SqlText): void {
     const callee = { ...at, node: node.callee };
     if (this.#ofLibrary(callee) !== undefined) {
       if (this.#isLibrary(callee, ...MAKERS)) this.#tally.stop(at);
@@ -568,7 +570,10 @@ class Drizzle {
       if (this.#isLibrary(callee, ...TABLES)) {
         const name = this.#declared(at);
         if (name === undefined) this.#tally.stop(at);
-        else this.#tables.add(name);
+        else {
+          const by = LIBRARIES.filter(({ tables }) => this.#isLibrary(callee, ...tables));
+          this.#tables.set(name, new Set([...(this.#tables.get(name) ?? []), ...by]));
+        }
       }
       const tables = this.#tablesOf(at);
       if (tables.length > 0) this.#mention(at, { tables }, around);
@@ -599,10 +604,9 @@ class Drizzle {
   }
 
   /** A builder's method given something the text does not say is a table. */
-  #built(at: At, name: string, table: At, texts: readonly SqlText[]): void {
+  #built(at: At, name: string, table: At, texts: SqlText): void {
     if (this.#tablesOf(table).length > 0) return;
-    // Each of them keeps the text it finds here, so all are asked.
-    if (texts.map((each) => each.table(table)).includes(true)) return;
+    if (texts.table(table)) return;
     if (this.#isBuilt.ask(table).includes("no"))
       this.#tally.stop(at, `${name}(${said(table.node)})`);
   }

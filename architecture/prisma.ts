@@ -169,10 +169,10 @@ class Prisma {
 
   read(): TableReading {
     const modules = this.#opened();
-    const clients = new Clients(this.#values, this.#types, { modules, libraries: [this.#library] });
+    const clients = new Clients(this.#values, this.#types, modules);
     const texts = new SqlText(this.#values, this.#tally, {
       tablesOf: () => [],
-      dialect: this.#library.dialect,
+      libraries: [this.#library],
       clients,
       types: this.#types,
       functions: this.#program.sql,
@@ -186,7 +186,13 @@ class Prisma {
       if (typed.kind !== "columns") this.#read(at, { ...typed, as: typed.kind, at });
     }
     for (const each of this.#operations) this.#operation(each);
-    texts.finish(new Map([...this.#models.values()].map(({ name, table }) => [table, name])));
+    const by = [this.#library];
+    texts.finish({
+      tables: new Map(
+        [...this.#models.values()].map(({ name, table }) => [table, { table: name, by }]),
+      ),
+      librariesOf: () => by,
+    });
     return {
       tables: new Set(this.#models.keys()),
       uses: this.#tally.uses,
@@ -228,7 +234,7 @@ class Prisma {
         ));
     const opens = (file: string, each: ModuleFacts): boolean =>
       words.some((word) => each.words.has(word)) ||
-      mayHoldSql(each, sql) ||
+      mayHoldSql(each, sql, [this.#library]) ||
       this.#inputs.mayUse(file) ||
       chooses(file, each);
     return [...facts]

@@ -1,77 +1,14 @@
 /**
- * What the check sees of a program on Postgres. Each rule is a pair of small
- * programs, one refused and the nearest one passed: the desk owns `stamps` and
- * `Books`, and the library keeps `books`, `loans` and `members` to itself.
+ * What the check sees of a program on Postgres, and what its reader finds in a
+ * text of Postgres, which Postgres's own parser reads beside it.
  */
 import { describe, expect, test } from "bun:test";
 
-import type { Architecture } from "../architecture/map.ts";
-import { judged, linesOf } from "./architecture-library.ts";
-import type { Tree } from "./tree.ts";
-
-const MAP: Architecture = {
-  tables: { reader: "drizzle" },
-  subjects: {
-    library: {
-      title: "Library",
-      paths: ["src/library/"],
-      uses: [],
-      tables: ["books", "loans", "members"],
-      uncut: true,
-    },
-    desk: {
-      title: "Desk",
-      paths: ["src/desk/"],
-      uses: ["library"],
-      tables: ["stamps", "Books"],
-      uncut: true,
-    },
-  },
-};
-
-const PROGRAM: Tree = {
-  "src/library/tables.ts": `
-import { integer, pgTable, text } from "drizzle-orm/pg-core";
-export const books = pgTable("books", { id: integer().primaryKey(), title: text() });
-export const members = pgTable("members", { id: integer().primaryKey() }).enableRLS();
-export const loans = pgTable.withRLS("loans", { id: integer().primaryKey(), book: integer().references(() => books.id) });
-`,
-  "src/library/relations.ts": `
-import { relations } from "drizzle-orm";
-import { books, loans } from "./tables";
-export const booksRelations = relations(books, ({ many }) => ({ loans: many(loans) }));
-`,
-  "src/desk/tables.ts": `
-import { integer, pgTable, text } from "drizzle-orm/pg-core";
-export const stamps = pgTable("stamps", { id: integer().primaryKey(), at: text() });
-export const Books = pgTable("Books", { id: integer().primaryKey() });
-`,
-};
-
-const IMPORTS = `
-import { sql, eq } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import { books, loans, members } from "~/library/tables";
-import { Books, stamps } from "./tables";
-`;
-
-const FILE = "src/desk/sample.ts";
-
-/** What one more file of the desk is refused for doing with a table, as `write books`; that it imports the library's is refused beside it. */
-function refused(source: string, more: Tree = {}): string[] {
-  const judgement = judged(MAP, { ...PROGRAM, ...more, [FILE]: source });
-  if (judgement.errors.length > 0) throw new Error(JSON.stringify(judgement.errors));
-  return linesOf(judgement)
-    .filter((line) => !line.startsWith("import "))
-    .map((line) => line.replace(`${FILE} -> `, ""));
-}
-
-const inTemplate = (text: string): string => {
-  const written = text.replaceAll("\\", "\\\\").replaceAll("`", "\\`").replaceAll("${", "\\${");
-  return `import { sql } from "drizzle-orm"; export const run = (db) => db.execute(sql\`${written}\`);`;
-};
-const inDriver = (text: string): string =>
-  `import { Pool } from "pg"; const pool = new Pool(); export const run = () => pool.query(${JSON.stringify(text)});`;
+import { DIALECTS, POSTGRES } from "../architecture/dialects.ts";
+import { readsAsSql, readSql } from "../architecture/sql.ts";
+import type { Piece } from "../architecture/sql-tokens.ts";
+import { IMPORTS, q, refused } from "./architecture-postgres-library.ts";
+import { tablesIn } from "./postgres-parser.ts";
 
 type Pair = [rule: string, refused: string, found: string[], passed: string];
 
@@ -137,6 +74,13 @@ describe("Drizzle's builder on Postgres", () => {
       ["read books"],
       "db.execute(sql`select null::${books} from ${stamps}`);",
     ],
+    // Takes the table a row is locked in for one that stands where none is read.
+    [
+      "a row lock",
+      "db.execute(sql`select 1 from ${loans} for update of ${loans} skip locked`);",
+      ["read loans"],
+      "db.execute(sql`select 1 from ${stamps} for update of ${stamps} skip locked`);",
+    ],
     // Quotes a name as MySQL does.
     [
       "a name in quotes",
@@ -166,376 +110,537 @@ describe("Drizzle's builder on Postgres", () => {
   });
 });
 
-describe("SQL of Postgres", () => {
-  const pairs: Pair[] = [
+/** What the reader finds in a text, as Postgres's parser would say it. */
+function read(...pieces: readonly string[]): string[] {
+  const written = pieces.flatMap((text, index): Piece<string>[] =>
+    index === 0
+      ? [{ text, by: "" }]
+      : [
+          { hole: "value", by: "" },
+          { text, by: "" },
+        ],
+  );
+  const { uses, unread, loose } = readSql(written, POSTGRES);
+  const found = [
+    ...uses.map(({ does, table }) => `${does} ${"key" in table ? table.key : table.hole}`),
+    ...unread.map(({ text }) => `unread ${text}`),
+    ...loose.map(({ hole, begins }) => `${begins} ${hole}`),
+  ];
+  return [...new Set(found)].toSorted();
+}
+
+// Each comment names the wrong reader that the rows under it tell from the right one.
+describe("SQL of Postgres, as its own parser reads it", () => {
+  test.each<[text: string, found: string[]]>([
     // Takes the UPDATE of ON CONFLICT for one that changes a table named `set`.
     [
-      "on conflict do update",
       "INSERT INTO books (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET at = excluded.at, id = 2",
       ["write books"],
-      "INSERT INTO stamps (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET at = excluded.at, id = 2",
     ],
     // Takes what follows the comma after RETURNING for another table.
-    [
-      "returning",
-      "DELETE FROM loans RETURNING id, book",
-      ["write loans"],
-      "DELETE FROM stamps RETURNING id, books",
-    ],
+    ["DELETE FROM loans RETURNING id, book", ["write loans"]],
     // Takes what follows the second comma for one more column that is set.
     [
-      "update from",
       "UPDATE stamps SET id = 1, at = l.at FROM loans l, members m WHERE m.id = l.id",
-      ["read loans", "read members"],
-      "UPDATE stamps SET id = 1, at = l.at FROM stamps l, stamps members WHERE members.id = l.id",
+      ["read loans", "read members", "write stamps"],
+    ],
+    // Takes the parentheses after SET for a function's, and what follows for its.
+    [
+      "UPDATE stamps SET (id, at) = (SELECT id, at FROM loans) FROM members",
+      ["read loans", "read members", "write stamps"],
     ],
     // Takes the tables before USING for names of those after it, as MySQL does.
     [
-      "delete using",
       "DELETE FROM stamps USING loans, members WHERE loans.id = stamps.id",
-      ["read loans", "read members"],
-      "DELETE FROM stamps USING stamps AS loans WHERE loans.id = stamps.id",
+      ["read loans", "read members", "write stamps"],
     ],
     // Knows a WITH only where its parentheses follow AS.
     [
-      "with as materialized",
-      "WITH late AS MATERIALIZED (SELECT id FROM loans) SELECT id FROM late",
+      "WITH late AS MATERIALIZED (SELECT id FROM loans), b AS NOT MATERIALIZED (SELECT id FROM books) SELECT late.id FROM late, b",
+      ["read books", "read loans"],
+    ],
+    // Takes the columns SEARCH and CYCLE name for the end of the WITH.
+    [
+      "WITH RECURSIVE t (n) AS (SELECT id FROM loans) SEARCH DEPTH FIRST BY n SET o, u AS (SELECT 1) SELECT 1 FROM t, u",
       ["read loans"],
-      "WITH late AS NOT MATERIALIZED (SELECT id FROM stamps) SELECT id FROM late",
+    ],
+    [
+      "WITH RECURSIVE t (n) AS (SELECT id FROM loans) CYCLE n SET y TO true DEFAULT false USING path, u AS (SELECT 1) SELECT 1 FROM t, u",
+      ["read loans"],
     ],
     // Reads no change but the last statement's.
     [
-      "a write inside a with",
       "WITH gone AS (DELETE FROM loans RETURNING id) INSERT INTO stamps SELECT id FROM gone",
-      ["write loans"],
-      "WITH gone AS (DELETE FROM stamps RETURNING id) INSERT INTO stamps SELECT id FROM gone",
+      ["write loans", "write stamps"],
     ],
     // Hides a changed table behind a WITH of its name, where Postgres changes the table.
     [
-      "a change past a with of the same name",
       "WITH books AS (SELECT id FROM stamps) DELETE FROM books WHERE id IN (SELECT id FROM books)",
-      ["write books"],
-      "WITH books AS (SELECT id FROM stamps) DELETE FROM stamps WHERE id IN (SELECT id FROM books)",
+      ["read stamps", "write books"],
     ],
-    // Takes the UPDATE of a row lock for a change.
+    // Takes the UPDATE of a row lock for a change, or an alias it names for a table.
     [
-      "for update of",
-      "SELECT 1 FROM stamps s, books b FOR UPDATE OF b SKIP LOCKED",
-      ["read books"],
-      "SELECT 1 FROM stamps books FOR NO KEY UPDATE OF books SKIP LOCKED",
+      "SELECT 1 FROM stamps s, books b FOR UPDATE OF s, b SKIP LOCKED",
+      ["read books", "read stamps"],
     ],
+    ["SELECT 1 FROM stamps loans FOR NO KEY UPDATE OF loans", ["read stamps"]],
+    ["SELECT 1 FROM stamps loans FOR SHARE OF loans", ["read stamps"]],
     // Takes a type for a table.
-    [
-      "::type",
-      "SELECT '1'::int, null::books FROM loans",
-      ["read loans"],
-      "SELECT '1'::int, null::books FROM stamps",
-    ],
-    [
-      "cast",
-      "SELECT cast(null AS books) FROM loans",
-      ["read loans"],
-      "SELECT cast(null AS books) FROM stamps",
-    ],
+    ["SELECT '1'::int, null::books, cast(null AS members) FROM loans", ["read loans"]],
     // Takes `$1 … $` for a text between two delimiters.
     [
-      "$1",
       "SELECT 1 FROM stamps WHERE id = $1 OR id IN (SELECT book FROM loans WHERE id = $2)",
-      ["read loans"],
-      "SELECT 1 FROM stamps WHERE id = $1 OR id IN (SELECT id FROM stamps WHERE id = $2)",
+      ["read loans", "read stamps"],
     ],
     // Ends an E'…' at the quote a backslash takes along, or a plain text after it.
-    [
-      "E'…'",
-      "SELECT E'\\'' FROM books WHERE at = ''",
-      ["read books"],
-      "SELECT E'\\' FROM books --' FROM stamps",
-    ],
-    [
-      "a backslash in a plain text",
-      "SELECT '\\' FROM books --'",
-      ["read books"],
-      "SELECT '\\' FROM stamps --' FROM books",
-    ],
+    ["SELECT E'\\'' FROM books WHERE at = ''", ["read books"]],
+    ["SELECT '\\' FROM books --' FROM stamps", ["read books"]],
     // Reads on inside a text between dollars, or ends it at another tag's.
-    [
-      "$tag$…$tag$",
-      "SELECT $tag$ it's $tag$, $$ ' $$ FROM books",
-      ["read books"],
-      "SELECT $tag$ $$ FROM books $tag$, $$ FROM books $$ FROM stamps",
-    ],
+    ["SELECT $tag$ it's $tag$, $$ ' $$ FROM books", ["read books"]],
+    ["SELECT $tag$ $$ FROM books $tag$, $$ FROM books $$ FROM stamps", ["read stamps"]],
     // Compares names whatever their case, or none without quotes.
     [
-      '"quoted" names',
-      'DELETE FROM "books"; DELETE FROM LOANS',
-      ["write books", "write loans"],
-      'DELETE FROM "Books"; DELETE FROM STAMPS',
+      'DELETE FROM "books"; DELETE FROM "Books"; DELETE FROM LOANS',
+      ["write Books", "write books", "write loans"],
     ],
     // Takes a name with its schema for a function once parentheses follow it.
     [
-      "schema.table",
       'INSERT INTO library.books (id) SELECT id FROM "library"."loans"',
       ["read loans", "write books"],
-      'INSERT INTO books.stamps (id) SELECT id FROM "books"."stamps"',
     ],
     // Knows the first table of a TRUNCATE alone.
     [
-      "truncate a, b",
-      "TRUNCATE stamps, ONLY loans, books RESTART IDENTITY CASCADE",
-      ["write books", "write loans"],
-      'TRUNCATE stamps, ONLY "Books" RESTART IDENTITY CASCADE',
+      'TRUNCATE stamps, ONLY loans, "Books" RESTART IDENTITY CASCADE',
+      ["write Books", "write loans", "write stamps"],
     ],
     // Takes the UPDATE, DELETE and INSERT of a WHEN for statements of their own.
     [
-      "merge into",
       "MERGE INTO books USING loans l ON l.book = books.id WHEN MATCHED THEN UPDATE SET at = 1, id = 2 WHEN NOT MATCHED THEN INSERT (id) VALUES (1)",
       ["read loans", "write books"],
-      "MERGE INTO stamps s USING (VALUES (1)) AS books (id) ON books.id = s.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT (id) VALUES (1)",
+    ],
+    [
+      "MERGE INTO stamps s USING (VALUES (1)) AS books (id) ON books.id = s.id WHEN MATCHED THEN DELETE",
+      ["write stamps"],
     ],
     // Takes every COPY for the same, or the columns for a function's arguments.
+    ["COPY books (id, title) FROM STDIN WITH (FORMAT csv)", ["write books"]],
     [
-      "copy from",
-      "COPY books (id, title) FROM STDIN WITH (FORMAT csv)",
-      ["write books"],
-      "COPY stamps (id, at) FROM STDIN WITH (FORMAT csv)",
-    ],
-    [
-      "copy to",
       "COPY books (id) TO STDOUT; COPY (SELECT id FROM loans) TO STDOUT",
       ["read books", "read loans"],
-      "COPY stamps (id) TO STDOUT; COPY (SELECT id FROM stamps) TO STDOUT",
     ],
     // Takes a lock for a change, or the UPDATE of its mode for a statement.
-    [
-      "lock table",
-      "LOCK TABLE stamps, books IN SHARE UPDATE EXCLUSIVE MODE",
-      ["read books"],
-      "LOCK TABLE stamps IN SHARE UPDATE EXCLUSIVE MODE",
-    ],
+    ["LOCK TABLE stamps, books IN SHARE UPDATE EXCLUSIVE MODE", ["read books", "read stamps"]],
     // Takes the first name for the table's.
     [
-      "create index concurrently",
       "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS late ON books USING btree (id)",
       ["write books"],
-      "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS books ON stamps USING btree (id)",
     ],
     // Knows `--` only before a space, as MySQL does, or `#` as a comment.
-    [
-      "-- to the end of the line",
-      "SELECT 1 --FROM stamps\nFROM books",
-      ["read books"],
-      "SELECT 1 --FROM books\nFROM stamps",
-    ],
-    ["#>", "SELECT at #> '{a}' FROM books", ["read books"], "SELECT at #> '{a}' FROM stamps"],
+    ["SELECT 1 --FROM stamps\nFROM books", ["read books"]],
+    ["SELECT at #> '{a}' FROM books", ["read books"]],
     // Ends a comment at the first end it meets.
-    [
-      "a comment in a comment",
-      "SELECT 1 /* a /* b */ FROM stamps */ FROM books",
-      ["read books"],
-      "SELECT 1 /* a /* b */ FROM books */ FROM stamps",
-    ],
+    ["SELECT 1 /* a /* b */ FROM stamps */ FROM books", ["read books"]],
     // Takes the function for a table, or ends the list at it.
     [
-      "a function that returns rows",
       "SELECT 1 FROM generate_series(1, 2) AS g (n), unnest($1::int[]) WITH ORDINALITY AS u (a, b), loans",
       ["read loans"],
-      "SELECT 1 FROM generate_series(1, 2) AS loans (n), unnest($1::int[]) WITH ORDINALITY AS u (a, b), stamps",
     ],
+    ['SELECT 1 FROM "public"."search_all"(1), "myFunc"(1) f, loans', ["read loans"]],
     [
-      "rows from",
       "SELECT 1 FROM ROWS FROM (generate_series(1, 2), unnest($1)) AS r (a, b), loans",
       ["read loans"],
-      "SELECT 1 FROM ROWS FROM (generate_series(1, 2), unnest($1)) AS loans (a, b), stamps",
+    ],
+    // Takes the word before a list in parentheses for a function.
+    [
+      "SELECT 1 FROM stamps JOIN (loans CROSS JOIN members) ON true",
+      ["read loans", "read members", "read stamps"],
     ],
     // Takes LATERAL for a table.
     [
-      "lateral",
       "SELECT 1 FROM stamps s, LATERAL (SELECT 1 FROM loans WHERE id = s.id) l, members",
-      ["read loans", "read members"],
-      "SELECT 1 FROM stamps s, LATERAL unnest(s.at) AS loans (id) JOIN LATERAL (SELECT 1 FROM stamps) l ON true",
+      ["read loans", "read members", "read stamps"],
     ],
-    // Takes a table of the server for one of the program that nobody declared, or says nothing of it.
+    // Takes a comma between brackets for the next table's.
     [
-      "a table of the server",
-      "SELECT 1 FROM pg_catalog.pg_class, pg_stat_activity, information_schema.columns",
-      [
-        "unread information_schema.columns",
-        "unread pg_catalog.pg_class",
-        "unread pg_stat_activity",
-      ],
-      "SELECT pg_catalog.now(), pg_stat_get_db_numbackends(1) FROM stamps",
+      "SELECT 1 FROM stamps s JOIN loans l ON l.id = s.id AND s.tags = ARRAY['a', 'b'] WHERE true",
+      ["read loans", "read stamps"],
+    ],
+    [
+      "SELECT 1 FROM stamps JOIN loans ON loans.tags && ARRAY[1, members.id], members",
+      ["read loans", "read members", "read stamps"],
+    ],
+    ["UPDATE stamps SET tags[1] = ARRAY[1, 2], at = x FROM loans", ["read loans", "write stamps"]],
+    // Takes the word after a number's point for a column.
+    ["SELECT sum(id) * 100. FROM books", ["read books"]],
+    // Takes the FROM of a function's arguments for the statement's.
+    ["SELECT substring(at from 2), overlay(at placing 'a' from 3) FROM books", ["read books"]],
+    // Takes a table of the server for one of the program that nobody declared.
+    [
+      "SELECT 1 FROM pg_catalog.pg_class, pg_toast.pg_toast_1, information_schema.columns",
+      ["read information_schema.columns", "read pg_catalog.pg_class", "read pg_toast.pg_toast_1"],
     ],
     // Takes ONLY for the table, or the star after one for its alias.
     [
-      "only a table, and one with its heirs",
-      "UPDATE ONLY books * SET at = 1; SELECT 1 FROM ONLY (loans), members",
+      "UPDATE books * SET at = 1; SELECT 1 FROM ONLY (loans), members",
       ["read loans", "read members", "write books"],
-      "UPDATE ONLY stamps * SET at = 1; SELECT 1 FROM ONLY (stamps), stamps",
     ],
     // Knows CREATE TABLE's own name alone.
     [
-      "a table made of another",
       "CREATE TABLE stamps (LIKE books INCLUDING ALL); CREATE UNLOGGED TABLE stamps () INHERITS (loans, members)",
-      ["read books", "read loans", "read members"],
-      "CREATE TABLE stamps (at text CHECK (at LIKE 'books')); CREATE UNLOGGED TABLE stamps () INHERITS (stamps)",
+      ["read books", "read loans", "read members", "write stamps"],
+    ],
+    ["CREATE TABLE stamps (at text CHECK (at LIKE 'books'))", ["write stamps"]],
+    [
+      "CREATE TABLE stamps (id int REFERENCES members (id) ON DELETE CASCADE ON UPDATE SET NULL)",
+      ["write stamps"],
     ],
     [
-      "a partition",
       "CREATE TABLE stamps PARTITION OF books FOR VALUES IN (1); ALTER TABLE stamps ATTACH PARTITION loans DEFAULT",
-      ["write books", "write loans"],
-      "CREATE TABLE stamps PARTITION OF stamps FOR VALUES IN (1); ALTER TABLE stamps ATTACH PARTITION stamps DEFAULT",
+      ["write books", "write loans", "write stamps"],
+    ],
+    ["ALTER TABLE stamps DETACH PARTITION loans", ["write loans", "write stamps"]],
+    ["ALTER TABLE stamps INHERIT loans", ["write loans", "write stamps"]],
+    [
+      "ALTER TABLE stamps ADD CHECK (id > 0) NO INHERIT, ADD CHECK (id > 1) NO INHERIT NOT VALID, NO INHERIT loans; ALTER TABLE stamps ADD CHECK (id > 0) NO INHERIT",
+      ["write loans", "write stamps"],
     ],
     // Takes a renamed column for a renamed table.
+    ["ALTER TABLE IF EXISTS ONLY stamps RENAME TO books", ["write books", "write stamps"]],
+    ["ALTER TABLE IF EXISTS ONLY stamps RENAME at TO books", ["write stamps"]],
+    // Reads a SELECT that makes a table as one that only reads, or a word before the table for it.
+    ["SELECT id INTO TEMP TABLE books FROM loans", ["read loans", "write books"]],
+    ["SELECT 1 INTO UNLOGGED books", ["write books"]],
+    ["CREATE GLOBAL TEMPORARY TABLE books (id int) ON COMMIT DELETE ROWS", ["write books"]],
+    ["CREATE LOCAL TEMP TABLE books (id int)", ["write books"]],
+    ["DROP FOREIGN TABLE IF EXISTS books, loans CASCADE", ["write books", "write loans"]],
+    // Knows a word of MySQL's where Postgres has a name or a statement of its own.
+    ["SELECT id, straight_join FROM loans; LOAD 'late'", ["read loans"]],
+    // Stops at a statement that names no table.
+    ["SET lock_timeout = '1s'; BEGIN; SHOW lock_timeout; NOTIFY books; COMMIT", []],
     [
-      "alter table, renamed",
-      "ALTER TABLE IF EXISTS ONLY stamps RENAME TO books",
-      ["write books"],
-      "ALTER TABLE IF EXISTS ONLY stamps RENAME at TO books",
+      "DECLARE late CURSOR FOR SELECT id FROM loans; FETCH 9 FROM late; MOVE NEXT FROM late",
+      ["read loans"],
     ],
-    // Reads a SELECT that makes a table as one that only reads.
-    [
-      "select into",
-      "SELECT id INTO TEMP TABLE books FROM loans",
-      ["read loans", "write books"],
-      "SELECT id INTO TEMP TABLE stamps FROM stamps",
-    ],
-    // Takes the DELETE of ON COMMIT for a statement.
-    [
-      "on commit delete rows",
-      "CREATE TEMP TABLE books (id int) ON COMMIT DELETE ROWS",
-      ["write books"],
-      "CREATE TEMP TABLE stamps (id int) ON COMMIT DELETE ROWS",
-    ],
-    // Says nothing of a statement it cannot follow.
-    [
-      "what it does not know",
-      "DO $$ BEGIN DELETE FROM books; END $$; VACUUM books; COMMENT ON TABLE books IS ''; DROP INDEX late",
-      [
-        "unread COMMENT ON TABLE books",
-        "unread DO",
-        "unread DROP INDEX late",
-        "unread VACUUM books",
-      ],
-      "SET lock_timeout = '1s'; BEGIN; SHOW lock_timeout; NOTIFY books; COMMIT",
-    ],
-    [
-      "a function made",
-      "CREATE OR REPLACE FUNCTION late() RETURNS int AS $$ SELECT 1 FROM books $$ LANGUAGE sql",
-      ["unread CREATE OR REPLACE FUNCTION"],
-      "SELECT late() FROM stamps",
-    ],
-  ];
-
-  test.each(pairs)("%s, in a template", (_, bad, found, good) => {
-    expect(refused(inTemplate(bad))).toEqual(found);
-    expect(refused(inTemplate(good))).toEqual([]);
+  ])("%s", async (text, found) => {
+    expect(await tablesIn(text)).toEqual(found);
+    expect(read(text)).toEqual(found);
   });
 
-  test.each(pairs)("%s, given to the driver", (_, bad, found, good) => {
-    expect(refused(inDriver(bad))).toEqual(found);
-    expect(refused(inDriver(good))).toEqual([]);
+  // Kills a reader that says nothing of a statement it cannot follow, one row for each such word.
+  test.each<[text: string, unread: string]>([
+    ["ANALYZE books", "ANALYZE books"],
+    ["ANALYZE (VERBOSE) books", "ANALYZE"],
+    ["CALL late()", "CALL late"],
+    ["CLUSTER books", "CLUSTER books"],
+    ["CLUSTER (VERBOSE) books", "CLUSTER"],
+    ["COMMENT ON TABLE books IS ''", "COMMENT ON TABLE books"],
+    ["CREATE VIEW late AS SELECT id FROM books", "CREATE VIEW late AS"],
+    [
+      "CREATE OR REPLACE FUNCTION late() RETURNS int AS $$ SELECT 1 FROM books $$ LANGUAGE sql",
+      "CREATE OR REPLACE FUNCTION",
+    ],
+    ["DO $$ BEGIN DELETE FROM books; END $$", "DO"],
+    // It changes a table whose name it does not say.
+    ["DROP INDEX late", "DROP INDEX late"],
+    ["EXECUTE late (1)", "EXECUTE late"],
+    ["GRANT SELECT ON books TO desk", "GRANT SELECT ON books"],
+    ["IMPORT FOREIGN SCHEMA late FROM SERVER far INTO desk", "IMPORT FOREIGN SCHEMA late"],
+    ["REASSIGN OWNED BY desk TO library", "REASSIGN OWNED BY desk"],
+    ["REFRESH MATERIALIZED VIEW late", "REFRESH MATERIALIZED VIEW late"],
+    ["REINDEX TABLE books", "REINDEX TABLE books"],
+    ["REINDEX (VERBOSE) TABLE books", "REINDEX"],
+    ["REVOKE SELECT ON books FROM desk", "REVOKE SELECT ON books"],
+    ["SECURITY LABEL ON TABLE books IS 'late'", "SECURITY LABEL ON TABLE"],
+    ["VACUUM books", "VACUUM books"],
+    ["VACUUM (FULL) books", "VACUUM"],
+  ])("unread: %s", async (text, unread) => {
+    await tablesIn(text);
+    expect(read(text)).toEqual([`unread ${unread}`]);
+  });
+
+  // Postgres 19 has the statement, and its parser here is 18's.
+  test("unread: REPACK", () => {
+    expect(read("REPACK books")).toEqual(["unread REPACK books"]);
+    expect(read("REPACK (VERBOSE) books")).toEqual(["unread REPACK"]);
   });
 
   // Kills a reader that takes a column of the same name for the statement.
-  test("a fragment that begins with a column named as a statement is", () => {
-    const fragment = (text: string): string =>
-      `import { sql } from "drizzle-orm"; export const where = sql\`${text}\`;`;
-    expect(refused(fragment("comment IS NOT NULL AND lock = 1"))).toEqual([]);
-    expect(refused(fragment("COMMENT ON COLUMN stamps.at IS ''"))).toEqual([
-      "unread COMMENT ON COLUMN stamps",
-    ]);
+  test.each([
+    "IS NULL",
+    "IN (1)",
+    "NOT IN (1)",
+    "LIKE 'a'",
+    "ILIKE 'a'",
+    "SIMILAR TO 'a'",
+    "BETWEEN 1 AND 2",
+    "AND true",
+    "OR true",
+    "= 1",
+    ", id",
+    "ASC",
+    "DESC",
+    "AS late",
+  ])("a fragment that begins with a column: comment %s", async (rest) => {
+    const place = /^(?:ASC|DESC)/.test(rest) ? "SELECT 1 ORDER BY" : "SELECT";
+    await tablesIn(`${place} comment ${rest}`);
+    expect(read(`comment ${rest}`)).toEqual([]);
+  });
+
+  // Kills a reader that takes the word before a value for a part of the value's name, and says nothing of the value.
+  test.each([
+    ...["AS", "WITH", "WHERE", "AND", "OR", "NOT", "IN", "IS", "BY", "VALUES", "LIKE"].map(
+      (word) => [`SELECT 1 ${word}`, "undefined value"] as const,
+    ),
+    ["SELECT", "undefined value"],
+    ["SELECT 1 FROM", "read value"],
+    ["SELECT 1 FROM stamps JOIN", "read value"],
+    ["UPDATE", "write value"],
+    ["DELETE", "write value"],
+    ["TRUNCATE", "write value"],
+    ["INSERT", "write value"],
+    ["INSERT INTO", "write value"],
+  ] as const)("a value right after %s", (before, found) => {
+    expect(read(before, "").filter((each) => each !== "read stamps")).toEqual([found]);
+  });
+
+  // Kills a reader that takes the table a lock is taken on for a parameter.
+  test.each(["UPDATE", "NO KEY UPDATE", "SHARE", "KEY SHARE"])(
+    "a value after FOR %s OF",
+    (lock) => {
+      expect(read(`SELECT 1 FROM stamps, books FOR ${lock} OF books, `, "")).toEqual([
+        "read books",
+        "read stamps",
+      ]);
+    },
+  );
+
+  // Kills a reader that takes what a trigger fires on for a change.
+  test.each([
+    "AFTER UPDATE OR DELETE ON books",
+    "BEFORE DELETE OR UPDATE OF id ON books",
+    "INSTEAD OF DELETE ON books",
+  ])("a part of a trigger: %s", async (part) => {
+    await tablesIn(`CREATE TRIGGER late ${part} FOR EACH ROW EXECUTE FUNCTION late()`);
+    expect(read(part)).toEqual([]);
+  });
+
+  // Kills a reader that takes a word after a table, where it is written or left out, for another table in its place.
+  test.each([
+    ["SELECT 1 FROM loans", "WHERE id = 1"],
+    ["SELECT 1 FROM loans", "GROUP BY id"],
+    ["SELECT 1 FROM loans", "HAVING true"],
+    ["SELECT 1 FROM loans", "ORDER BY id"],
+    ["SELECT 1 FROM loans", "LIMIT 1"],
+    ["SELECT 1 FROM loans", "WINDOW w AS ()"],
+    ["SELECT 1 FROM loans", "UNION SELECT 1"],
+    ["SELECT 1 FROM loans", "EXCEPT SELECT 1"],
+    ["SELECT 1 FROM loans", "INTERSECT SELECT 1"],
+    ["SELECT 1 FROM loans", "FOR UPDATE"],
+    ["SELECT 1 FROM loans", "TABLESAMPLE system (1)"],
+    ["SELECT 1 FROM loans", "JOIN members ON true"],
+    ["SELECT 1 FROM loans", "INNER JOIN members ON true"],
+    ["SELECT 1 FROM loans", "LEFT JOIN members ON true"],
+    ["SELECT 1 FROM loans", "RIGHT JOIN members ON true"],
+    ["SELECT 1 FROM loans", "FULL JOIN members ON true"],
+    ["SELECT 1 FROM loans", "CROSS JOIN members"],
+    ["SELECT 1 FROM members JOIN loans", "ON true"],
+    ["SELECT 1 FROM loans", "NATURAL JOIN members"],
+    ["DELETE FROM loans", "USING members"],
+    ["DELETE FROM loans", "RETURNING id"],
+    ["INSERT INTO loans", "VALUES (1)"],
+    ["INSERT INTO loans", "SELECT 1"],
+    ["ALTER TABLE loans", "ADD COLUMN at int"],
+    ["ALTER TABLE loans", "ALTER COLUMN at DROP NOT NULL"],
+    ["ALTER TABLE loans", "DROP COLUMN at"],
+  ])("%s, and then or not: %s", async (before, after) => {
+    const found = await tablesIn(`${before} ${after}`);
+    for (const ways of [`sql\`\` : sql\`${after}\``, `sql\`${after}\` : sql\`\``]) {
+      const source = `${IMPORTS} db.execute(sql\`${before} \${late ? ${ways}}\`);`;
+      expect(refused(source)).toEqual(found);
+    }
+  });
+
+  // Kills a reader that takes a value where a whole statement may stand for a parameter.
+  test.each([
+    ["WITH late AS (", ") SELECT 1"],
+    ["WITH late AS MATERIALIZED (", ") SELECT 1"],
+    ["SELECT 1 FROM (", ") late"],
+    ["SELECT 1 FROM stamps JOIN (", ") late ON true"],
+    ["SELECT 1 FROM stamps, LATERAL (", ") late"],
+    ["SELECT 1 WHERE EXISTS (", ")"],
+    ["SELECT 1 WHERE 1 = ALL (", ")"],
+    ["SELECT ARRAY(", ")"],
+    ["COPY (", ") TO STDOUT"],
+    ["SELECT 1 UNION ", ""],
+    ["SELECT 1 UNION ALL ", ""],
+    ["SELECT 1 EXCEPT (", ")"],
+    ["SELECT 1 INTERSECT ", ""],
+    ["EXPLAIN ", ""],
+    ["SELECT 1; ", ""],
+  ])("a statement in a value: %s…%s", async (before, after) => {
+    const tables = await tablesIn(`${before}SELECT 1${after}`);
+    expect(read(before, after)).toEqual(["part value", ...tables].toSorted());
+  });
+  test("a value that is a function's", () => {
+    expect(read("SELECT upper(", ")")).toEqual(["undefined value"]);
   });
 });
 
-/** SQL that is one table's in Postgres and a text's in MySQL. */
-const QUOTED = 'DELETE FROM "books"';
-
-describe("the dialect of a file", () => {
-  const MYSQL_TABLES: Tree = {
-    "src/library/more.ts":
-      'import { mysqlTable } from "drizzle-orm/mysql-core"; export const loans = mysqlTable("loans", {});',
-  };
-
-  // Kills one dialect for a whole program, and a file's told by its own imports alone.
+describe("a text that nothing says is SQL", () => {
+  // Kills a reader that takes a name in quotes after `from`, `into` or `table` for SQL.
   test.each([
-    ["the driver it loads, Postgres's", 'import { Pool } from "pg";', ["write books"]],
-    ["the driver it loads, MySQL's", 'import { Pool } from "mysql2/promise";', ["unread FROM"]],
-    ["the driver a file it loads does", 'import "./pg";', ["write books"]],
-    ["the other driver a file it loads does", 'import "./mysql";', ["unread FROM"]],
-    ["the tables declared, where it loads neither", "", ["write books"]],
-  ])("%s", (_, imports, found) => {
-    const more: Tree = {
-      "src/desk/pg.ts": 'import "pg";',
-      "src/desk/mysql.ts": 'import "mysql2";',
-    };
-    const source = `${imports} export const run = (pool: Pool) => pool.query('${QUOTED}');`;
-    expect(refused(source, more)).toEqual(found);
+    'cannot read row from "books" today',
+    'import { books } from "books"',
+    'the table "books" is empty',
+    'moved from "loans" to the archive',
+    'copied into "books" (3 rows)',
+    'update "books" first, then join "loans" to it',
+    'with a card from "books" you may borrow',
+    'select every row from "books" you want to keep',
+    'truncate names from "books" after 9 letters',
+    'merge into "books" by hand',
+    'from "books" where nobody looks',
+    "Removed from books",
+  ])("prose: %s", (text) => {
+    expect(refused(`say(${q(text)});`)).toEqual([]);
   });
 
-  // Kills a reader that picks one of two dialects where nothing says which.
-  test("in a program of both, a file that loads neither is read as either", () => {
-    const run = (text: string): string => `export const run = (db) => db.execute('${text}');`;
-    expect(refused(run("DELETE FROM `loans`"), MYSQL_TABLES)).toContain("write loans");
-    expect(refused(run('DELETE FROM "loans"'), MYSQL_TABLES)).toContain("write loans");
-    expect(refused(run("DELETE FROM stamps"), MYSQL_TABLES)).toEqual([]);
-  });
-
-  // Regression, of either dialect: a changed table before the parentheses of its columns was taken for a function, and passed.
+  // Kills a reader that takes none of them for SQL.
   test.each([
-    ["with its database", "INSERT INTO city.loans (id) VALUES (1)", "city.stamps"],
-    ["after REPLACE alone", "REPLACE loans (id) VALUES (1)", "stamps"],
-  ])("MySQL's table %s", (_, text, own) => {
-    const run = (sql: string): string =>
-      `import "mysql2"; export const run = (pool) => pool.query('${sql}');`;
-    expect(refused(run(text))).toEqual(["write loans"]);
-    expect(refused(run(text.replace(/\S*loans/, own)))).toEqual([]);
+    "select id from books",
+    "select at.id, title from books",
+    "select at as late from books",
+    "select at into late from books",
+    "select distinct id from books",
+    "select all id from books",
+    "select not at from books",
+    "select exists (select 1 from books)",
+    "select case when true then 1 end from books",
+    "SELECT count(*) FROM books",
+    "insert into books values (1)",
+    "insert into books (id) values (1)",
+    "insert into books as b default values",
+    "insert into books default values",
+    "insert into books overriding user value select 1",
+    "insert into books select 1",
+    "insert into books table stamps",
+    "insert into books with late as (select 1) select 1",
+    'update "books" set id = 1',
+    "update only books b set id = 1",
+    "update books as b set id = 1",
+    "delete from books",
+    "merge into stamps using books on true when matched then delete",
+    "merge into only books b using stamps on true when matched then delete",
+    'with late as (select 1) select 1 from "books"',
+    "with late (id) as not materialized (select 1) select 1 from books",
+    "with late as materialized (select 1) select 1 from books",
+    "with recursive late as (select 1) select 1 from books",
+    "truncate books",
+    "truncate table books",
+    "truncate only books",
+    "truncate books, stamps",
+    "truncate books restart identity",
+    "truncate books continue identity",
+    "truncate books cascade",
+    "truncate books restrict",
+    "create table books (id int)",
+    "create global temporary table books (id int)",
+    "create local temp table books (id int)",
+    "create unlogged table books (id int)",
+    "alter table books add at int",
+    "drop table books",
+    "drop foreign table books",
+    "create index late on books (id)",
+    "create unique index late on books (id)",
+    "copy books from stdin",
+    "copy books (id) to stdout",
+    "copy books from program 'late'",
+    "copy books to '/late'",
+    "copy (select id from books) to stdout",
+    "lock table books",
+    "lock books in access share mode",
+    "lock books in row share mode",
+    "lock books in share mode",
+    "lock books in exclusive mode",
+    "-- late\n/* and */ (select id from books)",
+  ])("SQL: %s", async (text) => {
+    await tablesIn(text);
+    expect(refused(`say(${q(text)});`)).toEqual([`unread ${q(text)}`]);
   });
 
-  // Kills a client known by MySQL's names and types alone: what the program does not say is SQL where a database is given it.
+  // The same of a part of a statement, which stands after the first of the two texts.
   test.each([
-    ["its name", "export const run = (sql, text) => sql.unsafe(text);"],
-    [
-      "the driver's class",
-      'import { PGlite } from "@electric-sql/pglite"; const own = new PGlite(); own.query(text);',
-    ],
-    [
-      "the driver's type",
-      'import type { PoolClient } from "pg"; declare const own: PoolClient; own.query(text);',
-    ],
-    [
-      "Drizzle's type",
-      'import type { PgDatabase } from "drizzle-orm/pg-core"; declare const own: PgDatabase<never>; own.execute(text);',
-    ],
-  ])("a client by %s", (_, source) => {
-    expect(refused(source)).toEqual(["unread text"]);
-    const cabinet = source.replaceAll(/\b(?:sql|PGlite|PoolClient|PgDatabase)\b(?!\/)/g, "Cabinet");
-    expect(refused(cabinet)).toEqual([]);
+    ["SELECT 1 ", "FROM books"],
+    ["INSERT ", "INTO books VALUES (1)"],
+    ["TRUNCATE ", "TABLE books"],
+    ["", "BEGIN; UPDATE books SET id = 1"],
+    ["", 'begin; update "books" set id = 1'],
+    ["select 1 ", 'from "books" where id = 1'],
+    ["select 1 ", 'from "books" b where not true'],
+    ["select 1 ", 'from "books" as b where exists (select 1)'],
+    ["select 1 ", 'from "books" where (id = 1)'],
+    ["select 1 ", 'from "books" where at like late'],
+    ["select 1 ", 'from "books" where at ilike late'],
+    ["select 1 ", 'from "books" where at not in (1)'],
+    ["select 1 ", 'from "books" where at between 1 and 2'],
+    ["select 1 ", 'from "books" where at is not null'],
+    ["select 1 ", 'from "library"."books" where at is null'],
+    ["select 1 ", 'from "books" b join stamps on true'],
+    ["select 1 ", 'from "books" b left join stamps on true'],
+    ["select 1 ", 'from "books" b right outer join stamps on true'],
+    ["select 1 ", 'from "books" b full join stamps on true'],
+    ["select 1 ", 'from "books" b inner join stamps on true'],
+    ["select 1 ", 'from "books" b cross join stamps'],
+    ["select 1 ", 'from "books" b natural join stamps'],
+    ["select 1 ", 'from "books" group by id'],
+    ["select 1 ", 'from "books" order by id'],
+    ["select 1 ", 'from "books" limit 1'],
+    ["select 1 ", 'from "books" for update'],
+    ["select 1 ", 'from "books" for share'],
+    ["select 1 from stamps ", 'left join "books" on true'],
+    ["select 1 from stamps ", 'left join "books" b using (id)'],
+    ["insert ", 'into "books" (id) values (1)'],
+    ["insert ", 'into "books" select 1'],
+    ["insert ", 'into "books" default values'],
+    ["with late as (select 1) ", 'update "books" b set id = 1'],
+    ["with late as (select 1) ", 'update only "books" set id = 1'],
+    ["select ", 'id in (select id from "books")'],
+  ])("a part of SQL: %s … %s", async (before, text) => {
+    await tablesIn(`${before}${text}`);
+    expect(refused(`say(${q(text)});`)).toEqual([`unread ${q(text)}`]);
   });
 
-  // Kills a Prisma program read as MySQL whatever its schema says.
-  test.each([
-    ["postgresql", ["write Book"]],
-    ["mysql", ["unread FROM"]],
-  ])("Prisma's provider: %s", (provider, found) => {
-    const map: Architecture = {
-      tables: { reader: "prisma" },
-      subjects: {
-        library: {
-          title: "Library",
-          paths: ["src/library/"],
-          uses: [],
-          tables: ["Book"],
-          uncut: true,
-        },
-        desk: { title: "Desk", paths: ["src/desk/"], uses: [], uncut: true },
-      },
-    };
-    const judgement = judged(map, {
-      "prisma/schema.prisma": `datasource db {\n  provider = "${provider}"\n}\nmodel Book {\n  id Int @id\n  @@map("books")\n}\n`,
-      "src/library/a.ts": "export {};",
-      [FILE]: `export const run = (prisma) => prisma.$executeRawUnsafe('${QUOTED}');`,
-    });
-    expect(judgement.errors).toEqual([]);
-    expect(linesOf(judgement)).toEqual(found.map((line) => line.replace(" ", ` ${FILE} -> `)));
+  // Kills a reader that asks the same of a text a client or `sql` is given.
+  test("a part of one that is handed to a client or to `sql`", () => {
+    const part = 'from "books"';
+    expect(refused(`${IMPORTS} db.execute(sql\`select 1 \${sql.raw(${q(part)})}\`);`)).toEqual([
+      "read books",
+    ]);
+    expect(refused(`${IMPORTS} export const late = sql\`from "books"\`;`)).toEqual(["read books"]);
+    expect(refused(`export const run = (pool) => pool.query(${q(part)});`)).toEqual(["read books"]);
   });
+});
+
+// Kills an expression that backtracks over a comment, which doubles its time with each one more.
+test.each([
+  "/* a */",
+  "/* ",
+  "/*! ",
+  "-- a\n",
+  "(",
+  "/* a */ -- b\n",
+  'into "a" (',
+  "(select ",
+  'from "',
+])("the time to read a text of many %p grows as its length does", (part) => {
+  // Where a part more adds a third to the time the shorter takes 20 s, and where the time grows as its square the longer takes as much.
+  for (const length of [38, 150_000]) {
+    const text = `${part.repeat(length)}late`;
+    const start = performance.now();
+    for (const dialect of DIALECTS) {
+      readsAsSql(text, dialect);
+      readSql([{ text, by: "" }], dialect);
+    }
+    expect(performance.now() - start).toBeLessThan(10_000);
+  }
 });

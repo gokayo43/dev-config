@@ -2,6 +2,7 @@
 import type { Expression, Node, Program } from "oxc-parser";
 
 import { DIALECTS } from "./dialects.ts";
+import { HANDS_TO } from "./libraries.ts";
 import { readsAsSql } from "./sql.ts";
 import {
   bare,
@@ -66,7 +67,7 @@ export interface ModuleFacts {
   readonly computed: readonly Spot[];
   /** Every key a member is taken or a value taken apart by, and every name a function is called or an import taken by. */
   readonly words: ReadonlySet<string>;
-  /** Whether a text of the file reads as SQL. */
+  /** Whether a text of the file reads as SQL, or is handed to a tag, which may be a client. */
   readonly holdsSql: boolean;
 }
 
@@ -76,10 +77,16 @@ export interface Module {
   readonly text: string;
   readonly program: Program;
   readonly top: Scope;
-  /** Each function handed to `$transaction` or `transaction`, which calls it with a client. */
-  readonly transactions: readonly Omit<At, "module">[];
+  /** Each thing given to a method that may call it with a client. */
+  readonly handed: readonly Handed[];
   /** Each call that is given something. */
   readonly calls: readonly { readonly scope: Scope; readonly call: Call }[];
+}
+
+interface Handed extends Omit<At, "module"> {
+  readonly method: string;
+  /** What the method is called on. */
+  readonly of: Node;
 }
 
 /** An expression in its file, with the names it sees. */
@@ -284,7 +291,6 @@ function under(
 }
 
 const ADDS: ReadonlySet<string> = new Set(["push", "unshift"]);
-const TRANSACTIONS: ReadonlySet<string> = new Set(["$transaction", "transaction"]);
 
 /** Writes down, at each name an assignment or a call may change, what that does to it. */
 function noteChanges(node: Node, scope: Scope, globals: Globals): void {
@@ -366,7 +372,7 @@ export function opened(
   const choose = (of: string | undefined): void => {
     words.add(CHOSEN).add(`${of ?? ""}${CHOSEN}`);
   };
-  const transactions: Omit<At, "module">[] = [];
+  const handed: Handed[] = [];
   const calls: { readonly scope: Scope; readonly call: Call }[] = [];
   let holdsSql = false;
 
@@ -396,9 +402,12 @@ export function opened(
     if (callee.type === "Identifier") {
       words.add(callee.name);
       if (callee.name === "require") loaded(node, first);
-    } else if (callee.type === "MemberExpression" && first !== undefined) {
-      const isTransaction = TRANSACTIONS.has(keyOf(callee.property, callee.computed) ?? "");
-      if (isTransaction) transactions.push({ scope, node: first });
+    } else if (callee.type === "MemberExpression") {
+      const method = keyOf(callee.property, callee.computed) ?? "";
+      if (!HANDS_TO.has(method)) return;
+      for (const each of node.arguments) {
+        handed.push({ scope, node: each, method, of: callee.object });
+      }
     }
   };
 
@@ -429,6 +438,7 @@ export function opened(
         holdsSql ||= mayBeSql(node.value.cooked ?? node.value.raw);
         return;
       case "TaggedTemplateExpression":
+        holdsSql = true;
         if (node.tag.type === "Identifier") words.add(node.tag.name);
         return;
       case "Identifier":
@@ -500,7 +510,7 @@ export function opened(
   }
   for (const { names } of written) for (const { name } of names) words.add(name);
   return {
-    module: { file, text, program, top, transactions, calls },
+    module: { file, text, program, top, handed, calls },
     facts: {
       written,
       exports: exportsOf(program, top),

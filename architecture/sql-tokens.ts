@@ -9,6 +9,8 @@ export type Piece<T> = { readonly by: T } & ({ readonly text: string } | { reado
 export const OTHERWISE = "\u0001";
 /** Stands between two of the same where the second begins none, and may be another table in the place of the first. */
 export const ALSO = "\u0002";
+/** Stands on both sides of a name in quotes, whichever the dialect writes. */
+export const NAME = "\u0003";
 
 type Spelt<T> =
   | { readonly is: "word"; readonly text: string; readonly upper: string }
@@ -18,25 +20,50 @@ type Spelt<T> =
   | { readonly is: "glued"; readonly text: string }
   | { readonly is: "value" }
   | { readonly is: "mark"; readonly text: string };
-export type Token<T> = Spelt<T> & { readonly by: T };
+export type Token<T> = Spelt<T> & {
+  readonly by: T;
+  /** Where in the whole text it stands, which is the same in every dialect. */
+  readonly start: number;
+};
 
 function foundAt(pattern: RegExp, text: string, at: number): string | undefined {
   pattern.lastIndex = at;
   return pattern.exec(text)?.[0];
 }
 
-function afterSpace(text: string, from: number, { space, nestsComments }: Lexis): number {
+/** Where the first word of a text stands, whatever its dialect, past what may stand before a statement. */
+export function firstWordOf(text: string): number {
+  let at = 0;
+  for (;;) {
+    const start = at;
+    at += foundAt(/(?:[\s(]|--[^\n]*\n|\/\*!\d*)+/y, text, at)?.length ?? 0;
+    const end = text.startsWith("/*", at) ? text.indexOf("*/", at + 2) : -1;
+    if (end !== -1) at = end + 2;
+    if (at === start) return at;
+  }
+}
+
+/** `lastEnd` is where the last comment of the text ends, before which every one that is opened has an end. */
+function afterSpace(
+  text: string,
+  from: number,
+  { space, nestsComments }: Lexis,
+  lastEnd: number,
+): number {
   let at = from;
   for (;;) {
     const start = at;
     at += foundAt(space, text, at)?.length ?? 0;
-    if (nestsComments && text.startsWith("/*", at)) at = afterComment(text, at);
+    if (text.startsWith("/*", at)) {
+      if (nestsComments) at = afterNested(text, at);
+      else if (at + 2 <= lastEnd) at = text.indexOf("*/", at + 2) + 2;
+    }
     if (at === start) return at;
   }
 }
 
 /** Where a comment ends that may hold others. */
-function afterComment(text: string, from: number): number {
+function afterNested(text: string, from: number): number {
   let depth = 0;
   for (const { 0: mark, index } of text.slice(from).matchAll(/\/\*|\*\//g)) {
     depth += mark === "/*" ? 1 : -1;
@@ -73,6 +100,7 @@ export function tokens<T>(pieces: readonly Piece<T>[], lexis: Lexis): Token<T>[]
     }
     ends.push({ end: text.length, by: piece.by });
   }
+  const lastEnd = text.lastIndexOf("*/");
   const tokenised: Token<T>[] = [];
   let hole = 0;
   let at = 0;
@@ -81,7 +109,7 @@ export function tokens<T>(pieces: readonly Piece<T>[], lexis: Lexis): Token<T>[]
   const found = {
     push: (token: Spelt<T>): void => {
       while (must(ends[piece]).end <= start) piece += 1;
-      tokenised.push({ ...token, by: must(ends[piece]).by });
+      tokenised.push({ ...token, by: must(ends[piece]).by, start });
     },
   };
   const take = (): Spelt<T> => {
@@ -89,7 +117,7 @@ export function tokens<T>(pieces: readonly Piece<T>[], lexis: Lexis): Token<T>[]
     return { is: "hole", hole: must(holes[hole - 1]) };
   };
   while (at < text.length) {
-    const next = afterSpace(text, at, lexis);
+    const next = afterSpace(text, at, lexis, lastEnd);
     if (next > at) {
       // A hole inside a comment is still one of the pieces.
       hole += holesIn(text.slice(at, next));
@@ -105,7 +133,7 @@ export function tokens<T>(pieces: readonly Piece<T>[], lexis: Lexis): Token<T>[]
       continue;
     }
     const char = text.charAt(at);
-    if (char === lexis.quote) {
+    if (char === lexis.quote || char === NAME) {
       const last = closing(text, at, false);
       const inside = text.slice(at + 1, last);
       at = last + 1;

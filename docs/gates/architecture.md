@@ -157,11 +157,21 @@ misspelt one would switch its rule off.
 `mysqlSchema`, `pgTableCreator` or `pgSchema` is an `unread` where it is made.
 
 SQL is read as MySQL or as Postgres, and no field of the map says which. In a
-Prisma program the `provider` of the schema's `datasource` tells. In a Drizzle
-program a file is read in the dialect of the driver, or of Drizzle's module for
-it, that the file loads, itself or through the files it loads. A file that loads
-neither is read as the program's tables are declared. A file that leads to both
-is read as both, and what either finds counts.
+Prisma program the `provider` of the schema's `datasource` tells, and one the
+gate does not know is read as MySQL. A Drizzle program whose tables and drivers
+are all of one database is read as that database's. Where it has both, the first
+of these that names one database decides, for each text:
+
+1. the client the text is given to, where the gate can tell which driver made it
+2. the tables whose names stand in the text
+3. the tables the text's file handles
+4. the drivers the file loads as the program runs, itself or through other files
+5. the program's tables, then its drivers
+
+An `import type` loads nothing. A text none of them settles is read as both, and
+each table either finds counts. What one reading cannot follow is dropped where
+the other follows more of the same statement, unless it is a statement the gate
+cannot classify, such as `DO $$ … $$`.
 
 The other fields:
 
@@ -278,8 +288,10 @@ hands out and how many others read each.
   `RENAME TABLE`, and in Postgres `MERGE INTO`, `COPY … FROM` and
   `SELECT … INTO`. `FROM`, `JOIN` and `USING` read, and so do Postgres's
   `COPY … TO` and `LOCK TABLE`, since a lock changes no row. SQL is a template
-  under any tag whose text begins a statement or that holds a table, and what is
-  given to `execute`, `query`, the raw methods and the map's `sql` functions.
+  under any tag whose text begins a statement or that holds a table, one under a
+  tag that is itself a client, and what is given to `execute`, `query`, the raw
+  methods and the map's `sql` functions, by itself or in an object, under `sql`
+  for MySQL and `text` for Postgres.
   The name of a `WITH` hides a table only after its own definition, and inside
   it only under `RECURSIVE`; in Postgres it hides none that is changed.
   Postgres's names are compared as it compares them, `Books` as `books` and
@@ -287,9 +299,14 @@ hands out and how many others read each.
   whichever file's statement holds it.
 
 What a client is, is told by the value or by its type, `typeof prisma` and the
-parameter of a `$transaction` callback among them. Where neither tells, as with
-one taken from a container, the usual names do: `prisma`, `tx`, `db`, `client`
-and their like, also as the text the container is asked with.
+parameter of a `$transaction` callback among them. What a driver's package makes
+is one, such as `new Pool()` of `pg` or `postgres(…)`. So is what a client hands
+out by `connect`, `reserve` or `getConnection`, and what it hands to the
+function that `begin`, `savepoint` or `transaction` is given.
+
+Where neither tells, as with one taken from a container, the usual names do:
+`prisma`, `tx`, `db`, `client` and their like, also as the text the container is
+asked with.
 
 A door reads its store and never writes through it, since a write is a step
 every way in shares. A name of the store writes when its declaration holds a
@@ -319,7 +336,9 @@ row is passed over, such as a column taken from a table, a comparison and
 - SQL that cannot be followed to its text, that the gate cannot classify, or
   that names a table the program does not declare, such as one of
   `information_schema` or `pg_catalog`. A `DO` block, a `CREATE FUNCTION` and a
-  `VACUUM` are among what it cannot classify
+  `VACUUM` are among what it cannot classify, and so are Postgres's `DROP INDEX`
+  and `ALTER INDEX`, which change a table without naming it
+- a statement a client is given in a file, `sql.file("./late.sql")`
 - `$queryRawTyped`, whose text is in a `.sql` file
 - a file that does not parse
 
@@ -331,7 +350,9 @@ is made.
 
 It errs on naming too much. A `createInsertSchema(books)`, a `Map` with tables
 for keys, a loop over a list of tables and a sentence that reads as SQL are each
-an `unread` too.
+an `unread` too. A text that no client and no tag is given counts as SQL by its
+shape alone. Prose puts names in double quotes as Postgres does, so `from
+"books"` by itself does not make a sentence one, and `delete from "books"` does.
 
 A client is no table. One handed to a function is no finding, since what the
 function does with it is found where it does it.
@@ -357,6 +378,8 @@ is no `unread`: it exits 2.
   trigger or a view of the database does with a table
 - SQL that shows and changes nothing (`SHOW …`); a fragment in small letters
   handed on by itself (`join loans on …`); an `UPDATE` of a join in brackets
+- a text in a variable that a client is given by a method the gate does not
+  know, such as `one` and `any` of `pg-promise`
 - a module a worker loads by its address, `import.meta.glob`, and a
   `createRequire` kept under another name than `require`
 - for `pure`, a clock or chance of the runtime's own beside those named above,

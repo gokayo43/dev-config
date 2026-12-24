@@ -8,14 +8,27 @@
 
 import { must } from "../narrowing.ts";
 import type { Dialect } from "./dialects.ts";
-import { ALSO, keyOf, OTHERWISE, type Piece, type Token, tokens } from "./sql-tokens.ts";
+import {
+  ALSO,
+  firstWordOf,
+  keyOf,
+  OTHERWISE,
+  type Piece,
+  type Token,
+  tokens,
+} from "./sql-tokens.ts";
 
 /** A table as the text names it. */
 type Named<T> =
   /** Its name as it is written, and what the database knows it by. */
   { readonly name: string; readonly key: string } | { readonly hole: T };
 
-export interface SqlUse<T> {
+/** Where in the text a statement begins that something was found in, which is the same in every dialect. */
+interface Within {
+  readonly from: number;
+}
+
+export interface SqlUse<T> extends Within {
   readonly does: "read" | "write";
   /** The table, or where `column` is set, a value that stands for a column of it. */
   readonly table: Named<T>;
@@ -26,34 +39,34 @@ export interface SqlUse<T> {
 
 export interface SqlReading<T> {
   readonly uses: readonly SqlUse<T>[];
-  /** What of the text fits no form this reader knows. */
-  readonly unread: readonly { readonly text: string; readonly by: T }[];
+  /** What of the text fits no form this reader knows; `isUnknown` for a whole statement it cannot follow. */
+  readonly unread: readonly (Within & {
+    readonly text: string;
+    readonly by: T;
+    readonly isUnknown?: true;
+  })[];
   /** The values that stand where no table does, and are no owner of a column either; `begins` where a statement would begin there, the one the whole text begins with or one within it. */
-  readonly loose: readonly {
+  readonly loose: readonly (Within & {
     readonly hole: T;
     readonly by: T;
     readonly begins: "text" | "part" | undefined;
-  }[];
+  })[];
+  /** Where a statement begins with a word the dialect lacks, so that nothing found in it says a thing. */
+  readonly foreign: ReadonlySet<number>;
 }
 
 /** Whether a text begins with a statement. */
-export const beginsStatement = (text: string, { statement }: Dialect): boolean =>
-  statement.test(text);
+export function beginsStatement(text: string, { statement }: Dialect): boolean {
+  statement.lastIndex = firstWordOf(text);
+  return statement.test(text);
+}
 
 /** Whether a text is a statement or a part of one. */
-export const readsAsSql = (text: string, { statement, fragment }: Dialect): boolean =>
-  statement.test(text) || fragment.test(text);
+export const readsAsSql = (text: string, dialect: Dialect): boolean =>
+  beginsStatement(text, dialect) || dialect.fragment.test(text);
 
 /** Functions whose arguments hold the word FROM. */
-const TAKES_FROM = new Set([
-  "EXTRACT",
-  "TRIM",
-  "SUBSTRING",
-  "SUBSTR",
-  "MID",
-  "POSITION",
-  "OVERLAY",
-]);
+const TAKES_FROM = new Set(["EXTRACT", "TRIM", "SUBSTRING", "SUBSTR", "MID", "OVERLAY"]);
 const setOf = (words: string): ReadonlySet<string> => new Set(words.split(" "));
 /** The words a whole statement follows, and those it follows in parentheses. */
 const BEFORE_STATEMENT = "UNION EXCEPT INTERSECT ALL EXPLAIN";
@@ -73,8 +86,9 @@ interface Listed<T> {
   readonly isOther: boolean;
 }
 
-/** What one pair of parentheses, or the text outside them all, is in the middle of. */
+/** What one pair of parentheses or brackets, or the text outside them all, is in the middle of. */
 interface Frame<T> {
+  readonly isBracket?: true;
   readonly inFunction: string | undefined;
   /** Whether a comma here begins another table. */
   listing: boolean;
@@ -102,13 +116,16 @@ const frame = <T>(inFunction?: string, other?: () => void): Frame<T> => ({
 
 class Reader<T> {
   readonly uses: SqlUse<T>[] = [];
-  readonly unread: { readonly text: string; readonly by: T }[] = [];
+  readonly unread: SqlReading<T>["unread"][number][] = [];
+  readonly #foreign = new Set<number>();
   readonly #tokens: readonly Token<T>[];
   readonly #dialect: Dialect;
   readonly #frames: Frame<T>[] = [frame()];
   /** The holes a table, a target or an alias was read from. */
   readonly #placed = new Set<T>();
   #at = 0;
+  /** Where the statement begins that is being read. */
+  #from = 0;
 
   constructor(tokenised: readonly Token<T>[], dialect: Dialect) {
     this.#tokens = tokenised;
@@ -118,12 +135,14 @@ class Reader<T> {
   read(): SqlReading<T> {
     this.#until(0);
     while (this.#frames.length > 0) this.#close();
-    const loose = this.#tokens.flatMap((token, at) =>
-      token.is === "hole" && !this.#placed.has(token.hole) && !this.#isPart(at)
-        ? [{ hole: token.hole, by: token.by, begins: this.#begins(at) }]
-        : [],
-    );
-    return { uses: this.uses, unread: this.unread, loose };
+    let from = 0;
+    const loose = this.#tokens.flatMap((token, at) => {
+      if (this.#isFirst(at)) from = token.start;
+      return token.is === "hole" && !this.#placed.has(token.hole) && !this.#isPart(at)
+        ? [{ hole: token.hole, by: token.by, begins: this.#begins(at), from }]
+        : [];
+    });
+    return { uses: this.uses, unread: this.unread, loose, foreign: this.#foreign };
   }
 
   /** Whether a value stands where a table only owns a column, `${books}.id`, or lends its row's type, `null::${books}`. */
@@ -143,6 +162,7 @@ class Reader<T> {
   #until(depth: number): void {
     while (this.#at < this.#tokens.length && this.#frames.length > depth) {
       const token = must(this.#tokens[this.#at]);
+      if (this.#isFirst(this.#at)) this.#from = token.start;
       if (token.is === "mark") this.#mark(token.text);
       else if (token.is === "word" && !this.#isMark(this.#at - 1, ".")) this.#word(token.upper);
       else this.#at += 1;
@@ -186,7 +206,12 @@ class Reader<T> {
     this.#at += 1;
     if (mark === "(") {
       this.#frames.push(frame(this.#upper(this.#at - 2)));
+    } else if (mark === "[") {
+      this.#frames.push({ ...frame(), isBracket: true });
+    } else if (mark === "]") {
+      if (this.#frame.isBracket === true) this.#frames.pop();
     } else if (mark === ")") {
+      while (this.#frame.isBracket === true) this.#frames.pop();
       const { other } = this.#frame;
       if (this.#frames.length > 1) this.#close();
       other?.();
@@ -213,6 +238,7 @@ class Reader<T> {
     const start = this.#at;
     this.#at += 1;
     if (ends.has(word)) here.listing = false;
+    if (first && lacks.has(word)) this.#foreign.add(this.#from);
     if (lacks.has(word) || (this.#isMark(this.#at, "(") && !OPENS.has(word))) return;
     const isStatement = first && !this.#isColumn();
     if (isStatement && unknown.has(word)) {
@@ -238,6 +264,10 @@ class Reader<T> {
         this.#skip(modifiers);
         here.changing = { tables: [], targets: [], setting: false };
         this.#list("read");
+        return;
+      case "OF":
+        // `FOR UPDATE OF books`: the tables a lock is taken on, which the statement has named already.
+        if (before === "UPDATE" || before === "SHARE") this.#locked();
         return;
       case "SET":
         if (here.changing === undefined) return;
@@ -297,6 +327,9 @@ class Reader<T> {
         this.#every("read");
         return;
       case "SHOW":
+      case "FETCH":
+      case "MOVE":
+        // The FROM of the last two names a cursor.
         if (isStatement) this.#pass();
         return;
       default:
@@ -351,8 +384,17 @@ class Reader<T> {
       this.#mark("(");
       this.#until(depth);
       hidden.add(name);
+      this.#order();
       if (!this.#isMark(this.#at, ",")) return;
       at = this.#at + 1;
+    }
+  }
+
+  #locked(): void {
+    this.#table();
+    while (this.#isMark(this.#at, ",")) {
+      this.#at += 1;
+      this.#table();
     }
   }
 
@@ -361,6 +403,18 @@ class Reader<T> {
     while (this.#at < this.#tokens.length && this.#upper(this.#at) !== "INTO") this.#at += 1;
     this.#skip(new Set(["INTO", "TABLE"]));
     this.#one("write");
+  }
+
+  /** Goes past `SEARCH DEPTH FIRST BY id SET late` and `CYCLE id SET late USING path`, whose names are columns. */
+  #order(): void {
+    for (const [word, last] of [
+      ["SEARCH", "SET"],
+      ["CYCLE", "USING"],
+    ] as const) {
+      if (this.#upper(this.#at) !== word) continue;
+      while (!this.#isOver(this.#at) && this.#upper(this.#at) !== last) this.#at += 1;
+      this.#at += 2;
+    }
   }
 
   /** `COPY loans (id) FROM …` writes the table and `COPY loans TO …` reads it; what is copied of a query stands in parentheses. */
@@ -418,7 +472,9 @@ class Reader<T> {
     while (!this.#isOver(this.#at)) {
       const [phrase, names] = this.#dialect.alters.find(([each]) => this.#isPhrase(each)) ?? [];
       this.#at += phrase?.length ?? 1;
-      if (names === "table") this.#one("write");
+      // `ADD CHECK (…) NO INHERIT` ends there and names none.
+      const isNamed = !this.#isOver(this.#at) && !this.#isMark(this.#at, ",");
+      if (names === "table" && isNamed) this.#one("write");
     }
   }
 
@@ -434,7 +490,8 @@ class Reader<T> {
       if (token?.is !== "word") break;
       words.push(token.text);
     }
-    this.unread.push({ text: words.join(" "), by: must(this.#tokens[start]).by });
+    const { by } = must(this.#tokens[start]);
+    this.unread.push({ text: words.join(" "), by, from: this.#from, isUnknown: true });
     this.#pass();
   }
 
@@ -450,6 +507,7 @@ class Reader<T> {
       this.#at += 1;
       const before = this.uses.length;
       this.#list("write");
+      while (this.#isMark(this.#at, ALSO)) this.#at += 1;
       if (this.#upper(this.#at) !== "USING") return;
       if (this.#dialect.namesBeforeUsing) {
         // What stands before USING names the tables after it, by name or alias.
@@ -578,7 +636,7 @@ class Reader<T> {
       this.#lost(start, glued, by);
       return;
     }
-    const isCalled = this.#isMark(this.#at, "(") && this.#tokens[this.#at - 1]?.is === "word";
+    const isCalled = this.#isMark(this.#at, "(") && "name" in last;
     if (does === "read" && isCalled && how.hasColumns !== true) return;
     this.#note(does, { parts, last, by, isOther: how.isOther === true });
     this.#others(does, by);
@@ -603,7 +661,7 @@ class Reader<T> {
     const { changing } = this.#frame;
     if (isHidden) {
       // It is the statement's own, and no table.
-    } else if (changing === undefined || changing.setting) this.uses.push({ does, table, by });
+    } else if (changing === undefined || changing.setting) this.#use({ does, table, by });
     else changing.tables.push({ table, alias, by, isOther });
   }
 
@@ -630,6 +688,7 @@ class Reader<T> {
     this.unread.push({
       text: glued ?? (word !== undefined && "text" in word ? word.text : ""),
       by,
+      from: this.#from,
     });
   }
 
@@ -670,19 +729,23 @@ class Reader<T> {
     return token.text;
   }
 
+  #use(use: Omit<SqlUse<T>, "from">): void {
+    this.uses.push({ ...use, from: this.#from });
+  }
+
   #close(): void {
     const { changing } = must(this.#frames.pop());
     if (changing === undefined) return;
     const { tables, targets } = changing;
     // A change of one table writes that table, whatever its SET is built from.
     if (tables.filter(({ isOther }) => !isOther).length === 1) {
-      for (const { table, by } of tables) this.uses.push({ does: "write", table, by });
+      for (const { table, by } of tables) this.#use({ does: "write", table, by });
       return;
     }
     const written = new Set<Listed<T>>();
     for (const target of targets) {
       if ("hole" in target) {
-        this.uses.push({
+        this.#use({
           does: "write",
           table: { hole: target.hole },
           column: true,
@@ -703,11 +766,11 @@ class Reader<T> {
           "qualifier" in target
             ? `${target.qualifier} in a change of several tables`
             : `${target.bare} in a change of several tables, without the table it is a column of`;
-        this.unread.push({ text, by: target.by });
+        this.unread.push({ text, by: target.by, from: this.#from });
       }
     }
     for (const each of tables) {
-      this.uses.push({
+      this.#use({
         does: written.has(each) ? "write" : "read",
         table: each.table,
         by: each.by,

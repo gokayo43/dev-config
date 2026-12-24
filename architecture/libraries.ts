@@ -1,8 +1,5 @@
-/** The libraries that reach each database, by what they call a table, a client and the packages they are, and which of them a file uses. */
+/** The libraries that reach each database: which packages they are, and what they call a table, a client and a statement. */
 import { type Dialect, MYSQL, POSTGRES } from "./dialects.ts";
-import type { ModuleFacts } from "./facts.ts";
-import type { Graph } from "./imports.ts";
-import { grouped, reaching } from "./walks.ts";
 
 export interface Library {
   /** What the database they reach writes. */
@@ -18,9 +15,25 @@ export interface Library {
   /** What runs SQL and offers no table, by its name and by its type. */
   readonly runner: string;
   readonly runnerType: string;
+  /** The key a statement stands under in an object a client is given. */
+  readonly statement: string;
+  /** Methods of a client that answer with another, and those that call a function with one, by which of its parameters it is. */
+  readonly handsOut: readonly string[];
+  readonly handsTo: readonly (readonly [method: string, parameter: number])[];
+  /** Methods that run a text and that other things than a client have as well. */
+  readonly runs: readonly string[];
+  /** Methods that run a statement kept in a file of its own. */
+  readonly files: readonly string[];
+  /** The packages whose calls make what a client runs of the text they are given: `new Cursor("…")`. */
+  readonly wraps?: RegExp;
   /** What Prisma names the database in its schema. */
   readonly providers: readonly string[];
 }
+
+const TRANSACTIONS = [
+  ["transaction", 0],
+  ["$transaction", 0],
+] as const;
 
 export const ON_MYSQL: Library = {
   dialect: MYSQL,
@@ -31,67 +44,41 @@ export const ON_MYSQL: Library = {
   client: "MySql\\w*(?:Database|Transaction)",
   runner: "pool|conn|connection",
   runnerType: "Pool|Connection|PoolConnection",
+  statement: "sql",
+  handsOut: ["getConnection"],
+  handsTo: [...TRANSACTIONS, ["getConnection", 1]],
+  runs: [],
+  files: [],
   providers: ["mysql"],
 };
 
-export const ON_POSTGRES: Library = {
+const ON_POSTGRES: Library = {
   dialect: POSTGRES,
   tables: ["pgTable", "….withRLS"],
   makers: ["pgTableCreator", "pgSchema"],
   packages:
-    /^(?:drizzle-orm\/(?:pg-core|postgres-js|node-postgres|pglite|pg-proxy|neon(?:-\w+)?|netlify-db|supabase|vercel-postgres|xata-http|effect-postgres|aws-data-api\/pg|prisma\/pg|bun-sql(?!\/(?:mysql|sqlite)))|pg|pg-(?:copy-streams|cursor|native|pool|promise|query-stream)|postgres|@electric-sql\/pglite|@neondatabase\/serverless|@vercel\/postgres)(?:\/|$)/,
+    /^(?:drizzle-orm\/(?:pg-core|postgres-js|node-postgres|pglite|pg-proxy|neon(?:-\w+)?|netlify-db|supabase|vercel-postgres|xata-http|effect-postgres|aws-data-api\/pg|prisma\/pg|bun-sql(?!\/(?:mysql|sqlite)))|pg|pg-(?:copy-streams|cursor|native|pool|query-stream)|postgres|@electric-sql\/pglite|@neondatabase\/serverless|@vercel\/postgres)(?:\/|$)/,
   client:
     "(?:\\w*Pg|Pglite|PostgresJs|Neon|BunSQL|NetlifyDb|Xata|AwsDataApi)\\w*(?:Database|Transaction)",
   runner: "pool|conn|connection|sql|pg|postgres|pglite|neon",
   runnerType: "Pool|PoolClient|Client|Connection|Sql|ReservedSql|TransactionSql|PGlite",
+  statement: "text",
+  handsOut: ["connect", "reserve"],
+  handsTo: [...TRANSACTIONS, ["begin", 0], ["savepoint", 0], ["connect", 1]],
+  runs: ["exec"],
+  files: ["file"],
+  wraps: /^pg-(?:copy-streams|cursor|query-stream)$/,
   providers: ["postgres", "postgresql", "cockroachdb"],
 };
 
 export const LIBRARIES: readonly Library[] = [ON_MYSQL, ON_POSTGRES];
 
-/** The dialects of a program, and those the SQL of one file may be in. */
-export interface Spoken {
-  readonly all: readonly Library[];
-  readonly of: (file: string) => readonly Library[];
-}
+/** Methods that answer with a client, and those that call a function with one, by which of its parameters it is. */
+export const HANDS_OUT: ReadonlySet<string> = new Set(LIBRARIES.flatMap((each) => each.handsOut));
+export const HANDS_TO: ReadonlyMap<string, number> = new Map(
+  LIBRARIES.flatMap((each) => each.handsTo),
+);
 
-/**
- * Tells the dialects of a file by the packages it loads, itself or by another
- * file. Where it loads none they are those the program's tables are declared in.
- */
-export function spokenIn(
-  facts: ReadonlyMap<string, ModuleFacts>,
-  { edges }: Pick<Graph, "edges">,
-): Spoken {
-  const links = grouped(
-    edges.filter(({ runtime }) => runtime),
-    ({ from }) => from,
-    ({ to }) => to,
-  );
-  const filesWhere = (holds: (each: ModuleFacts) => boolean): string[] =>
-    [...facts].filter(([, each]) => holds(each)).map(([file]) => file);
-  const loading = LIBRARIES.map((library) => ({
-    library,
-    files: reaching(
-      links,
-      filesWhere(({ written }) =>
-        written.some(({ specifier }) => library.packages.test(specifier)),
-      ),
-    ),
-  })).filter(({ files }) => files.size > 0);
-  const declaring = LIBRARIES.filter(
-    ({ tables, makers }) =>
-      filesWhere(({ words: used }) => [...tables, ...makers].some((name) => used.has(name)))
-        .length > 0,
-  );
-  const spoken = loading.map(({ library }) => library);
-  const loaded = spoken.length > 0 ? spoken : [ON_MYSQL];
-  const others = declaring.length > 0 ? declaring : loaded;
-  return {
-    all: spoken.length > 0 ? spoken : others,
-    of: (file) => {
-      const own = loading.filter(({ files }) => files.has(file));
-      return own.length === 0 ? others : own.map(({ library }) => library);
-    },
-  };
-}
+/** The library a package is one of; none where it reaches both databases or neither. */
+export const libraryOf = (specifier: string): Library | undefined =>
+  LIBRARIES.find(({ packages }) => packages.test(specifier));
