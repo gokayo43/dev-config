@@ -157,7 +157,8 @@ longer. So a shift is theirs from the moment a request of theirs leaves until
 that leaves in that time, such as the list read again after a save. A request is
 theirs when the page's own script makes it, it writes, which is any method but
 GET and HEAD, and it leaves within 500ms of something they did. A read that
-follows a read explains nothing more. The sweep takes this from what Playwright
+follows a read explains nothing more, and neither does a write that only follows
+a save. The sweep takes this from what Playwright
 saw leave and be answered, and judges it when the test is over, so the page's
 own `fetch` is left as it is. Without this, a suite passed on a quick machine
 and failed on a busy one.
@@ -226,8 +227,10 @@ the observers it reads. The script reads its reporter once, as the document
 starts, so a page that later assigns over that global by accident still
 reports.
 
-The bridge takes **one string**, and a `kind` it accepts only from the two the
-page measures, `overflow` and `layout-shift`. The URL is the one Playwright says
+The bridge takes **one string**, a `kind` it accepts only from the two the page
+measures, `overflow` and `layout-shift`, and for a shift the moment it happened
+and when the user acted before it. A report without a well-formed moment is told
+as it stands. The URL is the one Playwright says
 that frame is at, and a report from anything but the top frame is dropped — so a cross-origin iframe cannot
 invent a violation for the page carrying it, nor choose which allowlist bucket
 one lands in. The string is stripped of every control character, which is what
@@ -367,12 +370,14 @@ already declares it as a fixture that is not an option.
 - **A shift the page makes on its own while an answer to the user's write is
   awaited,** and up to 500ms after it. A read that leaves in that time and is
   never answered, a long poll say, keeps it from being seen for good.
-- **A slow panel behind a read sent as a POST,** as GraphQL sends them. Nothing
-  in the request says that it only reads.
+- **A slow panel behind a click that also writes:** a read sent as a POST, as
+  GraphQL sends them, or a call that counts clicks beside the panel's own read.
+  Nothing in the request says that the user will not see what it changed.
 - **That a shift was the user's when their write left later than 500ms after
-  what they did,** a save that waits for them to stop typing say, or when it was
-  sent some other way: a `WebSocket`, a `sendBeacon`, a form that opens a page, a
-  worker's or a frame's own request. Such a shift fails.
+  what they did,** a save that waits for them to stop typing say, or for the
+  browser's own `confirm()`, or when it was sent some other way: a `WebSocket`, a
+  `sendBeacon`, a form that opens a page, a frame's own request. Such a shift
+  fails.
 - **A document whose scripting is disabled,** one served with a `sandbox`
   policy that does not allow scripts. The sweep's script sees that as the
   document starts and does nothing in it.

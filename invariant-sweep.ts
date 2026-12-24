@@ -213,25 +213,25 @@ function explains({ from, to }: Span, at: number): boolean {
  * Whether a shift is the page's answer to what the user sent. The server answers
  * when it gets to it, and the page moves then because they asked, so a shift is
  * theirs from the moment a request of theirs leaves until `RECENT` after its
- * answer, and so is one from a request that leaves in that time: the list read
+ * answer, and so is one from any request that leaves in that time: the list read
  * again after a save. A request is theirs when it writes and leaves within
  * `RECENT` of something they did. A read alone explains nothing, as the page
- * knew at the click that something was to come.
+ * knew at the click that something was to come, and what only follows a save
+ * explains no further request, or a page that writes every second would be
+ * excused from its first save on.
  *
  * Judged once the test is over, from what Playwright saw leave: nothing is put
  * in the place of the page's own `fetch`, which would show in how the page
  * fails, and by then every act and every answer is known.
  */
 function answers({ opened, at, acts }: Moment, requests: readonly Sent[]): boolean {
-  const saves: Sent[] = [];
-  const reads: Sent[] = [];
-  for (const sent of requests.toSorted((a, b) => a.from - b.from)) {
-    if (sent.from < opened - DRIFT) continue;
-    const follows = saves.some((save) => explains(save, sent.from));
-    if (sent.writes && (follows || acts.some((act) => explains(act, sent.from)))) saves.push(sent);
-    else if (follows) reads.push(sent);
-  }
-  return [...saves, ...reads].some((sent) => explains(sent, at));
+  const own = requests.filter(({ from }) => from >= opened - DRIFT);
+  const saves = own.filter(({ writes, from }) => writes && acts.some((act) => explains(act, from)));
+  return own.some(
+    (sent) =>
+      explains(sent, at) &&
+      (saves.includes(sent) || saves.some((save) => explains(save, sent.from))),
+  );
 }
 
 /** The kinds of request a page's script makes and waits for: a `sendBeacon` is a `ping`, which nothing on the page answers to. */
@@ -337,6 +337,12 @@ const WATCH = `(() => {
     return;
   }
   const report = window.${REPORTER};
+  // Held from here on, because a spec can put a clock of its own in their place
+  // and stop it, and what the browser and the runner time by is the real one.
+  const now = performance.now.bind(performance);
+  const opened = performance.timeOrigin;
+  const later = window.setTimeout.bind(window);
+  const nextFrame = window.requestAnimationFrame.bind(window);
   const seen = new Set();
   const say = (kind, key, detail) => {
     if (seen.has(kind + " " + key)) return;
@@ -363,15 +369,15 @@ const WATCH = `(() => {
       + (named ? ", reaching past the right edge: " + named : "");
     say("overflow", detail, detail);
   };
-  const started = performance.now();
+  const started = now();
   let armed = 0;
   let changed = 0;
   let queued = false;
   const soon = () => {
-    changed = performance.now();
+    changed = now();
     if (queued) return;
     queued = true;
-    requestAnimationFrame(() => { queued = false; check(); });
+    nextFrame(() => { queued = false; check(); });
   };
   const fonts = document.fonts ? document.fonts.ready : Promise.resolve();
   const loaded = document.readyState === "complete"
@@ -379,7 +385,7 @@ const WATCH = `(() => {
     : new Promise((done) => window.addEventListener("load", done, { once: true }));
   fonts.then(soon);
   loaded.then(soon);
-  Promise.all([fonts, loaded]).then(() => { armed = performance.now(); soon(); });
+  Promise.all([fonts, loaded]).then(() => { armed = now(); soon(); });
   const until = () => armed === 0
     ? started + ${CAP}
     : Math.min(Math.max(changed, armed) + ${QUIET}, armed + ${QUIET * 2});
@@ -401,10 +407,6 @@ const WATCH = `(() => {
     if (dx !== 0) legs.push(Math.abs(dx) + "px " + (dx > 0 ? "right" : "left"));
     return legs.length ? legs.join(" and ") : "by less than a pixel";
   };
-  // Held from here on, because a spec can put a clock of its own in their place,
-  // and what the browser and the runner time by is the real one.
-  const now = performance.now.bind(performance);
-  const opened = performance.timeOrigin;
   const marks = [];
   const touches = [];
   const held = [];
@@ -468,12 +470,12 @@ const WATCH = `(() => {
   window.addEventListener("pagehide", flush);
   window.${DRAINER} = () => new Promise((done) => {
     const wait = () => {
-      const left = until() - performance.now();
+      const left = until() - now();
       // Capped, so that a document arming mid-wait is noticed rather than slept
       // through: once armed, the deadline is never further off than this.
-      if (left > 0) return void setTimeout(wait, Math.min(left, ${QUIET}));
+      if (left > 0) return void later(wait, Math.min(left, ${QUIET}));
       flush();
-      requestAnimationFrame(() => requestAnimationFrame(done));
+      nextFrame(() => nextFrame(done));
     };
     wait();
   });
@@ -490,23 +492,56 @@ const WATCH = `(() => {
   });
 })();`;
 
-/** What `page`'s own document asked for, each request timed by the browser once it was answered. */
-function requestsOf(
-  page: Page,
-  sent: ReadonlyMap<Request, { readonly noticed: number; answered?: number }>,
-): Sent[] {
-  return [...sent].flatMap(([request, { noticed, answered = Infinity }]) => {
+/** When a request was noticed, and when it was seen to be answered or to fail. */
+interface Noted {
+  readonly noticed: number;
+  answered?: number;
+}
+
+/**
+ * What `page`'s own document asked for, a request that was sent on elsewhere as
+ * the one its script made. The browser says when it began to send and when the
+ * whole answer was in, which this process may be too busy to notice in time. It
+ * begins late with a request that a route or a preflight holds, and that was
+ * noticed before.
+ */
+function requestsOf(page: Page, sent: ReadonlyMap<Request, Noted>): Sent[] {
+  return [...sent].flatMap(([request, { noticed }]) => {
     // A service worker's request has no frame to ask for.
     if (request.serviceWorker() !== null || request.frame() !== page.mainFrame()) return [];
-    const { startTime } = request.timing();
+    if (request.redirectedFrom() !== null) return [];
+    let last = request;
+    for (let next = last.redirectedTo(); next !== null; next = last.redirectedTo()) last = next;
+    const { startTime, responseEnd } = last.timing();
+    const began = request.timing().startTime;
     return [
       {
-        from: startTime > 0 ? startTime : noticed,
-        to: answered,
+        from: began > 0 ? Math.min(began, noticed) : noticed,
+        to: responseEnd >= 0 ? startTime + responseEnd : (sent.get(last)?.answered ?? Infinity),
         writes: !READS.has(request.method()),
       },
     ];
   });
+}
+
+/** Whether a report says when a user acted, as `Span` has it. */
+function isSpan(said: unknown): said is Span {
+  if (typeof said !== "object" || said === null || !("from" in said) || !("to" in said))
+    return false;
+  return typeof said.from === "number" && typeof said.to === "number";
+}
+
+/** Whether a report says of a shift what the sweep's own script says. A page can call the bridge too. */
+function isMoment(said: unknown): said is Moment {
+  if (typeof said !== "object" || said === null) return false;
+  if (!("what" in said && "opened" in said && "at" in said && "acts" in said)) return false;
+  return (
+    typeof said.what === "string" &&
+    typeof said.opened === "number" &&
+    typeof said.at === "number" &&
+    Array.isArray(said.acts) &&
+    said.acts.every(isSpan)
+  );
 }
 
 /** The option a repo sets, declared so `test.use({ sweepAllowlist })` type-checks. */
@@ -780,7 +815,7 @@ export const test: TestType<
       readonly violation: Violation;
     }[] = [];
     /** Every request a page's script made, by when it was noticed and when it was answered. */
-    const sent = new Map<Request, { readonly noticed: number; answered?: number }>();
+    const sent = new Map<Request, Noted>();
     /** Every URL the browser actually loaded a document or a script from. */
     const fetched = new Set<string>();
 
@@ -851,11 +886,11 @@ export const test: TestType<
     // URL is the frame's own and a report from any but the top frame is dropped.
     await context.exposeBinding(
       REPORTER,
-      ({ frame, page }, kind: unknown, detail: unknown, moment?: Moment) => {
+      ({ frame, page }, kind: unknown, detail: unknown, moment: unknown) => {
         if (frame !== page.mainFrame() || !measured(kind)) return;
         const violation = { kind, at: frame.url(), detail: sanitized(detail) };
-        if (moment === undefined) record(violation);
-        else shifts.push({ page, moment, violation });
+        if (isMoment(moment)) shifts.push({ page, moment, violation });
+        else record(violation);
       },
     );
     await context.addInitScript(WATCH);

@@ -95,6 +95,7 @@ const BODY = {
   filled: `  await page.goto("/acted");\n  await page.fill("#field", "x");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
   slowFill: `  await page.goto("/slow-fill");\n  await page.fill("#field", "x");\n  await expect(page.locator("#banner")).toBeAttached();`,
   embedShift: `  await page.goto("/shifting-embed");\n  await expect(page.locator("#widget")).toHaveCSS("height", "80px");`,
+  saved: `  await page.goto("/saved");\n  await page.click("#fetch");\n  await expect(page.locator("#banner")).toBeAttached();`,
   clean: `  await page.goto("/clean");\n  await expect(page.locator("p")).toHaveText("nothing wrong here");`,
 } as const;
 
@@ -382,10 +383,7 @@ const CASES = [
   ),
   // A sweep that knows only the half-second fails these three, and so does one
   // that lets go once the save itself is answered, or at the head of an answer.
-  spec(
-    "a page that moves once a save is answered and its list read again passes",
-    `  await page.goto("/saved");\n  await page.click("#fetch");\n  await expect(page.locator("#banner")).toBeAttached();`,
-  ),
+  spec("a page that moves once a save is answered and its list read again passes", BODY.saved),
   spec(
     "the same asked for through XMLHttpRequest passes",
     `  await page.goto("/saved");\n  await page.click("#xhr");\n  await expect(page.locator("#banner")).toBeAttached();`,
@@ -394,6 +392,16 @@ const CASES = [
   spec(
     "the same asked for by page.selectOption passes",
     `  await page.goto("/saved");\n  await page.selectOption("#pick", "b");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  ),
+  // One that times a request by when the browser began to send it fails this.
+  spec(
+    "a save the test holds back, and its answer after that, passes",
+    `  await page.route("/held", async (route) => {\n    await new Promise((done) => setTimeout(done, ${LONG_AFTER}));\n    await route.continue();\n  });\n${BODY.saved}`,
+  ),
+  // One that takes a save for answered where it is sent on elsewhere fails this.
+  spec(
+    "a page that moves once a save that was sent on elsewhere is answered passes",
+    `  await page.goto("/saved-elsewhere");\n  await page.click("#save");\n  await expect(page.locator("#banner")).toBeAttached();`,
   ),
   // A sweep that took every request for the user's passes this.
   spec(
@@ -410,10 +418,27 @@ const CASES = [
     "a page that moves on the answer to its own write fails",
     `  await page.goto("/writes-by-itself");\n  await page.fill("#field", "x");`,
   ),
-  // One that excused all that follows a save passes this.
+  // One that lets a write explain the next write passes this.
   spec(
-    "a page that moves long after a save was answered fails",
-    `  await page.goto("/saved-long-ago");\n  await page.click("#save");\n  await expect(page.locator("#banner")).toBeAttached();`,
+    "a page that goes on writing after a save, and then moves, fails",
+    `  await page.goto("/writes-on");\n  await page.click("#save");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  ),
+  // One that excuses all that follows a save passes this, and so does one that
+  // takes a save for answered when this process noticed.
+  spec(
+    "a page that moves long after a save fails, however busy the test is",
+    `  await page.goto("/saved-at-once");\n  await page.click("#save");\n  const until = Date.now() + ${LONG_AFTER * 2};\n  while (Date.now() < until);\n  await expect(page.locator("#banner")).toBeAttached();`,
+  ),
+  // One that reads a report as its own script would write it throws here, and
+  // the overflow beside it is never told.
+  spec(
+    "a report only the page would write is told as it is",
+    `  await page.goto("/malformed-report");`,
+  ),
+  // One whose drain waits on the page's clock never ends.
+  spec(
+    "a page whose clock the test stopped passes",
+    `  await page.clock.install();\n  await page.goto("/clean");\n  await page.clock.pauseAt(Date.now() + 60_000);`,
   ),
   spec("an embed that shifts its host fails the host", BODY.embedShift),
   spec("an allowlisted page's embed may shift it", BODY.embedShift, EMBED_ALLOWED),
@@ -624,6 +649,9 @@ describe("what the sweep lets through", () => {
     "a page that moves once a save is answered and its list read again passes",
     "the same asked for through XMLHttpRequest passes",
     "the same asked for by page.selectOption passes",
+    "a save the test holds back, and its answer after that, passes",
+    "a page that moves once a save that was sent on elsewhere is answered passes",
+    "a page whose clock the test stopped passes",
     "a shift under page.emulateMedia passes",
     "a shift under page.fill passes",
     "a shift under a locator's fill passes",
@@ -707,7 +735,17 @@ describe("what the sweep catches", () => {
       "/read-on",
     ],
     ["a page that moves on the answer to its own write fails", "layout-shift", "/writes-by-itself"],
-    ["a page that moves long after a save was answered fails", "layout-shift", "/saved-long-ago"],
+    [
+      "a page that goes on writing after a save, and then moves, fails",
+      "layout-shift",
+      "/writes-on",
+    ],
+    [
+      "a page that moves long after a save fails, however busy the test is",
+      "layout-shift",
+      "/saved-at-once",
+    ],
+    ["a report only the page would write is told as it is", "overflow", "/malformed-report"],
     ["an embed that shifts its host fails the host", "layout-shift", "/shifting-embed"],
     ["an entry for a shifting embed covers no other page", "layout-shift", "/late-shift"],
     [
