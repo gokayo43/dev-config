@@ -508,11 +508,13 @@ const EXAMPLE: Tree = {
 // Kills an example whose `unreachable` refuses the chain the page tells a reader to build.
 test("the page's example map takes a screen that asks through queries", async () => {
   const page = await Bun.file(join(ROOT, "docs/gates/architecture.md")).text();
-  const [, example = ""] = /```ts\n(import \{ defineArchitecture \}[\s\S]*?)```/.exec(page) ?? [];
+  const [, example = ""] =
+    /```ts\nimport \{ defineArchitecture \}.*\n([\s\S]*?)```/.exec(page) ?? [];
   await using folder = await scratch();
+  // The package itself would bring the whole gate into this process, half of it never called.
   await Bun.write(
     join(folder.root, "architecture.ts"),
-    example.replace("@gokayo43/dev-config/architecture", join(ROOT, "architecture.ts")),
+    `const defineArchitecture = <T>(map: T): T => map;\n${example}`,
   );
   const { errors, findings } = judged(must(await mapOf(folder.root)), EXAMPLE);
 
