@@ -76,6 +76,7 @@ function isUpload(step: unknown): boolean {
 
 interface Action {
   readonly name: string;
+  readonly steps: unknown[];
   /** The steps that upload, and everything else, split once so each case reads one of them. */
   readonly uploads: unknown[];
   readonly rest: unknown[];
@@ -87,6 +88,7 @@ async function actionIn(file: string): Promise<Action> {
   const steps: unknown[] = Array.isArray(declared) ? declared : [];
   return {
     name: file.replace("/action.yml", ""),
+    steps,
     uploads: steps.filter(isUpload),
     rest: steps.filter((step) => !isUpload(step)),
   };
@@ -114,10 +116,22 @@ describe("what a published action keeps", () => {
     expect(sorted(kept)).toEqual(sorted(named));
   });
 
-  // A run that passed has nothing to investigate. The condition is what makes
-  // an upload a diagnostic rather than a souvenir: it has to survive the step
-  // before it failing, and a cancelled run has nothing to say.
-  test.each(publishing)("$name uploads even after the step before it failed", ({ uploads }) => {
-    for (const step of uploads) expect(record(step)["if"]).toBe("${{ !cancelled() }}");
+  // Stored files count against the account's storage, and a run that passed or
+  // was cancelled has nothing to investigate. Inside a composite action
+  // `failure()` is about that action's own steps (`github.action_status`, read
+  // by actions/runner's FailureFunction.cs), so it holds after any of them
+  // failed and says nothing about the rest of the job.
+  test.each(publishing)("$name uploads only when one of its own steps failed", ({ uploads }) => {
+    for (const step of uploads) expect(record(step)["if"]).toBe("${{ failure() }}");
+  });
+
+  // GitHub counts a step that may fail as passed, and `failure()` then never holds.
+  test.each(publishing)("$name lets none of its steps fail unnoticed", ({ steps }) => {
+    for (const step of steps) expect(record(step)["continue-on-error"]).toBeUndefined();
+  });
+
+  // A step behind the upload could fail with nothing left to keep its files.
+  test.each(publishing)("$name uploads after every other step", ({ steps, uploads, rest }) => {
+    expect(steps).toEqual([...rest, ...uploads]);
   });
 });
