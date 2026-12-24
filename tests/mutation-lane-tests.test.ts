@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import { containing } from "./matchers.ts";
 import {
@@ -12,6 +14,7 @@ import {
   TOTAL_TEST,
   WITH_FEE,
 } from "./mutation-lane-fixture.ts";
+import { scratch } from "./tree.ts";
 
 describe("the tests a repo names in mutation-tests", () => {
   // A failing file whose path contains the named file's path: `bun test`
@@ -19,6 +22,14 @@ describe("the tests a repo names in mutation-tests", () => {
   // `tests/pricing.test.ts` that way also runs this one. It throws on load,
   // which the runner reports as a baseline nothing can be read off.
   const TRAP = { "other/tests/pricing.test.ts": BROWSER_SPEC };
+
+  const COVERS_NOTHING = `import { expect, test } from "bun:test";
+
+test("needs no domain file", () => {
+  expect([1, 2]).toHaveLength(2);
+});
+`;
+  const SLOWLY = "async () => {\n  await Bun.sleep(300);";
 
   test("the run takes exactly the named file, not the neighbour its path is a substring of", async () => {
     const trees = [
@@ -42,6 +53,45 @@ describe("the tests a repo names in mutation-tests", () => {
     const walked = await lane(trees);
     expect(messages(walked)).toEqual([containing("other/tests/pricing.test.ts")]);
     expect(walked.note).toBe("the suite this run mutated does not pass unmutated");
+  });
+
+  // The runner matches a mutant to its test files by their paths. Handed names
+  // it cannot match, it gives every mutant every named file in the order of
+  // their names, which grades alike and takes many times as long. So each file
+  // here writes down that it was loaded: once by the lane's own unmutated run,
+  // once by Stryker's, and then once per mutant whose run came to it.
+  test("a mutant's run loads the files that cover it alone, and stops at the cheapest one that fails", async () => {
+    await using kept = await scratch();
+    const loads = join(kept.root, "loads");
+    const noted = (file: string, suite: string) => ({
+      [file]: `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(loads)}, ${JSON.stringify(`${file}\n`)});
+${suite}`,
+    });
+
+    const verdict = await lane(
+      [
+        BEFORE,
+        repo({
+          "src/domain/pricing.ts": PRICING + WITH_FEE,
+          ...noted("tests/a-covers-nothing.test.ts", COVERS_NOTHING),
+          ...noted("tests/b-slow.test.ts", FEE_TEST.replaceAll("() => {", SLOWLY)),
+          ...noted("tests/pricing.test.ts", FEE_TEST),
+          ...noted("other/tests/pricing.test.ts", FEE_TEST),
+        }),
+      ],
+      { tests: "tests/*.test.ts" },
+    );
+
+    expect(messages(verdict)).toEqual([]);
+    const loaded = (await readFile(loads, "utf8")).trim().split("\n");
+    const times = (file: string) => loaded.filter((one) => one === file).length;
+    expect({
+      coversNothing: times("tests/a-covers-nothing.test.ts"),
+      slow: times("tests/b-slow.test.ts"),
+      cheap: times("tests/pricing.test.ts"),
+      neighbour: times("other/tests/pricing.test.ts"),
+    }).toEqual({ coversNothing: 2, slow: 2, cheap: 2 + 4, neighbour: 0 });
   });
 
   test("a dirty baseline among the named files is refused by the file that failed", async () => {

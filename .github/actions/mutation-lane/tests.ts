@@ -31,18 +31,26 @@ export type Tests =
   | { readonly kind: "named"; readonly files: readonly string[] };
 
 /**
- * A named file as `bun test` is handed it. Bun reads a bare relative path as a
- * substring filter, so `lib/a.test.ts` also runs `other/lib/a.test.ts`; the
- * `./` is what makes it one file. An absolute path would point the runner at
- * the original files rather than the sandbox copy it mutates.
+ * A named file as the lane's own `bun test` is handed it. Bun reads a bare
+ * relative path as a substring filter, so `lib/a.test.ts` also runs
+ * `other/lib/a.test.ts`; the `./` is what makes it one file.
  */
 function forBun(file: string): string {
   return `./${file}`;
 }
 
-/** Which files the runner is told to load: none for a walk, so its own walk runs; the named files otherwise. */
+/**
+ * Which files the runner is told to load: none for a walk, so its own walk
+ * runs; the named files otherwise, spelled as the runner spells the files of
+ * its own dry run. It compares the two as text to give a mutant the files that
+ * cover it, the cheapest first; under a spelling it does not know, `./` among
+ * them, every mutant gets every named file in the order given. It makes each a
+ * full path in its sandbox before it calls bun, so a bare name is one file
+ * here, and an absolute one would be the original rather than the copy it
+ * mutates.
+ */
 export function testFilesConfig(tests: Tests): { readonly testFiles?: readonly string[] } {
-  return tests.kind === "walked" ? {} : { testFiles: tests.files.map(forBun) };
+  return tests.kind === "walked" ? {} : { testFiles: tests.files };
 }
 
 /** The named test files as paths from the working directory, the way a diff names them; none for a walk. */

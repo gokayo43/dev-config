@@ -191,12 +191,26 @@ with:
 ```
 
 The lane resolves the patterns to files and hands exactly those to the runner's
-`bun.testFiles`, each as a path beginning `./`. The prefix is load-bearing: bun
-reads a bare relative path as a substring filter, so `lib/a.test.ts` also runs
-`other/lib/a.test.ts` and `lib/a.test.tsx`. An absolute path is no better, since
-it points the runner at the original files rather than the sandbox copy it
-mutates. Bun's glob takes the extglob form, so a pattern can leave a kind of
-suite out: `app/lib/**/!(*.db|*.dom).test.ts`.
+`bun.testFiles`, each as its path from the working directory with nothing before
+it, `src/domain/pricing.test.ts`. That is how the runner names a file in what it
+measured on its dry run, and it matches the two as text: from it a mutant's run
+gets the files that cover the mutant alone, the cheapest first, and stops at the
+first failure. Under another spelling, a `./` before it included, nothing
+matches, and every mutant's run gets every named file in the order of their
+names, which grades alike and takes many times as long. Measured on a consuming
+repo with 39 named files, the runs of 59 mutants took 1,221 s together with the
+`./` and 141 s without.
+
+The runner turns each name into a full path in its sandbox before it calls bun,
+so a bare one is still one file there. The lane's own unmutated run hands the
+names to bun itself and puts a `./` before each, because bun reads a bare
+relative path as a substring filter: `lib/a.test.ts` also runs
+`other/lib/a.test.ts` and `lib/a.test.tsx`. An absolute path in
+`bun.testFiles` would point the runner at the original files rather than the
+sandbox copy it mutates.
+
+Bun's glob takes the extglob form, so a pattern can leave a kind of suite out:
+`app/lib/**/!(*.db|*.dom).test.ts`.
 
 Where the domain's tests live is a fact only the repo holds, which is why it is
 an input and not a rule the lane derives from the layout. Each of these is
