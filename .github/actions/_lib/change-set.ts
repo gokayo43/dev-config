@@ -38,18 +38,64 @@ const HUNK = /^@@ -\S+ \+(\d+)(?:,(\d+))? @@/;
 const OPENS = "diff --git ";
 const NAMES = "+++ b/";
 
-/**
- * Renames looked for however many files moved. Past `diff.renameLimit`, a
- * thousand by default, git stops comparing contents and reads an edited file of
- * a moved folder as a new one, with a warning no gate reads.
- */
-const ALL_RENAMES = "-l0";
-
 interface Changed {
   /** Every line this branch wrote, per file the caller keeps. */
   readonly changed: Map<string, Set<number>>;
   /** One per section whose file could not be named. */
   readonly problems: Problem[];
+}
+
+/**
+ * What git calls a file the branch moved: one whose old name is gone and at
+ * least half of whose text stood under it. `-l0` because past
+ * `diff.renameLimit`, a thousand files by default, git stops comparing
+ * contents and reads an edited file of a moved folder as a new one, with a
+ * warning no gate reads.
+ */
+const MOVED = ["-M50%", "-l0", "--diff-filter=R"] as const;
+
+interface Moved {
+  /** Every file the branch moved, by the name it has now. */
+  readonly names: readonly string[];
+  /** The base's tree with each of those files standing under that name already. */
+  readonly base: string;
+}
+
+/**
+ * The moved files, paired over the whole repository, and a base in which they
+ * have moved. Git pairs a file with its old name only among the paths it is
+ * asked about: asked for a gate's own files, it reads one that came from
+ * anywhere else as written whole by the branch, and asked a second time over
+ * other paths it may pair the same files otherwise. So it is asked once, and
+ * the diff of the lines looks for no move.
+ */
+async function moved(scratch: Scratch, rev: string): Promise<Moved> {
+  const raw = await scratch.git([
+    "diff",
+    "--raw",
+    "--no-abbrev",
+    "-z",
+    ...MOVED,
+    rev,
+    scratch.head,
+    "--",
+    NOT_A_DEPENDENCY,
+  ]);
+  // `:<mode> <mode> <object> <object> R<score>`, the old name and the new one,
+  // each ended by a NUL and none of them quoted.
+  const fields = raw.stdout.split("\0");
+  const names = fields.filter((_, at) => at % 3 === 2);
+  const entries = names.map((name, at) => {
+    const [mode = "", , object = ""] = (fields[at * 3] ?? "").slice(1).split(" ");
+    return `${mode} ${object}\t${name}\0`;
+  });
+  const read = await scratch.git(["read-tree", rev]);
+  const written = await scratch.git(["update-index", "-z", "--index-info"], entries.join(""));
+  const base = await scratch.git(["write-tree"]);
+  if (![raw, read, written, base].every(({ ok }) => ok)) {
+    throw new Error(`git could not pair the files moved since ${rev}`);
+  }
+  return { names, base: base.stdout.trim() };
 }
 
 /**
@@ -63,16 +109,16 @@ interface Changed {
  * context the hunk header covers untouched lines either side, and a finding
  * sitting in one of them would be reported as something this branch introduced.
  * `--diff-filter=d` drops what the branch deleted, since a gate is handed paths
- * to read. The reported paths are the project's rather than the repository
- * top's, which is the same statement the repo contract and the upgrade gate
- * make with `<rev>:./path`: a monorepo's project sits below the top, and a path
- * measured from the top would be one the gate cannot resolve from the project.
+ * to read. `--relative` makes the reported paths the project's rather than the
+ * repository top's, which is the same statement the repo contract and the
+ * upgrade gate make with `<rev>:./path`: a monorepo's project sits below the
+ * top, and a path measured from the top would be one the gate cannot resolve
+ * from the project.
  *
- * A moved file's lines are not the branch's, wherever it came from. Git pairs a
- * file with its old name only among the paths it is asked about, so asked with
- * `pathspecs` alone it reads a file moved in from outside them as one the
- * branch wrote whole. The old names are therefore read off the whole
- * repository first, and the diff is asked for each file beside its own.
+ * A moved file's lines are not the branch's, wherever in the repository it came
+ * from: the diff starts from the base `moved` answers. A file moved and left as
+ * it was has no line of the branch's and is no key of the map, except where
+ * `keepsMoved` accepts it, whose set is then empty.
  *
  * The diff is the base's tree against `HEAD`'s, asked from a scratch
  * repository, never against the working tree: a file's lines then come out of
@@ -83,30 +129,26 @@ interface Changed {
 async function changeSet(
   root: string,
   rev: string,
-  pathspecs: readonly string[],
-  keeps: (path: string) => boolean,
+  { pathspecs, keeps, keepsMoved }: Scope,
 ): Promise<Changed> {
   await using scratch = await scratchRepository(root);
   const within = [...pathspecs, NOT_A_DEPENDENCY].map((each) => fromTop(scratch.prefix, each));
-  const trees = [rev, scratch.head];
-  const [named, renamed] = await Promise.all([
-    scratch.git([
-      "diff",
-      "--name-only",
-      "-z",
-      "--no-renames",
-      "--diff-filter=d",
-      ...trees,
-      "--",
-      ...within,
-    ]),
-    scratch.git(["diff", "--name-status", "-z", ALL_RENAMES, "--diff-filter=R", ...trees]),
+  // Asked first, because pairing the moves of a large change takes git seconds
+  // and most branches change nothing a gate reads.
+  const touched = await scratch.git([
+    "diff",
+    "--name-only",
+    "--no-renames",
+    "--diff-filter=d",
+    rev,
+    scratch.head,
+    "--",
+    ...within,
   ]);
-  if (!named.ok || !renamed.ok) throw new Error(`git diff against ${rev} failed in ${root}`);
-  const files = new Set(listed(named));
-  // No path at all would ask for the whole repository.
-  if (files.size === 0) return { changed: new Map(), problems: [] };
+  if (!touched.ok) throw new Error(`git diff against ${rev} failed in ${root}`);
+  if (touched.stdout === "") return { changed: new Map(), problems: [] };
 
+  const { names, base } = await moved(scratch, rev);
   const diff = await scratch.git([
     // The scratch repository's git reads no config of the reader's, so no
     // setting a developer made for themselves can reshape the text read back
@@ -124,9 +166,9 @@ async function changeSet(
     // past `GIT_EXTERNAL_DIFF`, which prints what it likes; `--no-textconv`
     // past a converter. Each of them otherwise turns a file the branch wrote
     // into one with no line written, which reads as a branch that changed
-    // nothing. Rename detection stays at git's default — renames, never copies:
-    // under `copies` a file the branch copied arrives as a copy with no lines
-    // written, which is the one change the duplicate-code gate exists to see.
+    // nothing. Moves are in the base already, and copies are looked for nowhere:
+    // a file the branch copied would arrive with no lines written, which is the
+    // one change the duplicate-code gate exists to see.
     "-c",
     "core.quotepath=false",
     "-c",
@@ -140,12 +182,14 @@ async function changeSet(
     "--no-textconv",
     "--src-prefix=a/",
     "--dst-prefix=b/",
-    ALL_RENAMES,
+    `--relative=${scratch.prefix}`,
     "--unified=0",
+    "--no-renames",
     "--diff-filter=d",
-    ...trees,
+    base,
+    scratch.head,
     "--",
-    ...[...files, ...oldNames(listed(renamed), files)].map((path) => `:(literal)${path}`),
+    ...within,
   ]);
   if (!diff.ok) throw new Error(`git diff against ${rev} failed in ${root}`);
 
@@ -162,9 +206,9 @@ async function changeSet(
     }
     if (unnamed !== undefined && line.startsWith(NAMES)) {
       // git delimits the name with a tab when it holds a space.
-      const path = line.slice(NAMES.length);
-      const tab = path.indexOf("\t");
-      const file = (tab === -1 ? path : path.slice(0, tab)).slice(scratch.prefix.length);
+      const named = line.slice(NAMES.length);
+      const tab = named.indexOf("\t");
+      const file = tab === -1 ? named : named.slice(0, tab);
       unnamed = undefined;
       if (keeps(file)) {
         lines = new Set();
@@ -189,15 +233,11 @@ async function changeSet(
     const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
     for (let at = start; at < start + count; at += 1) lines.add(at);
   }
+  for (const name of names.filter((each) => each.startsWith(scratch.prefix))) {
+    const file = name.slice(scratch.prefix.length);
+    if (!changed.has(file) && keepsMoved(file)) changed.set(file, new Set());
+  }
   return { changed, problems };
-}
-
-/** The paths git printed with `-z`, each as it is, with nothing quoted. */
-const listed = ({ stdout }: Ran): string[] => stdout.split("\0").filter((path) => path !== "");
-
-/** The old names of those of `files` that moved, out of `--name-status -z`: a status, an old name and a new one each. */
-function oldNames(renames: readonly string[], files: ReadonlySet<string>): string[] {
-  return renames.filter((_, at) => at % 3 === 1 && files.has(renames[at + 1] ?? ""));
 }
 
 function unnamedProblem(header: string): string {
@@ -211,6 +251,8 @@ export interface Scope {
   readonly pathspecs: readonly string[];
   /** Of what the pathspecs reach, the files the gate grades. */
   readonly keeps: (path: string) => boolean;
+  /** Of those, the files that count as changed when the branch moved them and wrote no line of them. */
+  readonly keepsMoved: (path: string) => boolean;
   /** One of those files in the gate's words, as in "no domain file changed". */
   readonly noun: string;
   /** What a run with nothing to grade did not do, as in "nothing to mutate". */
@@ -250,7 +292,7 @@ export async function branchChange(
       problems: [],
     });
   }
-  const { changed, problems } = await changeSet(root, base.rev, scope.pathspecs, scope.keeps);
+  const { changed, problems } = await changeSet(root, base.rev, scope);
   if (problems.length > 0) return settled({ note: "a changed file could not be named", problems });
   if (changed.size === 0) {
     return settled({

@@ -286,6 +286,21 @@ test("adds the fee", () => {
     },
   );
 
+  // A move breaks a relative import and writes no line. Kills a lane that asks
+  // which lines the branch wrote and so never runs the test it moved.
+  test("a named test the branch only moved is run, and refused where the move broke it", async () => {
+    const verdict = await lane(
+      [
+        repo({ "src/domain/pricing.ts": PRICING, "tests/pricing.test.ts": TOTAL_TEST }),
+        repo({ "src/domain/pricing.ts": PRICING, "tests/unit/pricing.test.ts": TOTAL_TEST }),
+      ],
+      { tests: "tests/unit/pricing.test.ts" },
+    );
+
+    expect(verdict.note).toBe("the named tests do not pass unmutated");
+    expect(messages(verdict)).toEqual([containing("tests/unit/pricing.test.ts")]);
+  });
+
   test("a named test the branch changed that passes leaves nothing to mutate", async () => {
     const verdict = await lane(
       [

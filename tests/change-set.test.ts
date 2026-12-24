@@ -5,7 +5,10 @@ import { type BranchChange, branchChange } from "../.github/actions/_lib/change-
 import { history, type Tree } from "./tree.ts";
 
 /** What a gate over `src/domain` is told the last commit wrote, of the project at `project`. */
-async function written(trees: readonly Tree[], project = ""): Promise<BranchChange> {
+async function written(
+  trees: readonly Tree[],
+  { project = "", keepsMoved = false } = {},
+): Promise<BranchChange> {
   await using checkout = await history(...trees);
   return await branchChange(
     join(checkout.root, project),
@@ -14,6 +17,7 @@ async function written(trees: readonly Tree[], project = ""): Promise<BranchChan
       why: "to compare",
       pathspecs: [":(glob)src/domain/**"],
       keeps: () => true,
+      keepsMoved: () => keepsMoved,
       noun: "domain file",
       nothing: "nothing to grade",
     },
@@ -48,6 +52,37 @@ describe("the lines a branch wrote in a file it moved", () => {
     expect(verdict).toMatchObject({ kind: "settled", verdict: { problems: [] } });
   });
 
+  test("and left as it was, are none in a file whose gate asks for moved files too", async () => {
+    const change = await written(
+      [{ "src/lib/rate.ts": lines(10) }, { "src/domain/rate.ts": lines(10) }],
+      { keepsMoved: true },
+    );
+
+    expect(change).toEqual(changed({ "src/domain/rate.ts": [] }));
+  });
+
+  // Git first pairs a file with one of the same name, where each name is the
+  // only one of its kind among the files it is asked about. The second
+  // `index.ts` that left keeps it from doing so over the whole repository.
+  // Kills a second pairing, over the gate's files and the old names of the
+  // first, which gives the old name to the other file.
+  test("are the same whichever other files the branch wrote", async () => {
+    const change = await written([
+      { "src/lib/index.ts": lines(20), "src/old/index.ts": lines(20, "unrelated") },
+      {
+        "src/domain/index.ts": `${lines(20)}${lines(5, "own")}`,
+        "src/domain/moved.ts": `${lines(20)}${lines(1, "added")}`,
+      },
+    ]);
+
+    expect(change).toEqual(
+      changed({
+        "src/domain/index.ts": Array.from({ length: 25 }, (_, at) => at + 1),
+        "src/domain/moved.ts": [21],
+      }),
+    );
+  });
+
   // Kills a diff that reads old names inside the project alone.
   test("from another project of the repository, are the lines it edited", async () => {
     const change = await written(
@@ -55,7 +90,7 @@ describe("the lines a branch wrote in a file it moved", () => {
         { "app/README.md": "", "shared/rate.ts": lines(10) },
         { "app/README.md": "", "app/src/domain/rate.ts": `${lines(10)}export const added = 1;\n` },
       ],
-      "app",
+      { project: "app" },
     );
 
     expect(change).toEqual(changed({ "src/domain/rate.ts": [11] }));
