@@ -81,6 +81,9 @@ interface PrismaTables {
   readonly helpers?: readonly Helper<TableGiven>[];
 }
 
+/** Files, by pattern or by the directive they open with. */
+export type Files = { readonly files: readonly PathPattern[] } | { readonly directive: string };
+
 export interface Architecture {
   /** What the check leaves alone. */
   readonly outside?: readonly { readonly paths: readonly PathPattern[]; readonly why: string }[];
@@ -104,14 +107,16 @@ export interface Architecture {
   })[];
   /** What the files `from` names may not reach at run time, through any chain of imports. */
   readonly unreachable?: readonly {
-    readonly from: { readonly files: readonly PathPattern[] } | { readonly directive: string };
+    readonly from: Files;
     readonly to: readonly Target[];
+    /** The files whose import a compiler replaces by a call to the server: a chain that arrives at one ends there. */
+    readonly endsAt?: Files;
     readonly why: string;
   }[];
   readonly tables?: Tables;
 }
 
-/** The parts of a cut subject: its layers, and the two fronts that are no layer. */
+/** The parts of a cut subject: its fronts, then its layers from the doors down. */
 const PARTS = [
   "index",
   "server",
@@ -434,8 +439,10 @@ function deadPatterns(map: Architecture, files: readonly string[]): MapError[] {
   }
   for (const joint of map.joints ?? []) add("joints", [joint.file, joint.may]);
   for (const each of map.reserved ?? []) target("reserved", each);
-  for (const { from, to } of map.unreachable ?? []) {
-    if ("files" in from) add("unreachable", from.files);
+  for (const { from, to, endsAt } of map.unreachable ?? []) {
+    for (const each of [from, endsAt]) {
+      if (each !== undefined && "files" in each) add("unreachable", each.files);
+    }
     for (const each of to) target("unreachable", each);
   }
   for (const { paths } of map.tables?.handlers ?? []) add("tables.handlers", paths);

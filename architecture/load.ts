@@ -22,12 +22,15 @@ export async function mapOf(root: string): Promise<Architecture | undefined> {
   try {
     loaded = await import(pathToFileURL(path).href);
   } catch (error) {
-    throw new Unable(`${MAP} could not be loaded: ${messageOf(error)}`, { cause: error });
+    throw new Unable(
+      `${MAP}, the name the architecture map goes by, could not be loaded: ${messageOf(error)}`,
+      { cause: error },
+    );
   }
   const map = isObject(loaded) ? loaded["default"] : undefined;
   if (!isMap(map)) {
     throw new Unable(
-      `${MAP} exports no map: write it as \`export default defineArchitecture({ … })\``,
+      `${MAP} exports no map, and the name is the map's: write it as \`export default defineArchitecture({ … })\`, or rename the file where it is something else`,
     );
   }
   return map;

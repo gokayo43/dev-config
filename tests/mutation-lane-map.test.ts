@@ -1,4 +1,4 @@
-/** The domain of a repository that keeps an architecture map: the `rules` and `model` of its cut subjects. */
+/** The domain of a repository that keeps an architecture map: the `rules` and `model` of its cut subjects, and what a `domain` element names beside them. */
 import { describe, expect, test } from "bun:test";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -16,16 +16,17 @@ import {
   repo,
   WITH_FEE,
 } from "./mutation-lane-fixture.ts";
-import { git, history, IDENTITY, type Tree, under } from "./tree.ts";
+import { git, history, IDENTITY, type Tree, under, without } from "./tree.ts";
 
 const ROOT = join(import.meta.dir, "..");
 
 const DESK = 'desk: { title: "Desk", paths: ["src/desk/"], uses: [] }';
 const OFFICE = 'office: { title: "Office", paths: ["src/office/"], uses: [], uncut: true }';
-const mapOf = (...subjects: readonly string[]): string => `export default {
-  base: ["architecture.ts"],
+const UNCUT_DESK = DESK.replace(" }", ", uncut: true }");
+const mapOf = (first: string, second: string, third = "", base = ""): string => `export default {
+  base: ["architecture.ts", ${base}],
   tests: ["tests/", "**/*.test.ts", "**/*.cases.ts"],
-  subjects: { ${subjects.join(", ")} },
+  subjects: { ${[first, second, ...(third === "" ? [] : [third])].join(", ")} },
 };
 `;
 
@@ -45,6 +46,15 @@ test("charges for every unit", () => {
 });
 `,
 });
+/** The same on its way to the map: pure code still under the lint config's element, beside a cut subject. */
+const elements = (...pattern: readonly string[]): string =>
+  JSON.stringify({ settings: { "boundaries/elements": [{ type: "domain", pattern }] } });
+const HALF_WAY: Tree = {
+  ...BEFORE,
+  ".oxlintrc.json": elements("src/domain"),
+  "architecture.ts": mapOf(DESK, OFFICE, "", '"src/domain/"'),
+  "src/domain/pricing.ts": PRICING,
+};
 const CHANGED: Tree = { ...BEFORE, "src/desk/rules.ts": PRICING + WITH_FEE };
 
 /** What the lane says once a changed file has reached the run, in a checkout without the runner. */
@@ -80,38 +90,72 @@ describe("the mutation lane in a repository with an architecture map", () => {
     expect(verdict.note).toEqual(containing("over 2 changed domain files"));
   });
 
-  // Each kills a lane that passes with nothing to mutate, or that reads one of
-  // two declarations and says nothing of the other.
-  test.each<[string, Tree, string]>([
+  // Kills a lane that reads one of the two declarations and says nothing of the
+  // other, on the way from the first map to the last cut subject.
+  test.each<[string, Tree, Tree, string]>([
+    ["of the element, beside a cut subject", {}, { "src/domain/late.ts": FEE }, REACHED],
+    ["of a cut subject, beside the element", {}, { "src/desk/rules.ts": FEE }, REACHED],
     [
-      "a domain element beside it",
+      "of the element, while no subject is cut",
+      { "architecture.ts": mapOf(OFFICE, UNCUT_DESK, "", '"src/domain/"') },
+      { "src/domain/late.ts": FEE },
+      REACHED,
+    ],
+    [
+      "that the map calls a test, under the element",
+      {},
+      { "src/domain/late.cases.ts": FEE },
+      "no domain file changed",
+    ],
+  ])("a changed file %s", async (_, given, change, note) => {
+    const before = { ...HALF_WAY, ...given };
+    expect(await asked(before, { ...before, ...change })).toEqual(containing(note));
+  });
+
+  // Each kills a lane that passes with nothing to mutate, or with less than was
+  // declared.
+  test.each<[string, Tree, string, string]>([
+    [
+      "a domain element that reaches a cut subject",
+      { ...HALF_WAY, ".oxlintrc.json": elements("src/domain", "src/d*") },
+      "the pure domain is declared twice",
+      ".oxlintrc.json: keep the `domain` element out of the cut subject desk: `src/d*` reaches src/desk/rules.ts",
+    ],
+    [
+      "a domain element whose folder is gone",
       { ".oxlintrc.json": OXLINTRC },
-      ".oxlintrc.json: take the `domain` element out of .oxlintrc.json",
+      "the `domain` element does not name a pure folder",
+      ".oxlintrc.json: take the `domain` element out",
     ],
     [
       "one that does not load",
       { "architecture.ts": 'import "./gone.ts";\nexport default {};\n' },
-      "architecture.ts: architecture.ts could not be loaded: ",
+      "the architecture map cannot be read",
+      "architecture.ts: architecture.ts, the name the architecture map goes by, could not be loaded: ",
     ],
     [
       "one that is no map",
       { "architecture.ts": "export const map = 1;\n" },
-      "architecture.ts: architecture.ts exports no map",
+      "the architecture map cannot be read",
+      "architecture.ts: architecture.ts exports no map, and the name is the map's: write it as `export default defineArchitecture({ … })`, or rename the file",
     ],
     [
       "a file it gives no place",
       { "src/late.ts": FEE },
+      "the architecture map does not place every file",
       "src/late.ts: the map gives this file no place",
     ],
     [
       "a file of a cut subject in none of its parts",
       { "src/desk/late.ts": FEE },
+      "the architecture map does not place every file",
       "src/desk/late.ts: the subject desk is cut, and this file is in none of its parts",
     ],
     [
       "no cut subject",
-      { "architecture.ts": mapOf(OFFICE, DESK.replace(" }", ", uncut: true }")) },
-      "architecture.ts: cut a subject",
+      { "architecture.ts": mapOf(OFFICE, UNCUT_DESK) },
+      "the architecture map says of nothing that it is pure",
+      "architecture.ts: cut a subject, whose `rules` and `model` the lane mutates, or name the pure folder of an uncut one in a `domain` element",
     ],
     [
       "no file to mutate in either part",
@@ -124,12 +168,18 @@ describe("the mutation lane in a repository with an architecture map", () => {
         "src/mail/model.d.ts": "export declare const fee: number;\n",
         "src/mail/store.ts": FEE,
       },
+      "the architecture map says of nothing that it is pure",
       "architecture.ts: put the pure code of a cut subject in its `rules` or `model`",
     ],
-  ])("refuses %s", async (_, tree, says) => {
-    expect(messages(await lane([{ ...BEFORE, ...tree }], { installed: false }))).toEqual([
-      containing(says),
-    ]);
+  ])("refuses %s", async (_, tree, note, says) => {
+    const verdict = await lane([{ ...BEFORE, ...tree }], { installed: false });
+    expect(messages(verdict)).toEqual([containing(says)]);
+    expect(verdict.note).toBe(note);
+  });
+
+  test("a lint config that is gone is what the note says is wrong, and not the map", async () => {
+    const verdict = await lane([without(BEFORE, ".oxlintrc.json")], { installed: false });
+    expect(verdict.note).toBe(".oxlintrc.json cannot be read");
   });
 
   // Kills a lane that asks git for the subject's whole folder.
@@ -174,7 +224,9 @@ describe("the mutation lane in a repository with an architecture map", () => {
 
     const verdict = await mutationLane(laneInput(checkout.root));
     expect(verdict.note).toBe("a changed file never reached the run");
-    expect(messages(verdict)).toEqual([containing("src/desk/rules.ts: ")]);
+    expect(messages(verdict)).toEqual([
+      containing("src/desk/rules.ts: put src/desk/rules.ts back on disk"),
+    ]);
   });
 
   // Kills a list of files written from the repository's top, where the map's

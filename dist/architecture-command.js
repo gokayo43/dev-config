@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { a as grouped, c as plural, i as asText, l as report, n as examined, o as isObject, r as Unable, s as notice, t as EXCEPTIONS } from "./examine-8yEZAm1D.js";
+import { a as grouped, c as plural, i as asText, l as report, n as examined, o as isObject, r as Unable, s as notice, t as EXCEPTIONS } from "./examine-1PtBXTSN.js";
 import { n as messageOf } from "./errors-GgzA-H3D.js";
 import { join } from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
@@ -18,10 +18,10 @@ async function mapOf(root) {
 	try {
 		loaded = await import(pathToFileURL(path).href);
 	} catch (error) {
-		throw new Unable(`${MAP} could not be loaded: ${messageOf(error)}`, { cause: error });
+		throw new Unable(`${MAP}, the name the architecture map goes by, could not be loaded: ${messageOf(error)}`, { cause: error });
 	}
 	const map = isObject(loaded) ? loaded["default"] : void 0;
-	if (!isMap(map)) throw new Unable(`${MAP} exports no map: write it as \`export default defineArchitecture({ … })\``);
+	if (!isMap(map)) throw new Unable(`${MAP} exports no map, and the name is the map's: write it as \`export default defineArchitecture({ … })\`, or rename the file where it is something else`);
 	return map;
 }
 // architecture-command.ts

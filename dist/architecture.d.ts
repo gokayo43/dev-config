@@ -75,6 +75,12 @@ interface PrismaTables {
   readonly schema?: string;
   readonly helpers?: readonly Helper<TableGiven>[];
 }
+/** Files, by pattern or by the directive they open with. */
+type Files = {
+  readonly files: readonly PathPattern[];
+} | {
+  readonly directive: string;
+};
 interface Architecture {
   /** What the check leaves alone. */
   readonly outside?: readonly {
@@ -101,12 +107,10 @@ interface Architecture {
   })[];
   /** What the files `from` names may not reach at run time, through any chain of imports. */
   readonly unreachable?: readonly {
-    readonly from: {
-      readonly files: readonly PathPattern[];
-    } | {
-      readonly directive: string;
-    };
+    readonly from: Files;
     readonly to: readonly Target[];
+    /** The files whose import a compiler replaces by a call to the server: a chain that arrives at one ends there. */
+    readonly endsAt?: Files;
     readonly why: string;
   }[];
   readonly tables?: Tables;

@@ -47,24 +47,43 @@ out.
 
 ### A repo with an architecture map
 
-Where `architecture.ts` stands at the root, [the architecture gate](architecture.md)
-judges the imports, and the domain is the `rules` and `model` of every cut
-subject, each a folder or one file such as `rules.ts`. The lane loads the map and
-asks the gate's own code for the place of every file of the commit, so a file the
-map calls a test is not mutated whatever its name, and neither is anything in an
-uncut subject.
+Where `architecture.ts` stands at the root, meaning the action's
+`working-directory`, [the architecture gate](architecture.md) judges the imports,
+and the domain is the `rules` and `model` of every cut subject, each a folder or
+one file such as `rules.ts`. The lane asks the gate's own code for the place of
+every file of the commit, so a file the map calls a test is not mutated whatever
+its name.
+
+A subject that is still `uncut` has no such parts. A `domain` element, written as
+in [any other repo](#any-other-repo), stands beside the map until the last subject
+is cut: it says what is pure among the files no cut subject holds, the map says it
+of the rest, and the lane grades both. **Take the element out while pure code
+still lies under it, and that code is no longer graded, with nothing said.**
+
+The lane runs the map's file, in its own process, to read the map. A map that
+leaves a timer or a connection open keeps the step from ending until its time
+limit. The name is the map's: an `architecture.ts` that is something else is run
+too, and refused.
+
+`.oxlintrc.json` must be there with a map as well, since without it the lane
+cannot tell whether an element is declared.
+
+The gate comes from the package the repo installs and the lane from the action it
+pins, each with its own copy of the rules that place a file. **A repo with a map
+moves the two pins together**: with the package ahead by a release that adds a
+part, the gate takes a folder the lane refuses.
 
 Each of these is refused, because the lane would otherwise grade a domain it
 does not know, or none:
 
-- a `domain` element in `.oxlintrc.json` beside the map, since the two could
-  disagree: take the element out;
+- a `domain` element that reaches a file of a cut subject, since the two could
+  disagree there: the refusal names the subject and a file;
 - a map that cannot be loaded, or that exports none;
 - a file the map gives no place or two, or one of a cut subject that lies in none
   of its parts, named as the gate names it. The map's other errors are the gate's
   to refuse;
 - a map with no cut subject, or whose cut subjects hold no file the lane mutates
-  in either part;
+  in either part, where no `domain` element stands beside it;
 - a file in either part whose name is no UTF-8, since the lane asks git for each
   file by name and git would find none.
 
@@ -101,7 +120,7 @@ was a green run before it was a refusal:
 | ---------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | a name git C-quotes — a quote, backslash or control character in the path    | refuses, naming the diff header and asking for a rename        |
 | a name that is itself a glob (`[id].ts`, the one every router here produces) | escapes it, so the file is mutated like any other              |
-| a name no escape can express (`{`, `}` and `!` have none)                    | refuses, naming the file Stryker reported it could not resolve |
+| a name no escape can express (`{a,b}` and `{a..c}` have none)                | refuses, naming the file Stryker reported it could not resolve |
 | a project below the git root (every monorepo)                                | reads the diff `--relative`, so the paths are the project's    |
 | a path that opens with `!`, which Stryker takes for an exclusion             | writes it from `./`, so the file is mutated like any other     |
 
@@ -537,9 +556,9 @@ not export, so without that line the run dies on any repo that has a
 ## What it cannot see
 
 - **A domain that is not declared as one.** Pure code that lies outside a cut
-  subject's `rules` and `model`, or outside what the boundaries matrix names, is
-  not mutated until the repo says so — which is the correct order, since nothing
-  holds that code pure either.
+  subject's `rules` and `model` and outside what a `domain` element names is not
+  mutated until the repo says so — which is the correct order, since nothing holds
+  that code pure either.
 - **A change whose mutants all sit in a block it did not write.** Containment is
   a choice about who is answerable, not a claim that those mutants are fine. The
   floor is what still counts them.

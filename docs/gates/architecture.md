@@ -99,6 +99,7 @@ export default defineArchitecture({
     {
       from: { directive: "use client" },
       to: [{ file: "src/base/database.ts" }, { package: "node:*" }],
+      endsAt: { directive: "use server" },
       why: "a browser has neither",
     },
   ],
@@ -126,8 +127,8 @@ export default defineArchitecture({
 - A **cut** subject is one folder whose files lie in the parts below. One that
   is not there yet says `uncut: true`, may span several paths, and names its
   `fronts`. Without `fronts` every file of it may be imported, and it hands out
-  no table. Its files are no screens yet, so any of them may import another
-  subject's `screens`.
+  no table. Its files are in no part yet, so any of them may import another
+  subject's `screens` and `queries`.
 - A subject with `uncut: "open"` has no `fronts` and holds nothing back: every
   file of it may be imported and every table of its own read, wherever the table
   is declared. A write of such a table from outside is still a `write`. It suits
@@ -137,8 +138,11 @@ export default defineArchitecture({
 - `reserved` is a module or a package only the files in `by` may import as a
   value.
 - `unreachable` starts at files, by pattern or by the directive they open with,
-  and says what no chain of run-time imports may lead them to. The gate does not
-  know that a bundler ends a chain at a file with `"use server"`.
+  and says what no chain of run-time imports may lead them to. `endsAt` names, in
+  either of those two ways, the files whose import a compiler replaces by a call
+  to the server: a chain that arrives at one ends there, and every other way to
+  the same place is still refused. The gate takes the map's word for it. An
+  `endsAt` that names a file no chain from the entry's `from` meets is an error.
 - A `package` in `reserved` and `unreachable` covers what lies under it:
   `node:fs` is also `fs` and `node:fs/promises`. `node:*` is every module of
   Node's, and `bun` and `bun:*` belong to the runtime as well, whichever runtime
@@ -218,7 +222,8 @@ empty one is left out, and a file in none of them is an error of the map.
 | `server`  | what `index` may, and `index`                          |
 
 [The mutation lane](mutation-lane.md) mutates the `rules` and `model` of every
-cut subject, in a repository that turns it on.
+cut subject, in a repository that turns it on. The pure code of the others it
+finds by a `domain` element of the lint config, until the last one is cut.
 
 Every part may import itself. `index`, `server`, `queries` and `screens` are the
 **fronts**, the files other subjects may import; of a front that is a folder,
@@ -228,33 +233,41 @@ that also ships code to a browser, and holds what only a server may load.
 
 `queries` is where a browser asks the subject's doors for something: the query
 options, the mutations and the hooks over them. It is for pages, and for other
-subjects' `queries` and `screens`. It names a door by its type where the call
-goes over HTTP, and imports the door itself where a compiler puts the call in its
-place, as with TanStack Start's server functions. The gate does not know that
-compiler, so to `unreachable` such a door is an import like any other, and the
-compiler's own check holds what a browser may load past it.
+subjects' `queries` and `screens`. How it reaches a door depends on the program,
+and the gate does not know which kind it judges until the map says so in
+`unreachable`:
+
+- **A compiler puts the call in the import's place**, as with TanStack Start's
+  server functions and Next's server actions. `queries` imports the door itself.
+  The entry that says what a browser may not load names the doors in `endsAt`,
+  by pattern, as `endsAt: { files: ["src/*/doors/"] }`, or by their directive, as
+  in the map above. Without it every screen that asks a question is refused.
+- **The browser calls an API over HTTP.** `queries` names the door by its type
+  alone, and an `unreachable` entry without `endsAt` holds it to that, from what
+  the browser loads to `src/*/doors/`. Without the entry nothing refuses a door
+  imported as a value, and the door goes into the browser's bundle.
 
 ## The rules
 
 Each finding opens with one of these words.
 
-| Rule          | Refuses                                                                                                                                                                      |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `order`       | an import of a subject that is not in the importer's `uses`                                                                                                                  |
-| `front`       | an import into another subject that lands on no front of it, or on its `screens` or `queries` from a part they are not for                                                   |
-| `layer`       | an import inside a cut subject that the table above does not hold                                                                                                            |
-| `pure`        | in `rules` and `model`: the clock or chance, a value import of what is `reserved`, or of a name another subject's front takes from its `doors`, `steps`, `store` or `client` |
-| `door`        | an import of a file in `doors` by anything but the wiring and the subject's own `doors` and `queries`                                                                        |
-| `base`        | an import by the base of a subject, a page or the wiring                                                                                                                     |
-| `wiring`      | an import of the wiring by anything else                                                                                                                                     |
-| `pages`       | an import of a page by anything but pages and the wiring                                                                                                                     |
-| `circle`      | each import inside a circle of files that load each other                                                                                                                    |
-| `reserved`    | a value import of what the map reserves, outside the files in `by`                                                                                                           |
-| `unreachable` | a chain of run-time imports the map rules out, printed whole, the shortest one                                                                                               |
-| `write`       | a write of a table outside its owner's `store`, or outside its owner's files where that is uncut; in a cut subject, a name of its own `store` that writes, taken by a door   |
-| `read`        | a read of another subject's table that its front does not hand out and that is not `"open"`                                                                                  |
-| `lent`        | a table a front hands out that no other subject reads or points a foreign key at                                                                                             |
-| `unread`      | what the gate could not follow, so that it is never silent: see below                                                                                                        |
+| Rule          | Refuses                                                                                                                                                                                 |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `order`       | an import of a subject that is not in the importer's `uses`                                                                                                                             |
+| `front`       | an import into another subject that lands on no front of it, or on its `screens` or `queries` from a part they are not for                                                              |
+| `layer`       | an import inside a cut subject that the table above does not hold                                                                                                                       |
+| `pure`        | in `rules` and `model`: the clock or chance, a value import of what is `reserved`, or of a name another subject's front takes from its `queries`, `doors`, `steps`, `store` or `client` |
+| `door`        | an import of a file in `doors` by anything but the wiring and the subject's own `doors` and `queries`                                                                                   |
+| `base`        | an import by the base of a subject, a page or the wiring                                                                                                                                |
+| `wiring`      | an import of the wiring by anything else                                                                                                                                                |
+| `pages`       | an import of a page by anything but pages and the wiring                                                                                                                                |
+| `circle`      | each import inside a circle of files that load each other                                                                                                                               |
+| `reserved`    | a value import of what the map reserves, outside the files in `by`                                                                                                                      |
+| `unreachable` | a chain of run-time imports the map rules out, printed whole, the shortest one                                                                                                          |
+| `write`       | a write of a table outside its owner's `store`, or outside its owner's files where that is uncut; in a cut subject, a name of its own `store` that writes, taken by a door              |
+| `read`        | a read of another subject's table that its front does not hand out and that is not `"open"`                                                                                             |
+| `lent`        | a table a front hands out that no other subject reads or points a foreign key at                                                                                                        |
+| `unread`      | what the gate could not follow, so that it is never silent: see below                                                                                                                   |
 
 `order`, `front`, `layer`, `door`, `base`, `wiring` and `pages` count an import
 of a type. `circle`, `reserved`, `unreachable` and `pure` count what is there as
