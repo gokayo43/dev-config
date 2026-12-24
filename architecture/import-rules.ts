@@ -8,6 +8,7 @@ import { type Facts, type Finding, unread } from "./findings.ts";
 import { type Edge, type Graph, type PackageEdge, packageName } from "./imports.ts";
 import {
   type Architecture,
+  type Files,
   type MapError,
   matcher,
   type Part,
@@ -15,7 +16,7 @@ import {
   slashed,
   type Target,
 } from "./map.ts";
-import { chains, circles, grouped, reaching } from "./walks.ts";
+import { chains, circles, grouped, type Links, reaching } from "./walks.ts";
 
 export function importRules(facts: Facts): { findings: Finding[]; errors: MapError[] } {
   const { findings, errors } = judgeImports(facts);
@@ -28,7 +29,7 @@ export function importRules(facts: Facts): { findings: Finding[]; errors: MapErr
       ...judgeUnreachable(facts),
       ...judgeReading(facts),
     ],
-    errors: [...errors, ...deadDirectives(facts)],
+    errors: [...errors, ...deadStarts(facts), ...deadEnds(facts)],
   };
 }
 
@@ -40,7 +41,8 @@ const LAYERS_BELOW: Readonly<Record<Part, readonly Part[]>> = {
   rules: ["rules", "tables", "model"],
   tables: ["tables", "model"],
   model: ["model"],
-  screens: ["screens", "rules", "model"],
+  queries: ["queries", "doors", "rules", "model"],
+  screens: ["screens", "queries", "rules", "model"],
   index: ["index", "steps", "store", "client", "rules", "tables", "model"],
   server: ["server", "index", "steps", "store", "client", "rules", "tables", "model"],
 };
@@ -128,7 +130,9 @@ type InSubject = Extract<Place, { in: "subject" }>;
 /** An import between two files of one subject. */
 function inside(from: InSubject, to: InSubject, edge: Edge): Refusal[] {
   if (from.part === undefined || to.part === undefined) return [];
-  if (to.part === "doors" && from.part !== "doors") return [door(to)];
+  if (to.part === "doors" && !LAYERS_BELOW[from.part].includes("doors")) {
+    return [door(from, to)];
+  }
   if (from.part === "rules" && to.part === "tables" && edge.runtime) {
     return [
       {
@@ -149,11 +153,27 @@ function inside(from: InSubject, to: InSubject, edge: Edge): Refusal[] {
   ];
 }
 
-const door = (to: InSubject): Refusal => ({
-  rule: "door",
-  why: `a door of ${to.subject} is imported by the wiring and by its other doors alone`,
-  fix: "call the step the door calls, through the subject's front where the caller is another subject",
-});
+/** The parts a browser loads. */
+const IN_BROWSER: ReadonlySet<Part> = new Set(["screens", "queries"]);
+
+function door(from: Place, to: InSubject): Refusal {
+  const asks =
+    from.in === "pages" ||
+    (from.in === "subject" && from.part !== undefined && IN_BROWSER.has(from.part));
+  return {
+    rule: "door",
+    why: `a door of ${to.subject} is imported by the wiring, its other doors and its queries alone`,
+    fix: asks
+      ? `ask through the queries of ${to.subject}, and have them call this door where they do not yet`
+      : "call the step the door calls, through the subject's front where the caller is another subject",
+  };
+}
+
+/** The fronts a browser loads, each with the parts of another subject that may import it. */
+const BROWSER_FRONTS: ReadonlyMap<Part, ReadonlySet<Part>> = new Map([
+  ["screens", new Set<Part>(["screens"])],
+  ["queries", new Set<Part>(["queries", "screens"])],
+]);
 
 /** An import that lands in another subject. */
 function across(map: Architecture, from: Place, to: InSubject): Refusal[] {
@@ -165,31 +185,30 @@ function across(map: Architecture, from: Place, to: InSubject): Refusal[] {
       fix: `leave ${to.subject} out of ${from.subject}, or add it to \`uses\` where that is the direction the two were meant to have`,
     });
   }
-  if (to.part === "doors") return [...refusals, door(to)];
+  if (to.part === "doors") return [...refusals, door(from, to)];
   if (!to.open) {
     refusals.push({
       rule: "front",
       why: `this file is no front of ${to.subject}`,
       fix: `import it from ${to.subject}'s front, and have the front hand it out where it does not yet`,
     });
-  } else if (
-    to.part === "screens" &&
-    from.in === "subject" &&
-    from.part !== undefined &&
-    from.part !== "screens"
-  ) {
-    refusals.push({
-      rule: "front",
-      why: `the screens of ${to.subject} are for pages and for other subjects' screens, and this is ${from.part}`,
-      fix: "import it in screens, or take what is no component from the subject's index or server",
-    });
+  } else if (from.in === "subject" && from.part !== undefined && to.part !== undefined) {
+    const { part } = to;
+    const readers = BROWSER_FRONTS.get(part);
+    if (readers !== undefined && !readers.has(from.part)) {
+      refusals.push({
+        rule: "front",
+        why: `the ${part} of ${to.subject} are for pages and for other subjects' ${[...readers].join(" and ")}, and this is ${from.part}`,
+        fix: `import it there, or take what is ${part === "screens" ? "no component" : "no question to the server"} from the subject's index or server`,
+      });
+    }
   }
   return refusals;
 }
 
 // --- pure ---
 
-const REACHES_OUT: ReadonlySet<Part> = new Set(["doors", "steps", "store", "client"]);
+const REACHES_OUT: ReadonlySet<Part> = new Set(["queries", "doors", "steps", "store", "client"]);
 
 function judgePure(facts: Facts): Finding[] {
   const isPure = (file: string): boolean => {
@@ -325,15 +344,21 @@ function judgeCircles(facts: Facts): Finding[] {
     }));
 }
 
-function startsOf(
-  { modules }: Facts,
-  from: NonNullable<Architecture["unreachable"]>[number]["from"],
-): string[] {
+function filesOf({ modules }: Facts, which: Files): string[] {
   const files = [...modules.keys()];
-  return "files" in from
-    ? files.filter(matcher(from.files))
-    : files.filter((file) => modules.get(file)?.directives.includes(from.directive));
+  return "files" in which
+    ? files.filter(matcher(which.files))
+    : files.filter((file) => modules.get(file)?.directives.includes(which.directive));
 }
+
+/** The links with none that arrives at one of `ends`. */
+function endingAt(links: Links, ends: ReadonlySet<string>): Links {
+  if (ends.size === 0) return links;
+  return new Map([...links].map(([from, tos]) => [from, tos.filter((to) => !ends.has(to))]));
+}
+
+const endsOf = (facts: Facts, endsAt: Files | undefined): ReadonlySet<string> =>
+  new Set(endsAt === undefined ? [] : filesOf(facts, endsAt));
 
 /** The shortest run-time chain from one file to one thing it must not reach. */
 export interface Reach {
@@ -344,10 +369,10 @@ export interface Reach {
   readonly chain: string;
 }
 
-/** Answers the chains from some files to some targets, over links that are made once. */
+/** Answers the chains from some files to some targets that pass none of `ends`, over links that are made once. */
 export function reachOver(
   loads: Loads,
-): (starts: readonly string[], to: readonly Target[]) => Reach[] {
+): (starts: readonly string[], to: readonly Target[], ends?: ReadonlySet<string>) => Reach[] {
   const { graph, modules } = loads;
   const links = linksOf(loads);
   for (const { from, package: name, runtime } of graph.packages) {
@@ -358,7 +383,7 @@ export function reachOver(
   }
   const packages = [...new Set(graph.packages.map(({ package: name }) => name))];
   const files = [...modules.keys()];
-  return (starts, to) => {
+  return (starts, to, ends = new Set()) => {
     const targets = new Set(
       to.flatMap((target) =>
         "file" in target
@@ -366,9 +391,10 @@ export function reachOver(
           : packages.filter((name) => isPackage(target.package, name)),
       ),
     );
-    const within = reaching(links, targets);
+    const open = endingAt(links, ends);
+    const within = reaching(open, targets);
     return starts.flatMap((start) =>
-      chains(links, start, targets, within).map((chain) => {
+      chains(open, start, targets, within).map((chain) => {
         const next = nth(chain, 1);
         const first = [...graph.edges, ...graph.packages].find(
           (edge) => edge.from === start && next === ("to" in edge ? edge.to : edge.package),
@@ -391,20 +417,22 @@ function judgeUnreachable(facts: Facts): Finding[] {
   const { unreachable = [] } = facts.map;
   if (unreachable.length === 0) return [];
   const reach = reachOver(facts);
-  return unreachable.flatMap(({ from, to, why }) =>
-    reach(startsOf(facts, from), to).map(({ start, chain, ...end }): Finding => ({
-      rule: "unreachable",
-      from: start,
-      ...end,
-      why: `${why}; it is reached by ${chain}`,
-      fix: BREAK_THE_CHAIN,
-    })),
+  return unreachable.flatMap(({ from, to, endsAt, why }) =>
+    reach(filesOf(facts, from), to, endsOf(facts, endsAt)).map(
+      ({ start, chain, ...end }): Finding => ({
+        rule: "unreachable",
+        from: start,
+        ...end,
+        why: `${why}; it is reached by ${chain}`,
+        fix: `${BREAK_THE_CHAIN}; where a compiler puts a call to the server in an import's place, name the file it imports in \`endsAt\``,
+      }),
+    ),
   );
 }
 
-function deadDirectives(facts: Facts): MapError[] {
+function deadStarts(facts: Facts): MapError[] {
   return (facts.map.unreachable ?? []).flatMap(({ from }) =>
-    "directive" in from && startsOf(facts, from).length === 0
+    "directive" in from && filesOf(facts, from).length === 0
       ? [
           {
             message: `\`unreachable\` starts at the files with the directive "${from.directive}", and no file has it: correct it or take it out`,
@@ -413,6 +441,32 @@ function deadDirectives(facts: Facts): MapError[] {
       : [],
   );
 }
+
+/** Each end of a chain that no chain meets. A pattern that matches no file, and a start that is no file, are errors of their own. */
+function deadEnds(facts: Facts): MapError[] {
+  return (facts.map.unreachable ?? []).flatMap(({ from, endsAt }): MapError[] => {
+    const starts = filesOf(facts, from);
+    if (endsAt === undefined || starts.length === 0) return [];
+    const links = linksOf(facts);
+    const ends = endsOf(facts, endsAt);
+    const open = endingAt(links, ends);
+    const walked = new Set(starts);
+    for (const file of walked) for (const to of open.get(file) ?? []) walked.add(to);
+    const met = new Set([...walked].flatMap((file) => links.get(file) ?? []));
+    const unmet = (files: Iterable<string>): boolean => [...files].every((file) => !met.has(file));
+    if ("directive" in endsAt) {
+      return unmet(ends) ? [deadEnd(`the files with the directive "${endsAt.directive}"`)] : [];
+    }
+    return endsAt.files.flatMap((pattern) => {
+      const files = [...ends].filter(matcher([pattern]));
+      return files.length > 0 && unmet(files) ? [deadEnd(`\`${pattern}\``)] : [];
+    });
+  });
+}
+
+const deadEnd = (where: string): MapError => ({
+  message: `\`unreachable\` ends a chain at ${where}, and no chain from its \`from\` meets one: correct it or take it out`,
+});
 
 export function judgeReading({ places, modules, graph, unparsed }: Loads): Finding[] {
   return [

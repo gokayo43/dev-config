@@ -354,9 +354,10 @@ export async function scratchRepository(root: string): Promise<Scratch> {
  * A pathspec written from the project, as the repository's top reads it: the
  * scratch directory has no working directory below the top to be read from.
  * The prefix is escaped, since a directory named like `[id]` is a pattern to
- * git otherwise.
+ * git otherwise, except under `literal`, where git reads a backslash as itself.
  */
 function fromTop(prefix: string, pathspec: string): string {
   const magic = /^:\([^)]*\)/.exec(pathspec)?.[0] ?? "";
-  return `${magic}${prefix.replaceAll(/[*?[\\]/g, "\\$&")}${pathspec.slice(magic.length)}`;
+  const above = magic === ":(literal)" ? prefix : prefix.replaceAll(/[*?[\\]/g, "\\$&");
+  return `${magic}${above}${pathspec.slice(magic.length)}`;
 }

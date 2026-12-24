@@ -7,7 +7,7 @@ import { history, type Tree } from "./tree.ts";
 /** What a gate over `src/domain` is told the last commit wrote, of the project at `project`. */
 async function written(
   trees: readonly Tree[],
-  { project = "", keepsMoved = false } = {},
+  { project = "", keepsMoved = false, pathspecs = [":(glob)src/domain/**"] } = {},
 ): Promise<BranchChange> {
   await using checkout = await history(...trees);
   return await branchChange(
@@ -15,7 +15,7 @@ async function written(
     { baseRef: "", before: "" },
     {
       why: "to compare",
-      pathspecs: [":(glob)src/domain/**"],
+      pathspecs,
       keeps: () => true,
       keepsMoved: () => keepsMoved,
       noun: "domain file",
@@ -125,4 +125,18 @@ describe("the lines a branch wrote in a file it moved", () => {
       changed(Object.fromEntries(many.map((at) => [`src/domain/${at}/rules.ts`, [5]]))),
     );
   });
+});
+
+// Kills one escape for every pathspec: under `literal` git reads the backslash
+// as part of the folder's name and finds no file, which reads as no change.
+test("a file named literally is found in a project whose folder is named like a pattern", async () => {
+  const change = await written(
+    [
+      { "apps/[x]/README.md": "" },
+      { "apps/[x]/README.md": "", "apps/[x]/src/domain/rate.ts": lines(1) },
+    ],
+    { project: "apps/[x]", pathspecs: [":(literal)src/domain/rate.ts"] },
+  );
+
+  expect(change).toEqual(changed({ "src/domain/rate.ts": [1] }));
 });

@@ -144,6 +144,12 @@ describe("a map is wrong", () => {
   const errorsOf = (map: Partial<Architecture>, more: Tree = {}): string[] =>
     judged({ ...right, ...map }, { ...tree, ...more }).errors.map(({ message }) => message);
 
+  const DESK_TO_BOOKS = {
+    from: { files: ["src/desk/a.ts"] },
+    to: [{ package: "node:*" }],
+    why: "",
+  } as const;
+
   test("and the right one is not", () => {
     expect(errorsOf({})).toEqual([]);
   });
@@ -219,6 +225,25 @@ describe("a map is wrong", () => {
       '"use client"',
     ],
     [
+      "an end of a chain that is gone",
+      { unreachable: [{ ...DESK_TO_BOOKS, endsAt: { files: ["src/gone.ts"] } }] },
+      {},
+      "`src/gone.ts` in unreachable matches no file",
+    ],
+    // Kills a check that asks only whether the file is there.
+    [
+      "an end no chain meets, beside one that is met",
+      { unreachable: [{ ...DESK_TO_BOOKS, endsAt: { files: ["src/desk/b.ts", "src/books/"] } }] },
+      { "src/desk/a.ts": 'import "./b";', "src/desk/b.ts": "" },
+      "ends a chain at `src/books/`",
+    ],
+    [
+      "a directive that ends no chain",
+      { unreachable: [{ ...DESK_TO_BOOKS, endsAt: { directive: "use server" } }] },
+      { "src/desk/a.ts": "", "src/books/doors.ts": '"use server";' },
+      'the directive "use server"',
+    ],
+    [
       "tables with no reader",
       { subjects: { ...right.subjects, desk: { ...desk, tables: ["books"] } } },
       {},
@@ -270,7 +295,7 @@ describe("a map is wrong", () => {
 
 test("the map's types refuse an entry the check would pass over", () => {
   type Books<More> = { title: "Books"; uses: [] } & More;
-  // A cut subject's fronts are index, server and screens in its one folder.
+  // A cut subject's fronts are parts of its one folder.
   expectTypeOf<Books<{ paths: ["src/books/"] }>>().toExtend<Subject>();
   expectTypeOf<Books<{ paths: ["src/books/"]; fronts: ["src/a.ts"] }>>().not.toExtend<Subject>();
   expectTypeOf<Books<{ paths: ["src/books/", "src/more/"] }>>().not.toExtend<Subject>();

@@ -4,9 +4,15 @@
  */
 import { describe, expect, test } from "bun:test";
 
+import { join } from "node:path";
+
+import { mapOf } from "../architecture/load.ts";
 import type { Architecture } from "../architecture/map.ts";
+import { must } from "../narrowing.ts";
 import { judged, linesOf } from "./architecture-library.ts";
-import type { Tree } from "./tree.ts";
+import { scratch, type Tree } from "./tree.ts";
+
+const ROOT = join(import.meta.dir, "..");
 
 const OK = "export const ok = 1;";
 
@@ -59,7 +65,8 @@ const MAY: Readonly<Record<string, string>> = {
   rules: "rules model",
   tables: "tables model",
   model: "model",
-  screens: "screens rules model",
+  queries: "queries doors rules model",
+  screens: "screens queries rules model",
   index: "index steps store client rules tables model",
   server: "server index steps store client rules tables model",
 };
@@ -70,7 +77,7 @@ describe("layer", () => {
     "%s importing %s",
     (from, to) => {
       const allowed = (MAY[from] ?? "").split(" ").includes(to);
-      const rule = to === "doors" && from !== "doors" ? "door" : "layer";
+      const rule = to === "doors" ? "door" : "layer";
       expect(
         found({
           [`src/books/${from}/one.ts`]: takes(`books/${to}/two`),
@@ -143,6 +150,17 @@ const CLIENT: Partial<Architecture> = {
 };
 const DATABASE: Tree = { "src/base/database.ts": OK };
 
+/** What a browser may not load, and a chain through a door to it. */
+const BROWSER = {
+  to: [{ file: "src/base/database.ts" }],
+  why: "a browser has no database",
+} as const;
+const ASKED: Tree = {
+  ...DATABASE,
+  "src/books/doors.ts": takes("base/database"),
+  "src/books/queries.ts": takes("books/doors"),
+};
+
 const PAIRS: readonly (readonly [string, Pair])[] = [
   [
     "order: a subject the other does not use",
@@ -200,6 +218,48 @@ const PAIRS: readonly (readonly [string, Pair])[] = [
         "src/loans/screens.tsx": takes("books/screens/cover"),
         "src/pages/a.ts": takes("books/screens/cover"),
       },
+    },
+  ],
+  [
+    "front: queries in what a browser does not load",
+    {
+      given: { "src/books/queries.ts": OK },
+      wrong: {
+        "src/loans/doors.ts": takes("books/queries"),
+        "src/loans/index.ts": takes("books/queries"),
+        "src/loans/server.ts": takes("books/queries"),
+        "src/loans/steps.ts": takes("books/queries"),
+      },
+      lines: [
+        "front src/loans/doors.ts -> src/books/queries.ts",
+        "front src/loans/index.ts -> src/books/queries.ts",
+        "front src/loans/server.ts -> src/books/queries.ts",
+        "front src/loans/steps.ts -> src/books/queries.ts",
+      ],
+      right: {
+        "src/desk/a.ts": takes("books/queries"),
+        "src/loans/queries.ts": takes("books/queries"),
+        "src/loans/screens.tsx": takes("books/queries"),
+        "src/pages/a.ts": takes("books/queries"),
+      },
+    },
+  ],
+  [
+    "front: screens in queries, which a page loads before it draws",
+    {
+      given: { "src/books/screens.tsx": OK },
+      wrong: { "src/loans/queries.ts": takes("books/screens") },
+      lines: ["front src/loans/queries.ts -> src/books/screens.tsx"],
+      right: { "src/loans/screens.tsx": takes("books/screens") },
+    },
+  ],
+  [
+    "door: a door in another subject's queries",
+    {
+      given: { "src/books/doors.ts": OK },
+      wrong: { "src/loans/queries.ts": takes("books/doors") },
+      lines: ["door src/loans/queries.ts -> src/books/doors.ts"],
+      right: { "src/books/queries.ts": takes("books/doors") },
     },
   ],
   [
@@ -312,6 +372,37 @@ const PAIRS: readonly (readonly [string, Pair])[] = [
       },
     },
   ],
+  // Kills an end the walk goes past, and one that ends its importer's other chains too.
+  [
+    "unreachable: past a file a compiler replaces by a call, named by a pattern",
+    {
+      map: {
+        unreachable: [
+          { ...BROWSER, from: { files: ["src/pages/"] }, endsAt: { files: ["src/*/doors.ts"] } },
+        ],
+      },
+      given: { ...ASKED, "src/pages/a.ts": 'import "~/books/queries";' },
+      wrong: { "src/books/queries.ts": 'import "~/books/doors"; import "~/base/database";' },
+      lines: ["unreachable src/pages/a.ts -> src/base/database.ts"],
+      right: {},
+    },
+  ],
+  [
+    "unreachable: past a file a compiler replaces by a call, named by its directive",
+    {
+      map: {
+        unreachable: [
+          { ...BROWSER, from: { directive: "use client" }, endsAt: { directive: "use server" } },
+        ],
+      },
+      given: { ...ASKED, "src/books/doors.ts": `"use server"; ${takes("base/database")}` },
+      wrong: {
+        "src/pages/a.ts": `"use client"; import "~/books/queries"; import "~/base/database";`,
+      },
+      lines: ["unreachable src/pages/a.ts -> src/base/database.ts"],
+      right: { "src/pages/a.ts": `"use client"; import "~/books/queries";` },
+    },
+  ],
   [
     "unread: an import that lands on nothing",
     {
@@ -376,8 +467,78 @@ test.each([
   expect(findings.map(({ rule, line }) => [rule, line])).toEqual([["unreachable", 3]]);
 });
 
+// Kills one answer for every caller: a screen that is sent to the step is refused there too.
+test.each([
+  ["src/books/screens.tsx", "through the queries of books"],
+  ["src/loans/screens.tsx", "through the queries of books"],
+  ["src/loans/queries.ts", "through the queries of books"],
+  ["src/pages/a.ts", "through the queries of books"],
+  ["src/books/index.ts", "call the step"],
+  ["src/loans/steps.ts", "call the step"],
+  ["src/desk/a.ts", "call the step"],
+])("the refusal of a door names the way for %s", (from, says) => {
+  const { findings } = judged(MAP, {
+    ...FILES,
+    "src/books/doors.ts": OK,
+    [from]: takes("books/doors"),
+  });
+  expect(findings.map(({ rule, fix }) => [rule, fix.includes(says)])).toEqual([["door", true]]);
+});
+
+/** The library as the page's example map has it, with a screen that asks its door through `queries`. */
+const EXAMPLE: Tree = {
+  "generated/names.ts": OK,
+  "architecture.ts": OK,
+  "vite.config.ts": OK,
+  "src/base/database.ts": 'import * as library from "~/library/tables"; export const db = library;',
+  "src/server.ts": OK,
+  "src/pages/home.tsx": OK,
+  "src/library/tables.ts":
+    'import { mysqlTable } from "drizzle-orm/mysql-core"; export const books = mysqlTable("books", {});',
+  "src/library/store.ts": 'import { db } from "~/base/database"; export const open = () => db;',
+  "src/library/doors.ts": '"use server"; import { open } from "./store"; export const list = open;',
+  "src/library/queries.ts": 'import { list } from "./doors"; export const asked = () => list();',
+  "src/library/screens.tsx":
+    '"use client"; import { asked } from "./queries"; export const a = asked;',
+  "src/desk/index.ts":
+    'import { mysqlTable } from "drizzle-orm/mysql-core"; export const loans = mysqlTable("loans", {});',
+  "src/loans.ts": OK,
+};
+
+// Kills an example whose `unreachable` refuses the chain the page tells a reader to build.
+test("the page's example map takes a screen that asks through queries", async () => {
+  const page = await Bun.file(join(ROOT, "docs/gates/architecture.md")).text();
+  const [, example = ""] =
+    /```ts\nimport \{ defineArchitecture \}.*\n([\s\S]*?)```/.exec(page) ?? [];
+  await using folder = await scratch();
+  // The package itself would bring the whole gate into this process, half of it never called.
+  await Bun.write(
+    join(folder.root, "architecture.ts"),
+    `const defineArchitecture = <T>(map: T): T => map;\n${example}`,
+  );
+  const { errors, findings } = judged(must(await mapOf(folder.root)), EXAMPLE);
+
+  expect(errors).toEqual([]);
+  expect(findings.filter(({ rule }) => rule === "unreachable")).toEqual([]);
+});
+
 describe("pure", () => {
   const rule = "src/loans/rules.ts";
+
+  // Its own index hands no queries out, so a front that is not cut yet is the way they come.
+  test("a rule that takes a question to the server from a front that is not cut", () => {
+    const map: Partial<Architecture> = {
+      subjects: { ...MAP.subjects, loans: { ...LOANS, uses: ["shelf"] } },
+    };
+    const tree: Tree = {
+      "src/books/queries.ts": OK,
+      "src/shelf/front.ts": 'export { ok } from "~/books/queries";',
+    };
+    expect(found({ ...tree, [rule]: takes("shelf/front") }, map)).toEqual([
+      `pure ${rule} -> src/shelf/front.ts`,
+    ]);
+    expect(found({ ...tree, "src/loans/screens.tsx": takes("shelf/front") }, map)).toEqual([]);
+  });
 
   test.each([
     ["Date.now()", "Date.now"],

@@ -512,11 +512,12 @@ function spelled(node, depth) {
 * types `architecture.ts` is written in, the patterns it is written with, and
 * the errors a map can hold before any file is read.
 */
-/** The parts of a cut subject: its layers, and the two fronts that are no layer. */
+/** The parts of a cut subject: its fronts, then its layers from the doors down. */
 const PARTS = [
 	"index",
 	"server",
 	"screens",
+	"queries",
 	"doors",
 	"steps",
 	"store",
@@ -644,7 +645,8 @@ const PART = new Map(PARTS.map((part) => [part, part]));
 const FRONTS = /* @__PURE__ */ new Set([
 	"index",
 	"server",
-	"screens"
+	"screens",
+	"queries"
 ]);
 const EXTENSION = /(?:\.d)?\.[cm]?[jt]sx?$/;
 /** The part of a cut subject a file is, by its path below the subject's folder. */
@@ -777,8 +779,8 @@ function deadPatterns(map, files) {
 	}
 	for (const joint of map.joints ?? []) add("joints", [joint.file, joint.may]);
 	for (const each of map.reserved ?? []) target("reserved", each);
-	for (const { from, to } of map.unreachable ?? []) {
-		if ("files" in from) add("unreachable", from.files);
+	for (const { from, to, endsAt } of map.unreachable ?? []) {
+		for (const each of [from, endsAt]) if (each !== void 0 && "files" in each) add("unreachable", each.files);
 		for (const each of to) target("unreachable", each);
 	}
 	for (const { paths } of map.tables?.handlers ?? []) add("tables.handlers", paths);

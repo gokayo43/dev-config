@@ -1,5 +1,5 @@
 import { must, nth } from "./narrowing.js";
-import { a as Unable, c as exportName, d as isRead, f as isType, g as said, i as slashed, m as lineAt, n as matcher, o as bare, p as keyOf$1, s as calledName, v as takenName, x as walk, y as topScope } from "./map-BLGezeyj.js";
+import { a as Unable, c as exportName, d as isRead, f as isType, g as said, i as slashed, m as lineAt, n as matcher, o as bare, p as keyOf$1, s as calledName, v as takenName, x as walk, y as topScope } from "./map-Do_CWkD-.js";
 import { posix } from "node:path";
 import "node:fs/promises";
 import { spawnSync } from "node:child_process";
@@ -2221,7 +2221,11 @@ function importRules(facts) {
 			...judgeUnreachable(facts),
 			...judgeReading(facts)
 		],
-		errors: [...errors, ...deadDirectives(facts)]
+		errors: [
+			...errors,
+			...deadStarts(facts),
+			...deadEnds(facts)
+		]
 	};
 }
 const LAYERS_BELOW = {
@@ -2261,8 +2265,15 @@ const LAYERS_BELOW = {
 	],
 	tables: ["tables", "model"],
 	model: ["model"],
+	queries: [
+		"queries",
+		"doors",
+		"rules",
+		"model"
+	],
 	screens: [
 		"screens",
+		"queries",
 		"rules",
 		"model"
 	],
@@ -2346,7 +2357,7 @@ const named = (place) => place.in === "subject" ? `the subject ${place.subject}`
 /** An import between two files of one subject. */
 function inside(from, to, edge) {
 	if (from.part === void 0 || to.part === void 0) return [];
-	if (to.part === "doors" && from.part !== "doors") return [door(to)];
+	if (to.part === "doors" && !LAYERS_BELOW[from.part].includes("doors")) return [door(from, to)];
 	if (from.part === "rules" && to.part === "tables" && edge.runtime) return [{
 		rule: "layer",
 		why: "rules take only types of tables, so that a rule is called without a database",
@@ -2360,11 +2371,18 @@ function inside(from, to, edge) {
 		fix: "move the code to the layer that may use it, or have the layer above fetch the value and hand it down"
 	}];
 }
-const door = (to) => ({
-	rule: "door",
-	why: `a door of ${to.subject} is imported by the wiring and by its other doors alone`,
-	fix: "call the step the door calls, through the subject's front where the caller is another subject"
-});
+/** The parts a browser loads. */
+const IN_BROWSER = /* @__PURE__ */ new Set(["screens", "queries"]);
+function door(from, to) {
+	const asks = from.in === "pages" || from.in === "subject" && from.part !== void 0 && IN_BROWSER.has(from.part);
+	return {
+		rule: "door",
+		why: `a door of ${to.subject} is imported by the wiring, its other doors and its queries alone`,
+		fix: asks ? `ask through the queries of ${to.subject}, and have them call this door where they do not yet` : "call the step the door calls, through the subject's front where the caller is another subject"
+	};
+}
+/** The fronts a browser loads, each with the parts of another subject that may import it. */
+const BROWSER_FRONTS = /* @__PURE__ */ new Map([["screens", /* @__PURE__ */ new Set(["screens"])], ["queries", /* @__PURE__ */ new Set(["queries", "screens"])]]);
 /** An import that lands in another subject. */
 function across(map, from, to) {
 	const refusals = [];
@@ -2373,20 +2391,25 @@ function across(map, from, to) {
 		why: `the subject ${from.subject} does not name ${to.subject} in its \`uses\``,
 		fix: `leave ${to.subject} out of ${from.subject}, or add it to \`uses\` where that is the direction the two were meant to have`
 	});
-	if (to.part === "doors") return [...refusals, door(to)];
+	if (to.part === "doors") return [...refusals, door(from, to)];
 	if (!to.open) refusals.push({
 		rule: "front",
 		why: `this file is no front of ${to.subject}`,
 		fix: `import it from ${to.subject}'s front, and have the front hand it out where it does not yet`
 	});
-	else if (to.part === "screens" && from.in === "subject" && from.part !== void 0 && from.part !== "screens") refusals.push({
-		rule: "front",
-		why: `the screens of ${to.subject} are for pages and for other subjects' screens, and this is ${from.part}`,
-		fix: "import it in screens, or take what is no component from the subject's index or server"
-	});
+	else if (from.in === "subject" && from.part !== void 0 && to.part !== void 0) {
+		const { part } = to;
+		const readers = BROWSER_FRONTS.get(part);
+		if (readers !== void 0 && !readers.has(from.part)) refusals.push({
+			rule: "front",
+			why: `the ${part} of ${to.subject} are for pages and for other subjects' ${[...readers].join(" and ")}, and this is ${from.part}`,
+			fix: `import it there, or take what is ${part === "screens" ? "no component" : "no question to the server"} from the subject's index or server`
+		});
+	}
 	return refusals;
 }
 const REACHES_OUT = /* @__PURE__ */ new Set([
+	"queries",
 	"doors",
 	"steps",
 	"store",
@@ -2491,11 +2514,17 @@ function judgeCircles(facts) {
 		fix: "move what both need into a file neither imports back, or hand it over as an argument"
 	}));
 }
-function startsOf({ modules }, from) {
+function filesOf({ modules }, which) {
 	const files = [...modules.keys()];
-	return "files" in from ? files.filter(matcher(from.files)) : files.filter((file) => modules.get(file)?.directives.includes(from.directive));
+	return "files" in which ? files.filter(matcher(which.files)) : files.filter((file) => modules.get(file)?.directives.includes(which.directive));
 }
-/** Answers the chains from some files to some targets, over links that are made once. */
+/** The links with none that arrives at one of `ends`. */
+function endingAt(links, ends) {
+	if (ends.size === 0) return links;
+	return new Map([...links].map(([from, tos]) => [from, tos.filter((to) => !ends.has(to))]));
+}
+const endsOf = (facts, endsAt) => new Set(endsAt === void 0 ? [] : filesOf(facts, endsAt));
+/** Answers the chains from some files to some targets that pass none of `ends`, over links that are made once. */
 function reachOver(loads) {
 	const { graph, modules } = loads;
 	const links = linksOf(loads);
@@ -2507,10 +2536,11 @@ function reachOver(loads) {
 	}
 	const packages = [...new Set(graph.packages.map(({ package: name }) => name))];
 	const files = [...modules.keys()];
-	return (starts, to) => {
+	return (starts, to, ends = /* @__PURE__ */ new Set()) => {
 		const targets = new Set(to.flatMap((target) => "file" in target ? files.filter(matcher([target.file])) : packages.filter((name) => isPackage(target.package, name))));
-		const within = reaching(links, targets);
-		return starts.flatMap((start) => chains(links, start, targets, within).map((chain) => {
+		const open = endingAt(links, ends);
+		const within = reaching(open, targets);
+		return starts.flatMap((start) => chains(open, start, targets, within).map((chain) => {
 			const next = nth(chain, 1);
 			const first = [...graph.edges, ...graph.packages].find((edge) => edge.from === start && next === ("to" in edge ? edge.to : edge.package));
 			return {
@@ -2527,17 +2557,37 @@ function judgeUnreachable(facts) {
 	const { unreachable = [] } = facts.map;
 	if (unreachable.length === 0) return [];
 	const reach = reachOver(facts);
-	return unreachable.flatMap(({ from, to, why }) => reach(startsOf(facts, from), to).map(({ start, chain, ...end }) => ({
+	return unreachable.flatMap(({ from, to, endsAt, why }) => reach(filesOf(facts, from), to, endsOf(facts, endsAt)).map(({ start, chain, ...end }) => ({
 		rule: "unreachable",
 		from: start,
 		...end,
 		why: `${why}; it is reached by ${chain}`,
-		fix: BREAK_THE_CHAIN
+		fix: `${BREAK_THE_CHAIN}; where a compiler puts a call to the server in an import's place, name the file it imports in \`endsAt\``
 	})));
 }
-function deadDirectives(facts) {
-	return (facts.map.unreachable ?? []).flatMap(({ from }) => "directive" in from && startsOf(facts, from).length === 0 ? [{ message: `\`unreachable\` starts at the files with the directive "${from.directive}", and no file has it: correct it or take it out` }] : []);
+function deadStarts(facts) {
+	return (facts.map.unreachable ?? []).flatMap(({ from }) => "directive" in from && filesOf(facts, from).length === 0 ? [{ message: `\`unreachable\` starts at the files with the directive "${from.directive}", and no file has it: correct it or take it out` }] : []);
 }
+/** Each end of a chain that no chain meets. A pattern that matches no file, and a start that is no file, are errors of their own. */
+function deadEnds(facts) {
+	return (facts.map.unreachable ?? []).flatMap(({ from, endsAt }) => {
+		const starts = filesOf(facts, from);
+		if (endsAt === void 0 || starts.length === 0) return [];
+		const links = linksOf(facts);
+		const ends = endsOf(facts, endsAt);
+		const open = endingAt(links, ends);
+		const walked = new Set(starts);
+		for (const file of walked) for (const to of open.get(file) ?? []) walked.add(to);
+		const met = new Set([...walked].flatMap((file) => links.get(file) ?? []));
+		const unmet = (files) => [...files].every((file) => !met.has(file));
+		if ("directive" in endsAt) return unmet(ends) ? [deadEnd(`the files with the directive "${endsAt.directive}"`)] : [];
+		return endsAt.files.flatMap((pattern) => {
+			const files = [...ends].filter(matcher([pattern]));
+			return files.length > 0 && unmet(files) ? [deadEnd(`\`${pattern}\``)] : [];
+		});
+	});
+}
+const deadEnd = (where) => ({ message: `\`unreachable\` ends a chain at ${where}, and no chain from its \`from\` meets one: correct it or take it out` });
 function judgeReading({ places, modules, graph, unparsed }) {
 	return [
 		...unparsed.map((from) => unread({
