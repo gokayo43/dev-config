@@ -272,7 +272,7 @@ const spelled = (target: Target): string =>
   slashed("file" in target ? target.file : target.package);
 
 /** Whether a package as it is imported is the one a target names, or a part of it. */
-function isPackage(target: string, imported: string): boolean {
+export function isPackage(target: string, imported: string): boolean {
   if (target === "node:*") return imported.startsWith("node:");
   const name = packageName(target);
   return imported === name || imported.startsWith(`${name}/`);

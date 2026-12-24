@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { A as renamesSince, B as DEPENDENCY_FIELDS, D as baseOf, G as report, H as isObject, M as chains, O as fileAt, P as reaching, R as problemOf, U as notice, W as plural, a as reachOver, c as keepsImports, h as opened, i as linksOf, j as trackedFiles, k as filesAt, l as packageName, o as graphOf, r as judgeReading, s as isSource, t as BREAK_THE_CHAIN, u as resolver } from "./import-rules-Ra7ToY94.js";
+import { A as filesAt, F as reaching, G as plural, K as report, M as trackedFiles, N as chains, O as baseOf, U as isObject, V as DEPENDENCY_FIELDS, W as notice, a as linksOf, c as isSource, d as resolver, g as opened, i as judgeReading, j as renamesSince, k as fileAt, l as keepsImports, o as reachOver, r as isPackage, s as graphOf, t as BREAK_THE_CHAIN, u as packageName, z as problemOf } from "./import-rules-D-t_wN-T.js";
 import { a as Unable, h as loadParser, i as slashed, n as matcher } from "./map-Do_CWkD-.js";
 import { n as messageOf } from "./errors-GgzA-H3D.js";
 import { r as timesIn, t as longest } from "./reports-B1xQcfOy.js";
@@ -113,22 +113,33 @@ function neverOf(value, where) {
 		const given = fields(each, entry, [
 			"file",
 			"package",
+			"but",
 			"why",
 			"except"
 		]);
 		const { file, package: name, why } = given;
 		if (!isText(why)) throw new Unable(`${entry} has no \`why\``);
 		const except = patterns(given["except"], `\`except\` of ${entry}`);
-		if (isText(file) && name === void 0) return {
-			file: slashed(file),
-			why,
-			except
-		};
-		if (isText(name) && file === void 0) return {
-			package: name,
-			why,
-			except
-		};
+		const but = patterns(given["but"], `\`but\` of ${entry}`);
+		if (isText(file) && name === void 0) {
+			if (but.length > 0) throw new Unable(`${entry} holds \`but\`, which goes with a \`package\``);
+			return {
+				file: slashed(file),
+				why,
+				except,
+				but
+			};
+		}
+		if (isText(name) && file === void 0) {
+			const strange = but.find((path) => path === name || !isPackage(name, path));
+			if (strange !== void 0) throw new Unable(`\`but\` of ${entry} names \`${strange}\`, which is not under \`${name}\``);
+			return {
+				package: name,
+				why,
+				except,
+				but
+			};
+		}
 		throw new Unable(`${entry} names no \`file\` or \`package\`, or it names both`);
 	});
 }
@@ -166,7 +177,7 @@ const unmatched = (patterns, among) => patterns.filter((pattern) => !among.some(
 const OF_THE_RUNTIME = /^(?:node|bun)(?::|$)/;
 /** The package a name or a path under it belongs to. */
 const ownerOf = (name) => name.split("/", name.startsWith("@") ? 2 : 1).join("/");
-/** Every package a package.json of the repository names. */
+/** Every package a package.json of the repository names, and every scope one of them is in. */
 function packagesOf(files, read) {
 	return new Set(files.filter((file) => /(?:^|\/)package\.json$/.test(file)).flatMap((file) => {
 		let manifest;
@@ -177,7 +188,7 @@ function packagesOf(files, read) {
 		}
 		return DEPENDENCY_FIELDS.flatMap((field) => {
 			const named = isObject(manifest) ? manifest[field] : void 0;
-			return isObject(named) ? Object.keys(named) : [];
+			return isObject(named) ? Object.keys(named).flatMap((name) => name.startsWith("@") ? [name, name.slice(0, name.indexOf("/"))] : [name]) : [];
 		});
 	}));
 }
@@ -258,10 +269,10 @@ function judgeLoads(parser, sources, fresh, never) {
 	const reach = reachOver(loads);
 	return [
 		...reach(fresh.all, PAGES).map(reached("page", PAGE, PAGE_FIX)),
-		...KINDS.flatMap((kind) => never[kind].flatMap(({ why, except, ...target }) => {
+		...KINDS.flatMap((kind) => never[kind].flatMap(({ why, except, but, ...target }) => {
 			const isExcepted = matcher(except);
 			const held = fresh[kind].filter((test) => !isExcepted(test));
-			return reach(held, [target]).map(reached("reach", why, BREAK_THE_CHAIN));
+			return reach(held, [target]).filter(({ to }) => !but.some((path) => isPackage(path, to))).map(reached("reach", why, BREAK_THE_CHAIN));
 		})),
 		...simulated(fresh.all, sources.read),
 		...lost(fresh.all, linksOf(loads), judgeReading(loads))

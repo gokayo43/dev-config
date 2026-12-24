@@ -3,6 +3,7 @@ import { type ModuleFacts, opened } from "../architecture/facts.ts";
 import type { Finding as Unread } from "../architecture/findings.ts";
 import {
   BREAK_THE_CHAIN,
+  isPackage,
   judgeReading,
   linksOf,
   type Loads,
@@ -39,10 +40,12 @@ export function judgeLoads(
   return [
     ...reach(fresh.all, PAGES).map(reached("page", PAGE, PAGE_FIX)),
     ...KINDS.flatMap((kind) =>
-      never[kind].flatMap(({ why, except, ...target }) => {
+      never[kind].flatMap(({ why, except, but, ...target }) => {
         const isExcepted = matcher(except);
         const held = fresh[kind].filter((test) => !isExcepted(test));
-        return reach(held, [target]).map(reached("reach", why, BREAK_THE_CHAIN));
+        return reach(held, [target])
+          .filter(({ to }) => !but.some((path) => isPackage(path, to)))
+          .map(reached("reach", why, BREAK_THE_CHAIN));
       }),
     ),
     ...simulated(fresh.all, sources.read),

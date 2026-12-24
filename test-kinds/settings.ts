@@ -1,5 +1,6 @@
 /** `test-kinds.json`: what a repository says of its own tests, and how it is read. */
 import { type ConfigObject, isObject } from "../.github/actions/_lib/gate.ts";
+import { isPackage } from "../architecture/import-rules.ts";
 import { type PathPattern, slashed, type Target } from "../architecture/map.ts";
 import { Unable } from "../architecture/syntax.ts";
 import { eachKind, KINDS, type PerKind } from "./names.ts";
@@ -11,6 +12,8 @@ type Never = Target & {
   readonly why: string;
   /** The test files it does not hold for. */
   readonly except: readonly PathPattern[];
+  /** What lies under the package and may be loaded all the same. */
+  readonly but: readonly string[];
 };
 
 interface Slower {
@@ -75,12 +78,24 @@ function neverOf(value: unknown, where: string): Never[] {
   if (!Array.isArray(value)) throw new Unable(`${where} is no list`);
   return value.map((each: unknown, at) => {
     const entry = `entry ${at + 1} of ${where}`;
-    const given = fields(each, entry, ["file", "package", "why", "except"]);
+    const given = fields(each, entry, ["file", "package", "but", "why", "except"]);
     const { file, package: name, why } = given;
     if (!isText(why)) throw new Unable(`${entry} has no \`why\``);
     const except = patterns(given["except"], `\`except\` of ${entry}`);
-    if (isText(file) && name === undefined) return { file: slashed(file), why, except };
-    if (isText(name) && file === undefined) return { package: name, why, except };
+    const but = patterns(given["but"], `\`but\` of ${entry}`);
+    if (isText(file) && name === undefined) {
+      if (but.length > 0) throw new Unable(`${entry} holds \`but\`, which goes with a \`package\``);
+      return { file: slashed(file), why, except, but };
+    }
+    if (isText(name) && file === undefined) {
+      const strange = but.find((path) => path === name || !isPackage(name, path));
+      if (strange !== undefined) {
+        throw new Unable(
+          `\`but\` of ${entry} names \`${strange}\`, which is not under \`${name}\``,
+        );
+      }
+      return { package: name, why, except, but };
+    }
     throw new Unable(`${entry} names no \`file\` or \`package\`, or it names both`);
   });
 }
