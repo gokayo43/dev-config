@@ -2,7 +2,7 @@
 import { type ConfigObject, isObject } from "../.github/actions/_lib/gate.ts";
 import { type PathPattern, slashed, type Target } from "../architecture/map.ts";
 import { Unable } from "../architecture/syntax.ts";
-import { eachKind, type PerKind } from "./names.ts";
+import { eachKind, KINDS, type PerKind } from "./names.ts";
 
 export const SETTINGS = "test-kinds.json";
 
@@ -22,7 +22,9 @@ interface Slower {
 export interface Settings {
   /** Where the walks through the running program lie, which are tests of no kind. */
   readonly walks: readonly PathPattern[];
-  /** The places whose tests are still made the old way. */
+  /** Where new tests stand, whatever `old` says of it; none for anywhere `old` does not name. */
+  readonly places: readonly PathPattern[];
+  /** Where the tests are still made the old way. */
   readonly old: readonly PathPattern[];
   readonly never: PerKind<readonly Never[]>;
   readonly slower: readonly Slower[];
@@ -36,16 +38,13 @@ export function settingsIn(text: string, where: string): Settings {
   } catch (error) {
     throw new Unable(`${where} is not JSON: ${String(error)}`, { cause: error });
   }
-  const whole = fields(value, where, ["walks", "old", "never", "slower"]);
-  const never = fields(whole["never"] ?? {}, `\`never\` in ${where}`, [
-    "rule",
-    "database",
-    "browser",
-  ]);
+  const whole = fields(value, where, ["walks", "places", "old", "never", "slower"]);
+  const never = fields(whole["never"] ?? {}, `\`never\` in ${where}`, KINDS);
   const slower = whole["slower"] ?? {};
   if (!isObject(slower)) throw new Unable(`\`slower\` in ${where} is no object`);
   return {
     walks: patterns(whole["walks"], `\`walks\` in ${where}`),
+    places: patterns(whole["places"], `\`places\` in ${where}`),
     old: patterns(whole["old"], `\`old\` in ${where}`),
     never: eachKind((kind) => neverOf(never[kind], `\`never.${kind}\` in ${where}`)),
     slower: Object.entries(slower).map(([file, limit]) =>
@@ -87,8 +86,8 @@ function neverOf(value: unknown, where: string): Never[] {
 }
 
 function slowerOf(file: string, value: unknown, where: string): Slower {
-  const { seconds, why = "" } = fields(value, where, ["seconds", "why"]);
-  if (typeof seconds !== "number" || seconds <= 0 || typeof why !== "string") {
+  const { seconds, why } = fields(value, where, ["seconds", "why"]);
+  if (typeof seconds !== "number" || seconds <= 0 || !isText(why)) {
     throw new Unable(`${where} does not hold \`{ "seconds": 8, "why": "…" }\``);
   }
   return { file: slashed(file), seconds, why };

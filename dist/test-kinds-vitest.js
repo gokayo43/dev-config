@@ -1,5 +1,6 @@
-import { i as slashed } from "./map-EN7KPYoc.js";
-import { n as reportOf } from "./reports-C6UMPQeV.js";
+import { i as slashed } from "./map-BLGezeyj.js";
+import { must } from "./narrowing.js";
+import { n as reportOf } from "./reports-D8W_ft8a.js";
 import { dirname, relative, resolve } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 // test-kinds-vitest.ts
@@ -25,7 +26,7 @@ var TestKindsReporter = class {
 		this.#vitest = vitest;
 	}
 	onTestRunEnd(modules) {
-		const { root = "", outputFile } = this.#vitest?.config ?? {};
+		const { root, outputFile } = must(this.#vitest).config;
 		const path = this.#asked ?? outputFile;
 		if (typeof path !== "string") throw new Error("the test-kinds reporter is told no file to write: give it an `outputFile`");
 		const whole = resolve(root, path);

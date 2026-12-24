@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { B as report, L as isObject, R as notice, j as grouped, z as plural } from "./import-rules-15HNay6K.js";
-import { n as examined, r as asText, t as EXCEPTIONS } from "./examine-CoU4q46v.js";
-import { a as Unable } from "./map-EN7KPYoc.js";
+import { G as report, H as isObject, I as capital, N as grouped, R as problemOf, U as notice, W as plural } from "./import-rules-0zMKkfPg.js";
+import { n as examined, r as asText, t as EXCEPTIONS } from "./examine-CvRuTz1D.js";
+import { a as Unable } from "./map-BLGezeyj.js";
+import { n as messageOf } from "./errors-GgzA-H3D.js";
 import { join } from "node:path";
 import { existsSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -36,7 +37,6 @@ async function mapOf(root) {
 	if (!isMap(map)) throw new Unable(`${MAP} exports no map: write it as \`export default defineArchitecture({ … })\``);
 	return map;
 }
-const messageOf = (error) => error instanceof Error ? error.message : String(error);
 function asked(args) {
 	try {
 		const { values } = parseArgs({
@@ -59,8 +59,6 @@ function asked(args) {
 		throw new Unable(`${messageOf(error)}; usage: architecture [--base <revision>] [--shrink | --record]`, { cause: error });
 	}
 }
-const sentence = ({ rule, from, to, why, fix }) => `${rule}: ${from} -> ${to}. ${capital(why)}. ${capital(fix)}.`;
-const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 function print({ refused, errors, problems, accepted, handedOut }) {
 	for (const [subject, tables] of grouped(handedOut, (each) => each.subject, ({ table, readers }) => `${table} (${readers})`)) notice(`${subject} hands out these tables, each with how many others read it: ${tables.join(", ")}`);
 	report([
@@ -68,10 +66,9 @@ function print({ refused, errors, problems, accepted, handedOut }) {
 			file: file ?? MAP,
 			message: `map: ${file === void 0 ? "" : `${file}: `}${capital(message)}.`
 		})),
-		...refused.map((finding) => ({
-			file: finding.from,
-			...finding.line === void 0 ? {} : { line: finding.line },
-			message: sentence(finding)
+		...refused.map(({ from, ...finding }) => problemOf({
+			...finding,
+			file: from
 		})),
 		...problems.map((message) => ({
 			file: EXCEPTIONS,

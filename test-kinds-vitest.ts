@@ -16,6 +16,7 @@ import { dirname, relative, resolve } from "node:path";
 import type { Reporter, TestModule, Vitest } from "vitest/node";
 
 import { slashed } from "./architecture/map.ts";
+import { must } from "./narrowing.ts";
 import { reportOf } from "./test-kinds/reports.ts";
 
 export default class TestKindsReporter implements Reporter {
@@ -31,7 +32,7 @@ export default class TestKindsReporter implements Reporter {
   }
 
   onTestRunEnd(modules: readonly TestModule[]): void {
-    const { root = "", outputFile } = this.#vitest?.config ?? {};
+    const { root, outputFile } = must(this.#vitest).config;
     const path = this.#asked ?? outputFile;
     if (typeof path !== "string") {
       throw new Error("the test-kinds reporter is told no file to write: give it an `outputFile`");

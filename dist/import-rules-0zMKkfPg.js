@@ -1,5 +1,5 @@
 import { must, nth } from "./narrowing.js";
-import { a as Unable, c as exportName, d as isRead, f as isType, g as said, i as slashed, m as lineAt, n as matcher, o as bare, p as keyOf$1, s as calledName, v as takenName, x as walk, y as topScope } from "./map-EN7KPYoc.js";
+import { a as Unable, c as exportName, d as isRead, f as isType, g as said, i as slashed, m as lineAt, n as matcher, o as bare, p as keyOf$1, s as calledName, v as takenName, x as walk, y as topScope } from "./map-BLGezeyj.js";
 import { posix } from "node:path";
 import "node:fs/promises";
 import { spawnSync } from "node:child_process";
@@ -50,6 +50,13 @@ function report(problems) {
 function notice(message) {
 	console.log(`::notice::${commanded(message)}`);
 }
+/** Where a manifest may declare a package. */
+const DEPENDENCY_FIELDS = [
+	"dependencies",
+	"devDependencies",
+	"optionalDependencies",
+	"peerDependencies"
+];
 /**
 * Whether there is an object here at all. `record` reads a field off whatever
 * it is handed; this is for the boundary that has to refuse the value instead,
@@ -88,6 +95,16 @@ const RULES = [
 	"lent",
 	"unread"
 ];
+const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+/** A finding as a command prints it. */
+function problemOf({ rule, file, line, to, why, fix }) {
+	const target = to === void 0 ? "" : ` -> ${to}`;
+	return {
+		file,
+		...line === void 0 ? {} : { line },
+		message: `${rule}: ${file}${target}. ${capital(why)}. ${capital(fix)}.`
+	};
+}
 /** A finding as the exceptions list it. */
 const lineOf = ({ rule, from, to }) => `${rule} ${from} -> ${to}`;
 const unread = ({ from, line, text }, why, fix) => ({
@@ -207,9 +224,9 @@ const listed = (said) => said.split("\0").filter((each) => each !== "");
 function trackedFiles(root) {
 	return listed(told(root, ["ls-files", "-z"], "the check judges the files git tracks, and git did not list them"));
 }
-/** The commit a list that only shrinks is held against, `held` being what it lists: where this branch and `rev` part, or it and origin's default branch. */
-function baseOf(root, rev, held = "exceptions") {
-	if (told(root, ["rev-parse", "--is-shallow-repository"], `the list of ${held} is held against the commit the branch started from, and git did not say what it holds`).trim() === "true") throw new Unable(`this clone is too shallow to hold the commit the branch started from, which the list of ${held} is held against: check out with fetch-depth: 0, or run \`git fetch --unshallow\``);
+/** The commit a list that only shrinks is held against: where this branch and `rev` part, or it and origin's default branch. */
+function baseOf(root, rev) {
+	if (told(root, ["rev-parse", "--is-shallow-repository"], "what is listed is held against the commit the branch started from, and git did not say what this clone holds").trim() === "true") throw new Unable("this clone is too shallow to hold the commit the branch started from, which what is listed is held against: check out with fetch-depth: 0, or run `git fetch --unshallow`");
 	const named = rev === void 0 || rev === "" ? DEFAULT_BRANCH : rev;
 	const commit = ask(root, [
 		"rev-parse",
@@ -218,12 +235,12 @@ function baseOf(root, rev, held = "exceptions") {
 		"--end-of-options",
 		`${named}^{commit}`
 	]);
-	if ("refused" in commit) throw new Unable(named === DEFAULT_BRANCH ? `${DEFAULT_BRANCH} names no commit in this clone, so there is no default branch to hold the ${held} against: \`git remote set-head origin --auto\` sets it, or name a commit with --base` : `the base ${named} names no commit in this clone`);
+	if ("refused" in commit) throw new Unable(named === DEFAULT_BRANCH ? `${DEFAULT_BRANCH} names no commit in this clone, so there is no default branch to hold what is listed against: \`git remote set-head origin --auto\` sets it, or name a commit with --base` : `the base ${named} names no commit in this clone`);
 	return told(root, [
 		"merge-base",
 		commit.said.trim(),
 		"HEAD"
-	], `${named} shares no history with HEAD, so there is nothing to hold the ${held} against`).trim();
+	], `${named} shares no history with HEAD, so there is nothing to hold what is listed against`).trim();
 }
 /** Every file a commit holds below `root`, as a path from it. */
 function filesAt(root, commit) {
@@ -1671,6 +1688,7 @@ function opened(parser, file, text, steps) {
 		if (node.type === "TSImportType") written.push({
 			specifier: node.source.value,
 			runtime: false,
+			typed: true,
 			names: [],
 			line: lineAt(text, node.start)
 		});
@@ -1686,6 +1704,7 @@ function opened(parser, file, text, steps) {
 		else written.push({
 			specifier,
 			runtime: true,
+			typed: false,
 			names: [{
 				name: "*",
 				runtime: true
@@ -1783,6 +1802,7 @@ function opened(parser, file, text, steps) {
 			written.push({
 				specifier: statement.source.value,
 				runtime: !whole && (names.length === 0 || names.some(({ runtime }) => runtime)),
+				typed: whole,
 				names,
 				line: line()
 			});
@@ -1792,9 +1812,11 @@ function opened(parser, file, text, steps) {
 				name: "*",
 				runtime
 			}];
+			const { value: specifier } = statement.source;
 			written.push({
-				specifier: statement.source.value,
+				specifier,
 				runtime,
+				typed: !runtime,
 				names,
 				line: line()
 			});
@@ -1807,6 +1829,7 @@ function opened(parser, file, text, steps) {
 			written.push({
 				specifier,
 				runtime: names.some(({ runtime }) => runtime),
+				typed: statement.exportKind === "type",
 				names,
 				line: line()
 			});
@@ -2030,7 +2053,7 @@ function strings(value) {
 /** The `paths` of a config, or of the configs it extends where it names none itself. */
 function aliasesOf(parser, tsconfig, read, through) {
 	const text = read(tsconfig);
-	if (text === void 0) throw new Unable(`the map reads the aliases from ${tsconfig}, which is not in the repository${through.length === 0 ? "" : `, though ${through.at(-1) ?? ""} extends it`}`);
+	if (text === void 0) throw new Unable(`the aliases are read from ${tsconfig}, which is not in the repository${through.length === 0 ? "" : `, though ${through.at(-1) ?? ""} extends it`}`);
 	const config = readJson(parser, tsconfig, text);
 	const options = field(config, "compilerOptions");
 	const folder = posix.dirname(tsconfig);
@@ -2056,6 +2079,32 @@ function aliasesOf(parser, tsconfig, read, through) {
 		aliases: inherited?.aliases ?? [],
 		baseUrl: baseUrl ?? inherited?.baseUrl
 	};
+}
+/**
+* Whether the compiler leaves an import standing when nothing of it is used, or
+* its types alone: `verbatimModuleSyntax`, from the config or the last of those
+* it extends that says so. `read` answers for the installed packages too, since
+* a shared config is where a repository often has it from.
+*/
+function keepsImports(parser, tsconfig, read) {
+	const saidBy = (path, through) => {
+		const text = read(path);
+		if (text === void 0 || through.includes(path)) return void 0;
+		const config = readJson(parser, path, text);
+		const said = field(field(config, "compilerOptions"), "verbatimModuleSyntax");
+		if (typeof said === "boolean") return said;
+		return strings(field(config, "extends")).map((each) => {
+			const base = each.startsWith(".") ? posix.join(posix.dirname(path), each) : posix.join("node_modules", each);
+			const at = [
+				base,
+				`${base}.json`,
+				`${base}/tsconfig.json`
+			].find((candidate) => read(candidate) !== void 0);
+			if (at === void 0) throw new Unable(`${path} extends ${each}, which is not here: install the packages first`);
+			return saidBy(at, [...through, path]);
+		}).findLast((each) => each !== void 0);
+	};
+	return saidBy(tsconfig, []) ?? false;
 }
 /** Two statements that name one module, as one import: there at run time when either is, at the line of the first that is. */
 function together(known, next) {
@@ -2446,10 +2495,10 @@ function startsOf({ modules }, from) {
 	const files = [...modules.keys()];
 	return "files" in from ? files.filter(matcher(from.files)) : files.filter((file) => modules.get(file)?.directives.includes(from.directive));
 }
-function judgeUnreachable(facts) {
-	const { map, graph } = facts;
-	if ((map.unreachable ?? []).length === 0) return [];
-	const links = linksOf(facts);
+/** Answers the chains from some files to some targets, over links that are made once. */
+function reachOver(loads) {
+	const { graph, modules } = loads;
+	const links = linksOf(loads);
 	for (const { from, package: name, runtime } of graph.packages) {
 		if (!runtime) continue;
 		const known = links.get(from);
@@ -2457,23 +2506,34 @@ function judgeUnreachable(facts) {
 		else known.push(name);
 	}
 	const packages = [...new Set(graph.packages.map(({ package: name }) => name))];
-	const files = [...facts.modules.keys()];
-	return (map.unreachable ?? []).flatMap(({ from, to, why }) => {
+	const files = [...modules.keys()];
+	return (starts, to) => {
 		const targets = new Set(to.flatMap((target) => "file" in target ? files.filter(matcher([target.file])) : packages.filter((name) => isPackage(target.package, name))));
 		const within = reaching(links, targets);
-		return startsOf(facts, from).flatMap((start) => chains(links, start, targets, within).map((chain) => {
+		return starts.flatMap((start) => chains(links, start, targets, within).map((chain) => {
 			const next = nth(chain, 1);
 			const first = [...graph.edges, ...graph.packages].find((edge) => edge.from === start && next === ("to" in edge ? edge.to : edge.package));
 			return {
-				rule: "unreachable",
-				from: start,
+				start,
 				to: nth(chain, chain.length - 1),
 				line: must(first).line,
-				why: `${why}; it is reached by ${chain.join(" -> ")}`,
-				fix: "break the chain at the import that does not belong in it, or take its type alone"
+				chain: chain.join(" -> ")
 			};
 		}));
-	});
+	};
+}
+const BREAK_THE_CHAIN = "break the chain at the import that does not belong in it, or take its type alone";
+function judgeUnreachable(facts) {
+	const { unreachable = [] } = facts.map;
+	if (unreachable.length === 0) return [];
+	const reach = reachOver(facts);
+	return unreachable.flatMap(({ from, to, why }) => reach(startsOf(facts, from), to).map(({ start, chain, ...end }) => ({
+		rule: "unreachable",
+		from: start,
+		...end,
+		why: `${why}; it is reached by ${chain}`,
+		fix: BREAK_THE_CHAIN
+	})));
 }
 function deadDirectives(facts) {
 	return (facts.map.unreachable ?? []).flatMap(({ from }) => "directive" in from && startsOf(facts, from).length === 0 ? [{ message: `\`unreachable\` starts at the files with the directive "${from.directive}", and no file has it: correct it or take it out` }] : []);
@@ -2497,4 +2557,4 @@ function judgeReading({ places, modules, graph, unparsed }) {
 		}, `this file is ${places.get(to)?.in === "test" ? "one of the `tests`" : "`outside`"} in the map, so what it brings in was not judged`, "give the file a place in the map, or do without the import"))
 	];
 }
-export { chains as A, report as B, ON_MYSQL as C, filesAt as D, fileAt as E, unread as F, byCodeUnit as I, isObject as L, reaching as M, RULES as N, renamesSince as O, lineOf as P, notice as R, LIBRARIES as S, baseOf as T, readSql as _, graphOf as a, HANDS_OUT as b, resolver as c, writersAmong as d, boundNames as f, beginsStatement as g, markOf as h, linksOf as i, grouped as j, trackedFiles as k, declarationsOf as l, Question as m, judgeReading as n, isSource as o, opened as p, judgeUnreachable as r, packageName as s, importRules as t, valuesTaken as u, readsAsSql as v, libraryOf as w, HANDS_TO as x, keyOf as y, plural as z };
+export { renamesSince as A, DEPENDENCY_FIELDS as B, HANDS_TO as C, baseOf as D, libraryOf as E, RULES as F, report as G, isObject as H, capital as I, lineOf as L, chains as M, grouped as N, fileAt as O, reaching as P, problemOf as R, HANDS_OUT as S, ON_MYSQL as T, notice as U, byCodeUnit as V, plural as W, markOf as _, reachOver as a, readsAsSql as b, keepsImports as c, declarationsOf as d, valuesTaken as f, Question as g, opened as h, linksOf as i, trackedFiles as j, filesAt as k, packageName as l, boundNames as m, importRules as n, graphOf as o, writersAmong as p, judgeReading as r, isSource as s, BREAK_THE_CHAIN as t, resolver as u, beginsStatement as v, LIBRARIES as w, keyOf as x, readSql as y, unread as z };

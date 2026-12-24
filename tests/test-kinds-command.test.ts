@@ -70,9 +70,20 @@ describe("never passes what it could not judge", () => {
       ["--base", "HEAD"],
       "there is no test-kinds.json here",
     ],
-    ["no tsconfig", without(CLEAN, "tsconfig.json"), ["--base", "HEAD"], "tsconfig.json"],
+    [
+      "no tsconfig",
+      without(CLEAN, "tsconfig.json"),
+      ["--base", "HEAD"],
+      "the aliases are read from tsconfig.json, which is not in the repository",
+    ],
+    [
+      "a package.json that is not JSON",
+      { ...CLEAN, "tests/broken/package.json": "{" },
+      ["--base", "HEAD"],
+      "tests/broken/package.json is not JSON",
+    ],
     ["a base there is not", CLEAN, ["--base", "gone"], "the base gone names no commit"],
-    ["no default branch", CLEAN, [], "no default branch to hold the old tests against"],
+    ["no default branch", CLEAN, [], "no default branch to hold what is listed against"],
     ["an option there is not", CLEAN, ["--bose", "HEAD"], "usage: test-kinds"],
   ])("%s", async (_, tree, args, says) => {
     await using repo = await history(tree);
@@ -89,7 +100,7 @@ describe("never passes what it could not judge", () => {
     const url = pathToFileURL(from.root).href;
     await git(from.root, ["clone", "--quiet", "--depth", "1", url, clone.root]);
     const { said, status } = await ran(SOURCE, clone.root);
-    expect(said).toContain("which the list of old tests is held against");
+    expect(said).toContain("which what is listed is held against");
     expect(status).toBe(2);
   });
 });

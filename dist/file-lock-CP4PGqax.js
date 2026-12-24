@@ -1,16 +1,8 @@
+import { t as hasCode } from "./errors-GgzA-H3D.js";
 import { basename, dirname, join } from "node:path";
 import { link, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout } from "node:timers/promises";
-// errors.ts
-/** What a caught value says, whatever was thrown. */
-/** Whether an error is the system error `code`, such as `ENOENT`. */
-function hasCode(error, code) {
-	return error instanceof Error && "code" in error && error.code === code;
-}
-function messageOf(error) {
-	return error instanceof Error ? error.message : String(error);
-}
 // file-lock.ts
 /**
 * Which process a file names, and the lock built on that answer: one holder at
@@ -279,4 +271,4 @@ async function lock(path, patienceMs, between = paced) {
 	}
 	return held;
 }
-export { messageOf as i, lock as n, hasCode as r, linked as t };
+export { lock as n, linked as t };

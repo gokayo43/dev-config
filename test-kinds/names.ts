@@ -13,14 +13,25 @@ const NAMES: PerKind<RegExp> = {
   browser: /^[^.]+\.browser\.test\.tsx?$/,
 };
 
-/** The kind a test file's name says it is; none where it has none of the three names. */
-export function kindOf(path: string): Kind | undefined {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  return KINDS.find((kind) => NAMES[kind].test(name));
-}
-
 /** One value for each kind. */
 export type PerKind<T> = { readonly [kind in Kind]: T };
 
 export const eachKind = <T>(of: (kind: Kind) => T) =>
   ({ rule: of("rule"), database: of("database"), browser: of("browser") }) satisfies PerKind<T>;
+
+/** The new test files: by the kind their names say they are, those with none of the three names, and all of them. */
+export interface Fresh extends PerKind<readonly string[]> {
+  readonly misnamed: readonly string[];
+  readonly all: readonly string[];
+}
+
+const isNamed = (kind: Kind, path: string): boolean =>
+  NAMES[kind].test(path.slice(path.lastIndexOf("/") + 1));
+
+export function byKind(tests: readonly string[]): Fresh {
+  return {
+    ...eachKind((kind) => tests.filter((test) => isNamed(kind, test))),
+    misnamed: tests.filter((test) => !KINDS.some((kind) => isNamed(kind, test))),
+    all: tests,
+  };
+}

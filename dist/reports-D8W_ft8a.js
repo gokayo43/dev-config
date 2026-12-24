@@ -1,4 +1,5 @@
-import { a as Unable, i as slashed } from "./map-EN7KPYoc.js";
+import { a as Unable, i as slashed } from "./map-BLGezeyj.js";
+import { n as messageOf } from "./errors-GgzA-H3D.js";
 import { relative, resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 // test-kinds/reports.ts
@@ -12,15 +13,14 @@ function timesIn(path, root) {
 	try {
 		return timesOf(readFileSync(resolve(root, path), "utf8"), root);
 	} catch (error) {
-		const why = error instanceof Error ? error.message : String(error);
-		throw new Unable(`the report ${path} says no times: ${why}`, { cause: error });
+		throw new Unable(`the report ${path} says no times: ${messageOf(error)}`, { cause: error });
 	}
 }
-/** One list out of several. A file that ran more than once, as in two of Vitest's projects, has its longest time. */
-function longest(reports) {
-	const times = /* @__PURE__ */ new Map();
-	for (const [file, seconds] of reports.flatMap((report) => [...report])) times.set(file, Math.max(seconds, times.get(file) ?? 0));
-	return times;
+/** The time of each file. One that ran more than once, as in two of Vitest's projects, has its longest. */
+function longest(times) {
+	const found = /* @__PURE__ */ new Map();
+	for (const [file, seconds] of times) found.set(file, Math.max(seconds, found.get(file) ?? 0));
+	return found;
 }
 function timesOf(xml, root) {
 	const times = [];
@@ -42,11 +42,11 @@ function timesOf(xml, root) {
 			if (name !== "testsuites" || !COUNTS_LOADING.has(has.get("name") ?? "")) throw new Error("neither Bun nor the reporter @gokayo43/dev-config/test-kinds/vitest wrote it, and another reporter leaves out what a file loads");
 			begun = true;
 		}
-		if (open.length === 1) times.push(new Map([timed(has, root)]));
+		if (open.length === 1) times.push(timed(has, root));
 		if (empty === "") open.push(name);
 	}
 	if (!begun || open.length > 0) throw new Error("it is empty, or cut off");
-	return longest(times);
+	return times;
 }
 /** A path that names no file is refused: the report was made elsewhere, and none of its files would be found new. */
 function timed(has, root) {

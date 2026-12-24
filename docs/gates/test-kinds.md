@@ -41,13 +41,16 @@ one kind to it. It belongs at the end of the lane that ran them, in the same job
 ```sh
 bun test --reporter=junit --reporter-outfile=db.xml tests/parts
 bun run test-kinds --times --kind database db.xml --all -- \
-  bun test --reporter=junit --reporter-outfile={report} {file}
+  bun test --reporter=junit --reporter-outfile={report} ./{file}
 ```
 
 It takes every report the lane wrote. `--all` also refuses a new file of the kind
 that is in none of them, so that a file no lane runs is found, and one that threw
 while it loaded with it. It ends with the same statuses, and 2 also stands for a
-report it cannot read and a run after `--` that fails.
+report it cannot read and a run after `--` that fails. That run starts without a
+shell, so on Windows it names a program and no `.cmd` file such as `npx`. The
+`./` before `{file}` is for Bun, which takes a bare path for a piece of text and
+runs every file whose path holds it.
 
 ## Which files
 
@@ -70,6 +73,7 @@ name is **new**, and has one of three names:
 ```json
 {
   "walks": ["e2e/"],
+  "places": ["tests/parts/"],
   "old": ["tests/integration/orders/", "tests/unit/"],
   "never": {
     "rule": [
@@ -91,25 +95,31 @@ folder, which ends in `/`, a file, or a glob. A key the check does not know ends
 it with 2.
 
 - `walks` are the walks through the running program, which are of no kind.
-- `old` is the only list of places. It holds one pattern a line, sorted, since
-  many branches take lines out of it at once. Without it every test is new.
+- `places` are where new tests stand. A test there is new whatever `old` says, so
+  `old` may name the whole folder around it, and a new test anywhere else is
+  refused. Without it a new test may stand anywhere `old` does not name.
+- `old` is where the tests are still made the old way. It holds one pattern a
+  line, sorted, since many branches take lines out of it at once. Without it
+  every test is new.
 - `never` is what no test of a kind may load. An entry names a `file` or a
   `package`, which covers what lies under it, and says `why`. `except` names the
   test files it does not hold for.
-- `slower` gives one file a limit of its own. One that stays under its kind's
-  limit all the same is told in a notice, and refused by nothing.
+- `slower` gives one file a limit of its own, and says `why`. One that stays
+  under its kind's limit all the same is told in a notice, and refused by
+  nothing.
 
 ## The rules
 
-| Rule       | Refuses                                                                                                                                                            |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `name`     | a new test file with another name than the three                                                                                                                   |
-| `reach`    | a chain of run-time imports from a new test file to what `never` names for its kind, printed whole, the shortest one; and a chain to a place it cannot follow      |
-| `page`     | in every kind, a new test file that loads `jsdom`, `happy-dom` or a package under `@happy-dom/`, or asks for one by Vitest's `@vitest-environment` comment         |
-| `old`      | a pattern in `old` that names a test file the base's `old` did not, one that matches no test file, and a new test file in a place `old` names                      |
-| `slower`   | an entry for a file that is no new test, and one without a `why`                                                                                                   |
-| `time`     | a new test file that takes longer than its kind may, or than `slower` gives it; and with `--all` one that no report holds                                          |
-| `settings` | a pattern in `walks`, a `file` in `never` or an `except` that matches nothing, and a `package` that no `package.json` names and that is no module of the runtime's |
+| Rule       | Refuses                                                                                                                                                                                                                |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`     | a new test file with another name than the three                                                                                                                                                                       |
+| `place`    | a new test file outside `places`, where the settings name those                                                                                                                                                        |
+| `reach`    | a chain of run-time imports from a new test file to what `never` names for its kind, printed whole, the shortest one; and a chain to a place it cannot follow                                                          |
+| `page`     | in every kind, a new test file that loads `jsdom`, `happy-dom` or a package under `@happy-dom/`, or asks for one by Vitest's `@vitest-environment` comment                                                             |
+| `old`      | a test file that the base's `old` did not name: one a new pattern brings in, a new one written there, and a new-made test moved there                                                                                  |
+| `walks`    | a test file that was no walk at the base: one a new pattern brings in, and one moved in among the walks                                                                                                                |
+| `time`     | a new test file that takes longer than its kind may, or than `slower` gives it; and with `--all` one that no report holds                                                                                              |
+| `settings` | a pattern in `walks` or `old`, a `file` in `never` or an `except` that matches nothing, a `package` that no `package.json` names and that is no module of the runtime's, and a `slower` for a file that is no new test |
 
 **Time** counts what a file sets up, loads and runs together, for the whole file.
 Bun's JUnit report holds that. Vitest's leaves out setup and loading, so a Vitest
@@ -131,15 +141,21 @@ one time stands.
 
 `reach` counts what is there as the program runs, `import()` and `require` with
 it, through aliases and files that hand names on. A type is erased, and counts
-for nothing. A chain ends where the check cannot follow it at a file that does
-not parse, an import that lands on no file git tracks, and an `import()` or
-`require` whose module is worked out as the program runs. Out of every new test's
-reach these are let be.
+for nothing. An import with nothing used of it, or with `type` before each name,
+counts where the compiler leaves it standing: in a JavaScript file, and in every
+file where `tsconfig.json`, or a config it extends, sets `verbatimModuleSyntax`.
+There `import type` is what takes a type alone. A chain ends where the check
+cannot follow it at a file that does not parse, an import that lands on no file
+git tracks, and an `import()` or `require` whose module is worked out as the
+program runs. Out of every new test's reach these are let be.
 
-**`old` only shrinks.** It is held against the list at the merge base of HEAD and
-the base. A pattern may be written finer, and a file may move where git sees a
-rename. Where the base has no `test-kinds.json`, the list is a first one and
-free.
+**`old` and `walks` only shrink.** Both are held against the lists at the merge
+base of HEAD and the base. A pattern may be written finer, and a file may move
+where git sees a rename. A new walk is let in where `walks` named walks already,
+and no other folder can be added, so the first settings name every folder the
+walks are in. Where the base has no `test-kinds.json`, the lists are first ones
+and free. Where the base's own file cannot be read, name an earlier commit with
+`--base`.
 
 ## Not seen
 
@@ -151,4 +167,5 @@ free.
 - `vi.importActual`, `import.meta.glob`, a module a worker loads by its address,
   and a `createRequire` kept under another name than `require`
 - a test the runner finds by another name, such as `price_test.ts` under Bun
-- a pattern added to `walks`, which takes what it names out of the check
+- a new file written straight into a place `walks` names, which may be a test and
+  no walk

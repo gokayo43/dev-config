@@ -1,22 +1,23 @@
 /** Whether each new test file of a kind keeps to its time, by the times its run's reports hold. */
+import type { Alone } from "./alone.ts";
 import type { Finding } from "./findings.ts";
 import { type Kind, type PerKind } from "./names.ts";
-import type { Times } from "./reports.ts";
 import { SETTINGS, type Settings } from "./settings.ts";
 
 /** The most seconds one file of each kind may take. */
 const LIMITS: PerKind<number> = { rule: 1, database: 5, browser: 10 };
 
-export interface Lane {
+interface Run {
   readonly kind: Kind;
   /** The new test files of that kind. */
   readonly files: readonly string[];
-  readonly times: Times;
+  /** The seconds each file took that a report holds. */
+  readonly times: ReadonlyMap<string, number>;
   /** Whether every one of `files` must be in `times`. */
   readonly all: boolean;
 }
 
-export interface Judged {
+export interface Timing {
   readonly refused: readonly Finding[];
   /** What it could not judge, and why. */
   readonly unjudged: readonly string[];
@@ -30,10 +31,10 @@ export interface Judged {
  * have waited for what ran beside it. Without `alone` the first one stands.
  */
 export function judgeTimes(
-  { kind, files, times, all }: Lane,
+  { kind, files, times, all }: Run,
   slower: Settings["slower"],
-  alone?: (file: string) => number | string,
-): Judged {
+  alone?: (file: string) => Alone,
+): Timing {
   const usual = LIMITS[kind];
   const limits = new Map(slower.map(({ file, seconds }) => [file, seconds]));
   const refused: Finding[] = [];
@@ -42,15 +43,18 @@ export function judgeTimes(
   for (const file of files) {
     const first = times.get(file);
     if (first === undefined) {
-      if (all) refused.push(absent(file, kind));
+      if (all) refused.push(unreported(file, kind));
       continue;
     }
     const limit = limits.get(file) ?? usual;
-    const again = first > limit ? alone?.(file) : undefined;
-    if (typeof again === "string") {
-      unjudged.push(`${file} took ${first} seconds, and its run alone says nothing: ${again}`);
+    const run = first > limit ? alone?.(file) : undefined;
+    if (run !== undefined && "unknown" in run) {
+      unjudged.push(
+        `${file} took ${first} seconds, and its run alone says nothing: ${run.unknown}`,
+      );
       continue;
     }
+    const again = run?.seconds;
     const seconds = Math.min(first, again ?? first);
     if (seconds > limit) refused.push(late(file, kind, limit, first, again));
     else if (limits.has(file) && seconds <= usual) {
@@ -75,7 +79,7 @@ const late = (
   fix: `load less or split it, or give it a limit of its own in \`slower\` in ${SETTINGS}, with why`,
 });
 
-const absent = (file: string, kind: Kind): Finding => ({
+const unreported = (file: string, kind: Kind): Finding => ({
   rule: "time",
   file,
   why: `this ${kind} test is in none of the reports, so nothing says how long it takes`,

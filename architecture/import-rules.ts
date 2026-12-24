@@ -297,8 +297,8 @@ const isJudgedNeitherWay = (place: Place | undefined): boolean =>
 
 // --- the two walks ---
 
-/** What the rules on chains are judged over. */
-export type Loads = Pick<Facts, "map" | "places" | "modules" | "graph" | "unparsed">;
+/** What each file loads, which is all the rules on chains are judged over. */
+export type Loads = Pick<Facts, "places" | "modules" | "graph" | "unparsed">;
 
 /** Each file with those it loads as the program runs. */
 export function linksOf({ graph, places }: Loads): Map<string, string[]> {
@@ -326,7 +326,7 @@ function judgeCircles(facts: Facts): Finding[] {
 }
 
 function startsOf(
-  { modules }: Pick<Facts, "modules">,
+  { modules }: Facts,
   from: NonNullable<Architecture["unreachable"]>[number]["from"],
 ): string[] {
   const files = [...modules.keys()];
@@ -335,10 +335,21 @@ function startsOf(
     : files.filter((file) => modules.get(file)?.directives.includes(from.directive));
 }
 
-export function judgeUnreachable(facts: Loads): Finding[] {
-  const { map, graph } = facts;
-  if ((map.unreachable ?? []).length === 0) return [];
-  const links = linksOf(facts);
+/** The shortest run-time chain from one file to one thing it must not reach. */
+export interface Reach {
+  readonly start: string;
+  readonly to: string;
+  /** Where in `start` the chain begins. */
+  readonly line: number;
+  readonly chain: string;
+}
+
+/** Answers the chains from some files to some targets, over links that are made once. */
+export function reachOver(
+  loads: Loads,
+): (starts: readonly string[], to: readonly Target[]) => Reach[] {
+  const { graph, modules } = loads;
+  const links = linksOf(loads);
   for (const { from, package: name, runtime } of graph.packages) {
     if (!runtime) continue;
     const known = links.get(from);
@@ -346,8 +357,8 @@ export function judgeUnreachable(facts: Loads): Finding[] {
     else known.push(name);
   }
   const packages = [...new Set(graph.packages.map(({ package: name }) => name))];
-  const files = [...facts.modules.keys()];
-  return (map.unreachable ?? []).flatMap(({ from, to, why }) => {
+  const files = [...modules.keys()];
+  return (starts, to) => {
     const targets = new Set(
       to.flatMap((target) =>
         "file" in target
@@ -356,23 +367,39 @@ export function judgeUnreachable(facts: Loads): Finding[] {
       ),
     );
     const within = reaching(links, targets);
-    return startsOf(facts, from).flatMap((start) =>
-      chains(links, start, targets, within).map((chain): Finding => {
+    return starts.flatMap((start) =>
+      chains(links, start, targets, within).map((chain) => {
         const next = nth(chain, 1);
         const first = [...graph.edges, ...graph.packages].find(
           (edge) => edge.from === start && next === ("to" in edge ? edge.to : edge.package),
         );
         return {
-          rule: "unreachable",
-          from: start,
+          start,
           to: nth(chain, chain.length - 1),
           line: must(first).line,
-          why: `${why}; it is reached by ${chain.join(" -> ")}`,
-          fix: "break the chain at the import that does not belong in it, or take its type alone",
+          chain: chain.join(" -> "),
         };
       }),
     );
-  });
+  };
+}
+
+export const BREAK_THE_CHAIN =
+  "break the chain at the import that does not belong in it, or take its type alone";
+
+function judgeUnreachable(facts: Facts): Finding[] {
+  const { unreachable = [] } = facts.map;
+  if (unreachable.length === 0) return [];
+  const reach = reachOver(facts);
+  return unreachable.flatMap(({ from, to, why }) =>
+    reach(startsOf(facts, from), to).map(({ start, chain, ...end }): Finding => ({
+      rule: "unreachable",
+      from: start,
+      ...end,
+      why: `${why}; it is reached by ${chain}`,
+      fix: BREAK_THE_CHAIN,
+    })),
+  );
 }
 
 function deadDirectives(facts: Facts): MapError[] {

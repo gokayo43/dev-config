@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { plainly } from "../.github/actions/_lib/gate.ts";
-import { type Lanes, timed } from "../test-kinds/check.ts";
+import { type Lane, timed } from "../test-kinds/check.ts";
 import { reportOf } from "../test-kinds/reports.ts";
 import { history, type Tree } from "./tree.ts";
 
@@ -34,7 +34,7 @@ const saying = (times: readonly (readonly [string, number])[], status = 0): stri
   "{report}",
 ];
 
-type Asked = Partial<Omit<Lanes, "reports">>;
+type Asked = Partial<Omit<Lane, "reports">>;
 
 async function judged(report: string, asked: Asked = {}, tree: Tree = TREE) {
   await using repo = await history({ ...tree, "report.xml": report });

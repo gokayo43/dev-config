@@ -17,13 +17,12 @@
 import { parseArgs } from "node:util";
 
 import { notice, plural, report } from "./.github/actions/_lib/gate.ts";
+import { problemOf } from "./architecture/findings.ts";
 import { Unable } from "./architecture/syntax.ts";
-import { checked, type Lanes, timed } from "./test-kinds/check.ts";
+import { messageOf } from "./errors.ts";
+import { checked, type Lane, timed } from "./test-kinds/check.ts";
 import type { Finding } from "./test-kinds/findings.ts";
 import { KINDS } from "./test-kinds/names.ts";
-
-const messageOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
 
 const USAGE =
   "usage: test-kinds [--base <revision>], or test-kinds --times --kind rule|database|browser <report.xml>... [--all] [-- <command with {file} and {report}>]";
@@ -47,7 +46,7 @@ function wordsOf(args: string[]) {
 }
 
 /** What the words ask for: the times of one kind, or without `--times` the check against a base. */
-function asked(argv: readonly string[]): Lanes | { readonly base: string | undefined } {
+function asked(argv: readonly string[]): Lane | { readonly base: string | undefined } {
   const end = argv.indexOf("--");
   const command = end === -1 ? [] : argv.slice(end + 1);
   const { values, positionals: reports } = wordsOf(end === -1 ? [...argv] : argv.slice(0, end));
@@ -68,21 +67,6 @@ function asked(argv: readonly string[]): Lanes | { readonly base: string | undef
   return { kind, reports, all, command };
 }
 
-const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
-
-const sentence = ({ rule, file, to, why, fix }: Finding): string =>
-  `${rule}: ${file}${to === undefined ? "" : ` -> ${to}`}. ${capital(why)}. ${capital(fix)}.`;
-
-function print(refused: readonly Finding[]): void {
-  report(
-    refused.map((finding) => ({
-      file: finding.file,
-      ...(finding.line === undefined ? {} : { line: finding.line }),
-      message: sentence(finding),
-    })),
-  );
-}
-
 const conclude = (refused: readonly Finding[], over: string): void =>
   notice(
     `test-kinds ${refused.length === 0 ? "passes" : `refuses ${refused.length}`}, over ${over}`,
@@ -92,14 +76,14 @@ async function run(): Promise<void> {
   const words = asked(process.argv.slice(2));
   if ("kind" in words) {
     const { refused, unjudged, spare, held, fresh } = timed(process.cwd(), words);
-    print(refused);
+    report(refused.map(problemOf));
     for (const each of spare) notice(`test-kinds: ${each}`);
     if (unjudged.length > 0) throw new Unable(unjudged.join("; "));
     conclude(refused, `the times of ${held} of ${plural(fresh, `new ${words.kind} test`)}`);
     return;
   }
   const { refused, fresh, old } = await checked(process.cwd(), words.base);
-  print(refused);
+  report(refused.map(problemOf));
   const kinds = Object.entries(fresh).map(([kind, many]) => `${many} ${kind}`);
   conclude(refused, `${kinds.join(", ")} and ${plural(old, "old test file")}`);
 }

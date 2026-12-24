@@ -34,6 +34,8 @@ export interface TakenName {
 interface Written {
   readonly specifier: string;
   readonly runtime: boolean;
+  /** Whether it is written for types alone, as `import type` is, and so is erased whatever the compiler is told. */
+  readonly typed: boolean;
   readonly names: readonly TakenName[];
   readonly line: number;
 }
@@ -381,6 +383,7 @@ export function opened(
       written.push({
         specifier: node.source.value,
         runtime: false,
+        typed: true,
         names: [],
         line: lineAt(text, node.start),
       });
@@ -391,7 +394,10 @@ export function opened(
     const specifier = source === undefined ? undefined : keyOf(source, true);
     const line = lineAt(text, node.start);
     if (specifier === undefined) computed.push({ text: said(node), line });
-    else written.push({ specifier, runtime: true, names: [{ name: "*", runtime: true }], line });
+    else {
+      const names = [{ name: "*", runtime: true }];
+      written.push({ specifier, runtime: true, typed: false, names, line });
+    }
   };
 
   const called = (node: Call, scope: Scope): void => {
@@ -483,13 +489,15 @@ export function opened(
         specifier: statement.source.value,
         // An import that takes no name is run for what loading it does.
         runtime: !whole && (names.length === 0 || names.some(({ runtime }) => runtime)),
+        typed: whole,
         names,
         line: line(),
       });
     } else if (statement.type === "ExportAllDeclaration") {
       const runtime = statement.exportKind !== "type";
       const names = [{ name: "*", runtime }];
-      written.push({ specifier: statement.source.value, runtime, names, line: line() });
+      const { value: specifier } = statement.source;
+      written.push({ specifier, runtime, typed: !runtime, names, line: line() });
     } else if (statement.type === "ExportNamedDeclaration" && statement.source !== null) {
       const names = statement.specifiers.map(({ local, exportKind }) => ({
         name: exportName(local),
@@ -499,6 +507,7 @@ export function opened(
       written.push({
         specifier,
         runtime: names.some(({ runtime }) => runtime),
+        typed: statement.exportKind === "type",
         names,
         line: line(),
       });

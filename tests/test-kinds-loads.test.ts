@@ -6,12 +6,12 @@
 import { describe, expect, test } from "bun:test";
 
 import { loadParser } from "../architecture/syntax.ts";
-import { must } from "../narrowing.ts";
 import { judgeLoads } from "../test-kinds/loads.ts";
+import { byKind } from "../test-kinds/names.ts";
 import type { Settings } from "../test-kinds/settings.ts";
 import type { Tree } from "./tree.ts";
 
-const parser = await loadParser("this suite");
+const parser = await loadParser();
 
 const RULE = "tests/parts/price.test.ts";
 const PROGRAM: Tree = {
@@ -30,13 +30,13 @@ const NEVER: Settings["never"] = {
 };
 
 /** Each finding as its rule, its two ends and why. */
-function judged(tree: Tree): string[] {
+function judged(tree: Tree, never = NEVER): string[] {
   const all: Tree = { ...PROGRAM, ...tree };
   return judgeLoads(
     parser,
-    { files: Object.keys(all), read: (path) => must(all[path]) },
-    Object.keys(tree).filter((path) => path.startsWith("tests/parts/")),
-    NEVER,
+    { files: Object.keys(all), read: (path) => all[path] },
+    byKind(Object.keys(tree).filter((path) => path.startsWith("tests/parts/"))),
+    never,
   ).map(({ rule, file, line, to, why }) => `${rule} ${file}:${line ?? ""} -> ${to}: ${why}`);
 }
 
@@ -105,6 +105,21 @@ describe("a rule's test that loads the database", () => {
     expect(judged(tree)).toEqual(found);
   });
 
+  test("in a folder whose name reads as a pattern", () => {
+    const path = "tests/parts/{-$locale}/[id]/price.test.ts";
+    expect(judged({ [path]: 'import mysql from "mysql2";\nmysql.createPool({});' })).toEqual([
+      `reach ${path}:1 -> mysql2: it is the database client; it is reached by ${path} -> mysql2`,
+    ]);
+  });
+
+  test("is refused by its own rule, whatever the entry gives as its reason", () => {
+    const why = "this makes a page without a browser";
+    const never = { ...NEVER, rule: [{ package: "mysql2", why, except: [] }] };
+    expect(judged({ [RULE]: 'import mysql from "mysql2";\nmysql.createPool({});' }, never)).toEqual(
+      [`reach ${RULE}:1 -> mysql2: ${why}; it is reached by ${RULE} -> mysql2`],
+    );
+  });
+
   test("a test in `except` is let through by that entry alone", () => {
     const path = "tests/parts/rights/doors.test.ts";
     expect(judged({ [path]: 'import { db } from "~/db/client";\ndb.end();' })).toEqual([
@@ -119,6 +134,75 @@ describe("a rule's test that loads the database", () => {
     expect(judged({ [path]: 'import "~/index";', ...server })).toEqual([
       `reach ${path}:1 -> src/index.ts: it is the whole server; it is reached by ${path} -> src/index.ts`,
     ]);
+  });
+});
+
+describe("an import of which nothing is used as the program runs", () => {
+  const keeps = (tsconfig: string, more: Tree = {}): Tree => ({
+    "tsconfig.json": tsconfig,
+    ...more,
+  });
+  const KEPT = '{ "compilerOptions": { "verbatimModuleSyntax": true } }';
+  const SHARED = "node_modules/@shared/config/tsconfig.base.json";
+  const UNUSED = 'import { db } from "../../src/db/client";';
+  const INLINE =
+    'import { type Db } from "../../src/db/client";\nexport const a = 1 as unknown as Db;';
+
+  test.each<[string, string, Tree]>([
+    ["unused, where the compiler keeps it", UNUSED, keeps(KEPT)],
+    ["its types alone, where the compiler keeps it", INLINE, keeps(KEPT)],
+    [
+      "handed on as a type, where the compiler keeps it",
+      'export { type Db } from "../../src/db/client";',
+      keeps(KEPT),
+    ],
+    [
+      "where a shared config from a package says so",
+      UNUSED,
+      keeps('{ "extends": "@shared/config/tsconfig.base" }', { [SHARED]: KEPT }),
+    ],
+    [
+      "where the last config it extends says so",
+      UNUSED,
+      keeps('{ "extends": ["@shared/config/tsconfig.base.json", "./kept.json"] }', {
+        [SHARED]: '{ "compilerOptions": { "verbatimModuleSyntax": false } }',
+        "kept.json": KEPT,
+      }),
+    ],
+  ])("loads the module: %s", (_, text, tree) => {
+    expect(judged({ ...tree, [RULE]: text })).toEqual(throughClient(""));
+  });
+
+  test("loads the module from a script, which no compiler reads", () => {
+    const tree = { [RULE]: 'import { a } from "~/a.js";\na();' };
+    const script = 'import { db } from "./db/client";\nexport const a = () => 1;';
+    expect(judged({ ...tree, "src/a.js": script })).toEqual(throughClient(" -> src/a.js"));
+    expect(judged({ ...tree, "src/a.ts": script })).toEqual([]);
+  });
+
+  test.each<[string, string, Tree]>([
+    ["unused, where the compiler erases it", UNUSED, {}],
+    ["its types alone, where the compiler erases it", INLINE, {}],
+    [
+      "where the repository overrules the shared config",
+      UNUSED,
+      keeps(
+        '{ "extends": "@shared/config/tsconfig.base", "compilerOptions": { "verbatimModuleSyntax": false } }',
+        { [SHARED]: KEPT },
+      ),
+    ],
+    [
+      "`import type`, which is erased everywhere",
+      'import type { Db } from "../../src/db/client";\nexport const a = 1 as unknown as Db;',
+      keeps(KEPT),
+    ],
+  ])("loads nothing: %s", (_, text, tree) => {
+    expect(judged({ ...tree, [RULE]: text })).toEqual([]);
+  });
+
+  test("is no verdict where the shared config is not installed", () => {
+    const tree = keeps('{ "extends": "@shared/config/tsconfig.base" }');
+    expect(() => judged({ ...tree, [RULE]: UNUSED })).toThrow("@shared/config/tsconfig.base");
   });
 });
 

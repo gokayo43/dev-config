@@ -36,16 +36,16 @@ export function trackedFiles(root: string): string[] {
   );
 }
 
-/** The commit a list that only shrinks is held against, `held` being what it lists: where this branch and `rev` part, or it and origin's default branch. */
-export function baseOf(root: string, rev?: string, held = "exceptions"): string {
+/** The commit a list that only shrinks is held against: where this branch and `rev` part, or it and origin's default branch. */
+export function baseOf(root: string, rev?: string): string {
   const shallow = told(
     root,
     ["rev-parse", "--is-shallow-repository"],
-    `the list of ${held} is held against the commit the branch started from, and git did not say what it holds`,
+    "what is listed is held against the commit the branch started from, and git did not say what this clone holds",
   );
   if (shallow.trim() === "true") {
     throw new Unable(
-      `this clone is too shallow to hold the commit the branch started from, which the list of ${held} is held against: check out with fetch-depth: 0, or run \`git fetch --unshallow\``,
+      "this clone is too shallow to hold the commit the branch started from, which what is listed is held against: check out with fetch-depth: 0, or run `git fetch --unshallow`",
     );
   }
   const named = rev === undefined || rev === "" ? DEFAULT_BRANCH : rev;
@@ -59,14 +59,14 @@ export function baseOf(root: string, rev?: string, held = "exceptions"): string 
   if ("refused" in commit) {
     throw new Unable(
       named === DEFAULT_BRANCH
-        ? `${DEFAULT_BRANCH} names no commit in this clone, so there is no default branch to hold the ${held} against: \`git remote set-head origin --auto\` sets it, or name a commit with --base`
+        ? `${DEFAULT_BRANCH} names no commit in this clone, so there is no default branch to hold what is listed against: \`git remote set-head origin --auto\` sets it, or name a commit with --base`
         : `the base ${named} names no commit in this clone`,
     );
   }
   return told(
     root,
     ["merge-base", commit.said.trim(), "HEAD"],
-    `${named} shares no history with HEAD, so there is nothing to hold the ${held} against`,
+    `${named} shares no history with HEAD, so there is nothing to hold what is listed against`,
   ).trim();
 }
 

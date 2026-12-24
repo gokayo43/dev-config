@@ -7,13 +7,13 @@ import { must, nth } from "./narrowing.js";
 */
 /** Why the check could not judge at all, as against what it refused. */
 var Unable = class extends Error {};
-/** The parser the repository installed, or `Unable` with the line that installs it for `check`. */
-async function loadParser(check = "the architecture check", load = async () => await import("oxc-parser")) {
+/** The parser the repository installed, or `Unable` with the line that installs it. */
+async function loadParser(load = async () => await import("oxc-parser")) {
 	let oxc;
 	try {
 		oxc = await load();
 	} catch (error) {
-		throw new Unable(`${check} reads source with oxc-parser, which could not be loaded here: install it with \`bun add -d oxc-parser\` or \`npm install -D oxc-parser\``, { cause: error });
+		throw new Unable("this check reads source with oxc-parser, which could not be loaded here: install it with `bun add -d oxc-parser` or `npm install -D oxc-parser`", { cause: error });
 	}
 	const { parseSync, visitorKeys } = oxc;
 	return {

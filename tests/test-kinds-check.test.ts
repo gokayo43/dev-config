@@ -1,7 +1,7 @@
 /**
  * What `test-kinds` says of a repository's settings, its test files' names and
- * its lists of old places and of walks, over real histories, since git alone says which file
- * is new and which was renamed.
+ * places, and its lists of old places and of walks, over real histories, since
+ * git alone says which file is new and which was renamed.
  */
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
@@ -22,10 +22,11 @@ interface Entry {
 /** The settings as a person writes them, right or wrong. */
 interface Written {
   readonly walks?: readonly string[];
+  readonly places?: readonly string[];
   readonly old?: readonly string[];
   readonly never?: { readonly [kind: string]: readonly Entry[] };
   readonly slower?: {
-    readonly [file: string]: { readonly seconds: number; readonly why?: string };
+    readonly [file: string]: { readonly seconds: number; readonly why: string };
   };
 }
 
@@ -158,7 +159,9 @@ describe("the list of old places only shrinks", () => {
     [
       "a pattern that matches no test",
       { ...START, ...listed("tests/gone/", "tests/integration/", "tests/unit/") },
-      ["old test-kinds.json: `tests/gone/` in `old` matches no test file git tracks"],
+      [
+        "settings test-kinds.json: `tests/gone/` in `old` matches no test file outside `walks` and `places`",
+      ],
     ],
   ])("%s is refused", async (_, tree, found) => {
     expect(await refused({ ...START, "tests/unit/make.ts": about("make") }, tree)).toEqual(found);
@@ -209,6 +212,9 @@ describe("the list of walks takes no test out of the check", () => {
   const isNewPattern = (pattern: string, files: string): string =>
     `walks test-kinds.json: \`${pattern}\` is new in \`walks\`, the list only shrinks, and the list this branch started from did not name ${files}`;
 
+  const wasATest = (file: string): string =>
+    `walks ${file}: this file was a test and no walk where the branch started, and it lies where the walks are`;
+
   test.each<[string, Tree, string[]]>([
     [
       "a new test's folder added",
@@ -228,7 +234,20 @@ describe("the list of walks takes no test out of the check", () => {
     [
       "a pattern that matches no test yet",
       { ...WALKED, ...walks("e2e/", "later/"), "later/make.ts": about("make") },
-      ["walks test-kinds.json: `later/` in `walks` matches no test file git tracks"],
+      ["settings test-kinds.json: `later/` in `walks` matches no test file"],
+    ],
+    [
+      "a new test moved in among the walks",
+      {
+        ...without(WALKED, "tests/parts/price.test.ts"),
+        "e2e/price.test.ts": about("price"),
+      },
+      [wasATest("e2e/price.test.ts")],
+    ],
+    [
+      "an old test moved in among the walks",
+      { ...without(WALKED, "tests/unit/cars.test.ts"), "e2e/cars.test.ts": about("cars") },
+      [wasATest("e2e/cars.test.ts")],
     ],
     [
       "a walk made an old test",
@@ -243,6 +262,54 @@ describe("the list of walks takes no test out of the check", () => {
 
   test("the first list is free", async () => {
     expect(await refused(without(WALKED, SETTINGS), WALKED)).toEqual([]);
+  });
+});
+
+describe("the places for new tests", () => {
+  const lists = {
+    places: ["modules/*/tests/", "tests/program/"],
+    old: ["modules/", "tests/unit/"],
+  };
+  const PLACED: Tree = {
+    ...without(without(START, "tests/integration/orders.test.ts"), "tests/parts/price.test.ts"),
+    ...settings(lists),
+    "modules/stock/reads.test.ts": about("reads"),
+    "modules/stock/tests/count.test.ts": about("count"),
+  };
+
+  test("a test in one of them is new, though `old` names the folder around it", async () => {
+    const tree = { ...PLACED, "modules/orders/tests/a-return.test.ts": about("areturn") };
+    await using repo = await history(PLACED, tree);
+    const { refused: found, fresh, old } = await checked(repo.root, repo.revs[0]);
+    expect(found).toEqual([]);
+    expect(fresh.rule).toBe(2);
+    expect(old).toBe(3);
+  });
+
+  test.each<[string, Tree, string[]]>([
+    [
+      "a new test outside them, where nothing is old",
+      { ...PLACED, "src/price.test.ts": about("price") },
+      [
+        "place src/price.test.ts: a new test stands in one of the `places` of test-kinds.json, and this is none of them",
+      ],
+    ],
+    [
+      "a new test outside them, among the old ones",
+      { ...PLACED, "modules/stock/writes.test.ts": about("writes") },
+      [
+        "old modules/stock/writes.test.ts: this test file is new, and it lies where the tests are still made the old way",
+      ],
+    ],
+    [
+      "a place taken out, which would make its tests old ones",
+      { ...PLACED, ...settings({ ...lists, places: ["tests/program/"] }) },
+      [
+        "old modules/stock/tests/count.test.ts: this test file is new, and it lies where the tests are still made the old way",
+      ],
+    ],
+  ])("%s is refused", async (_, tree, found) => {
+    expect(await refused(PLACED, tree)).toEqual(found);
   });
 });
 
@@ -267,7 +334,6 @@ describe("the settings", () => {
         slower: {
           "tests/parts/gone.test.ts": { seconds: 3, why },
           "tests/unit/cars.test.ts": { seconds: 3, why },
-          "tests/parts/price.test.ts": { seconds: 3 },
         },
       }),
     };
@@ -276,9 +342,8 @@ describe("the settings", () => {
       "settings test-kinds.json: `tests/parts/rights/` in an `except` of `never.rule` matches no new test of that kind",
       "settings test-kinds.json: no source file git tracks matches `package.json` in `never.database`",
       "settings test-kinds.json: no package.json names `mysql` in `never.browser`",
-      "slower test-kinds.json: `tests/parts/gone.test.ts` in `slower` is no new test file",
-      "slower test-kinds.json: `tests/unit/cars.test.ts` in `slower` is no new test file",
-      "slower test-kinds.json: `tests/parts/price.test.ts` in `slower` has no `why`",
+      "settings test-kinds.json: `tests/parts/gone.test.ts` in `slower` is no new test file",
+      "settings test-kinds.json: `tests/unit/cars.test.ts` in `slower` is no new test file",
     ]);
   });
 
@@ -298,6 +363,11 @@ describe("the settings", () => {
     [
       "a limit that is no number",
       '{ "slower": { "a.test.ts": { "seconds": "8", "why": "c" } } }',
+      '`{ "seconds": 8, "why": "…" }`',
+    ],
+    [
+      "a limit with no reason",
+      '{ "slower": { "a.test.ts": { "seconds": 8 } } }',
       '`{ "seconds": 8, "why": "…" }`',
     ],
   ])("that hold %s are refused whole", (_, text, says) => {

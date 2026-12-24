@@ -1,4 +1,5 @@
 /** What the check refuses, as the rules answer it and the exceptions list it. */
+import type { Problem } from "../.github/actions/_lib/gate.ts";
 import type { Declaration } from "./declarations.ts";
 import type { Graph } from "./imports.ts";
 import type { ModuleFacts } from "./facts.ts";
@@ -59,6 +60,29 @@ export interface Judgement {
   readonly findings: readonly Finding[];
   readonly errors: readonly MapError[];
   readonly handedOut: readonly HandOut[];
+}
+
+export const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** A finding as a command prints it. */
+export function problemOf({
+  rule,
+  file,
+  line,
+  to,
+  why,
+  fix,
+}: Pick<Finding, "line" | "why" | "fix"> & {
+  readonly rule: string;
+  readonly file: string;
+  readonly to?: string;
+}): Problem {
+  const target = to === undefined ? "" : ` -> ${to}`;
+  return {
+    file,
+    ...(line === undefined ? {} : { line }),
+    message: `${rule}: ${file}${target}. ${capital(why)}. ${capital(fix)}.`,
+  };
 }
 
 /** A finding as the exceptions list it. */

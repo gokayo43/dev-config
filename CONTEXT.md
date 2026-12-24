@@ -39,8 +39,9 @@ a checkout and in the repo's CI.
 
 **Test kind** — what a new test file is, said by its name: a rule, called with
 its facts, the database, or a page in a browser. A test file is _old_ while it
-lies in a place `test-kinds.json` lists as still made the old way, and _new_
-otherwise. That list only gets shorter.
+lies in a place `test-kinds.json` lists as still made the old way and in none it
+names for new tests, and _new_ otherwise. The list of old places only gets
+shorter.
 
 **Map** — what a repo says of its own shape in `architecture.ts`: the place of
 every file, the subjects, which of them may use which, and who owns each table.
