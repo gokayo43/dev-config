@@ -149,10 +149,21 @@ call to 500ms after it returns. Importing the sweep wraps the first three on
 Playwright's page, locator and element-handle prototypes, and `emulateMedia`
 and the five calls that replace a document on its page prototype, for every
 page in the process; a page no sweeping context watches goes straight through.
+
+What the user sends is answered when the server gets to it, and the page moves
+then because they asked: the row they deleted goes, the total they changed gets
+longer. So a shift is theirs from the moment a request of theirs leaves until
+500ms after its answer, however long that takes, and so is one of a request
+that leaves in that time, such as the list read again after a save. A request is
+theirs when it writes, which is any method but GET and HEAD, and leaves within
+500ms of something they did. The sweep sees it where the page calls `fetch` or
+`XMLHttpRequest`, both of which it wraps in the page. Without this, one suite
+passed on a quick machine and failed on a busy one.
+
 Four things count as the page moving on its own:
 
-- **Content a click asked for that arrives more than 500ms later.** A panel
-  behind a slow request fails, which is what a person on a slow connection sees
+- **Content a click only reads, that arrives more than 500ms later.** A panel
+  behind a slow GET fails, which is what a person on a slow connection sees
   too. Show the panel's frame at the click, and fill it when the data arrives.
 - **A shift `hover`, `focus()` or `dispatchEvent` causes,** or an `input` event
   the page dispatches itself. None of them is input to the browser.
@@ -351,6 +362,11 @@ already declares it as a fixture that is not an option.
 - **A shift the page makes on its own just after `fill`, `selectOption` or
   `setInputFiles`.** From the action's own input to 500ms after it returns,
   every shift counts as the action's. After `emulateMedia` it does from the call.
+- **A shift the page makes on its own while an answer to the user's write is
+  awaited,** and up to 500ms after it. A read that leaves in that time and is
+  never answered, a long poll say, keeps it from being seen for good.
+- **That a page moved by a write sent some other way was the user's:** a
+  `WebSocket`, a `sendBeacon`, or a worker's own `fetch`. Such a shift fails.
 - **A document whose scripting is disabled,** one served with a `sandbox`
   policy that does not allow scripts. The sweep's script sees that as the
   document starts and does nothing in it.

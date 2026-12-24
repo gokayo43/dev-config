@@ -380,6 +380,31 @@ const CASES = [
     "a shift of long-named elements keeps its score and its advice",
     `  await page.goto("/long-names-shift");\n  await expect(page.locator("#banner")).toBeAttached();`,
   ),
+  // A sweep that knows only the half-second fails these, and so does one that
+  // lets go once the save itself is answered.
+  spec(
+    "a page that moves once a save is answered and its list read again passes",
+    `  await page.goto("/saved");\n  await page.click("#fetch");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  ),
+  spec(
+    "the same asked for through XMLHttpRequest passes",
+    `  await page.goto("/saved");\n  await page.click("#xhr");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  ),
+  // A sweep that took every request for the user's passes this.
+  spec(
+    "a page that moves once a read is answered late fails",
+    `  await page.goto("/read-late");\n  await page.click("#open");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  ),
+  // One that never asked whether the user had done anything passes this.
+  spec(
+    "a page that moves on the answer to its own write fails",
+    `  await page.goto("/sends-by-itself");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  ),
+  // One that excused all that follows a save passes this.
+  spec(
+    "a page that moves long after a save was answered fails",
+    `  await page.goto("/saved-long-ago");\n  await page.click("#save");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  ),
   spec("an embed that shifts its host fails the host", BODY.embedShift),
   spec("an allowlisted page's embed may shift it", BODY.embedShift, EMBED_ALLOWED),
   spec("an entry for a shifting embed covers no other page", BODY.lateShift, EMBED_ALLOWED),
@@ -586,6 +611,8 @@ describe("what the sweep lets through", () => {
 
   test.each([
     "a page that moves because the user clicked or typed passes",
+    "a page that moves once a save is answered and its list read again passes",
+    "the same asked for through XMLHttpRequest passes",
     "a shift under page.emulateMedia passes",
     "a shift under page.fill passes",
     "a shift under a locator's fill passes",
@@ -662,6 +689,9 @@ describe("what the sweep catches", () => {
     ["a page that dispatches input itself and then shifts fails", "layout-shift", "/self-input"],
     ["a page the test left by a link still reports its shift", "layout-shift", "/late-shift"],
     ["a shift that arrives long after the click fails", "layout-shift", "/slow-panel"],
+    ["a page that moves once a read is answered late fails", "layout-shift", "/read-late"],
+    ["a page that moves on the answer to its own write fails", "layout-shift", "/sends-by-itself"],
+    ["a page that moves long after a save was answered fails", "layout-shift", "/saved-long-ago"],
     ["an embed that shifts its host fails the host", "layout-shift", "/shifting-embed"],
     ["an entry for a shifting embed covers no other page", "layout-shift", "/late-shift"],
     [

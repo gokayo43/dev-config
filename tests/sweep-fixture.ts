@@ -88,6 +88,9 @@ export const LONG_AFTER = 900;
  */
 const LATE_FIELD = 1_200;
 
+/** A request by the older of the two ways a page has, as a promise. */
+const ASKED_BY_XHR = `const asked = (method) => new Promise((answered) => { const request = new XMLHttpRequest(); request.addEventListener("loadend", answered); request.open(method, "/held"); request.send(); });`;
+
 /** One block of the height a shift is measured in, so a diagnostic's distance is a number known here. */
 const BLOCK = 60;
 
@@ -275,6 +278,36 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
         type: "text/html",
         body: html(
           `${CONTENT}<a href="/clean">on</a><script>${SHOWN}.then(() => setTimeout(() => { ${PUSH} }, ${LATE_SHIFT}))</script>`,
+        ),
+      },
+      // A save whose answer takes its time, and a list read again after it that
+      // takes as long: what the user asked for moves the content then. Each way
+      // a page can ask has its button.
+      "/saved": {
+        type: "text/html",
+        body: html(
+          `<button id="fetch">save</button><button id="xhr">save</button>${CONTENT}<script>${ASKED_BY_XHR} document.getElementById("fetch").addEventListener("click", async () => { await fetch("/held", { method: "POST" }); await fetch("/held"); ${PUSH} }); document.getElementById("xhr").addEventListener("click", async () => { await asked("POST"); await asked("GET"); ${PUSH} });</script>`,
+        ),
+      },
+      // The click only reads, so the page knew that something was to come.
+      "/read-late": {
+        type: "text/html",
+        body: html(
+          `<button id="open">open</button>${CONTENT}<script>document.getElementById("open").addEventListener("click", async () => { await fetch("/held"); ${PUSH} });</script>`,
+        ),
+      },
+      // The page writes on its own, a visit it counts say.
+      "/sends-by-itself": {
+        type: "text/html",
+        body: html(
+          `${CONTENT}<script>${SHOWN}.then(async () => { await fetch("/held", { method: "POST" }); ${PUSH} })</script>`,
+        ),
+      },
+      // The save was answered long before the page moves.
+      "/saved-long-ago": {
+        type: "text/html",
+        body: html(
+          `<button id="save">save</button>${CONTENT}<script>document.getElementById("save").addEventListener("click", async () => { await fetch("/held", { method: "POST" }); setTimeout(() => { ${PUSH} }, ${LONG_AFTER}); });</script>`,
         ),
       },
       // Laid out for the printer, the content stands lower.
@@ -466,6 +499,11 @@ export function serving(): Serving {
           `<svg xmlns="http://www.w3.org/2000/svg" width="${TOO_WIDE}" height="10"><rect width="100%" height="100%" fill="#333"/></svg>`,
           { headers: { "content-type": "image/svg+xml" } },
         );
+      }
+      if (path === "/held") {
+        // An answer that arrives after the user's half-second is over.
+        await Bun.sleep(LONG_AFTER);
+        return new Response(null, { status: 204 });
       }
       const page = pages.get(path);
       if (page === undefined) return new Response("no such fixture page", { status: 404 });

@@ -208,6 +208,16 @@ const DRAIN = `window.${DRAINER}()`;
 * until they all return, because its windows are not known before then; any
 * other is judged as it is observed.
 *
+* What the user sends is answered whenever the server gets to it, and the page
+* then moves because they asked. So an entry is also theirs from the moment
+* such a request leaves until `RECENT` after its answer, and so is one from a
+* request that leaves in that time: the list read again after a save. A request
+* is what they send when it writes, which is any method but GET and HEAD, and
+* leaves within `RECENT` of something they did. A read alone opens nothing, as
+* the page knew at the click that something was to come. Both ways a page asks
+* are watched where it calls them, because the order of the click, the request
+* and the shift is known there and nowhere else.
+*
 * The reporter is read once, here, so a page that later replaces the global
 * does not replace where its reports go.
 */
@@ -289,11 +299,13 @@ const WATCH = `(() => {
     if (dx !== 0) legs.push(Math.abs(dx) + "px " + (dx > 0 ? "right" : "left"));
     return legs.length ? legs.join(" and ") : "by less than a pixel";
   };
+  const within = ({ from, to }, at) => at >= from && at <= to + ${RECENT};
   const marks = [];
+  const sent = [];
   const held = [];
   const running = new Map();
   const judge = (entry) => {
-    if (marks.some(({ from, to }) => entry.startTime >= from && entry.startTime <= to + ${RECENT})) return;
+    if ([...marks, ...sent].some((span) => within(span, entry.startTime))) return;
     const sources = entry.sources.slice(0, ${OFFENDERS});
     const score = "score " + entry.value.toFixed(4);
     const moved = sources.length
@@ -320,6 +332,44 @@ const WATCH = `(() => {
       }
     }, true);
   }
+  let touched = -Infinity;
+  for (const type of ["pointerdown", "pointerup", "click", "keydown", "input", "change"]) {
+    window.addEventListener(type, (event) => {
+      if (event.isTrusted) touched = performance.now();
+    }, true);
+  }
+  // Answers the function that says the request has been answered.
+  const leaves = (method) => {
+    const from = performance.now();
+    const writes = !["GET", "HEAD"].includes(String(method).toUpperCase());
+    const follows = sent.some((span) => span.writes && within(span, from));
+    const theirs = from - touched <= ${RECENT}
+      || marks.some((span) => within(span, from))
+      || Array.from(running.values()).some((action) => action.any !== undefined);
+    if (!follows && !(writes && theirs)) return () => undefined;
+    const span = { writes, from, to: Infinity };
+    sent.push(span);
+    return () => { span.to = performance.now(); };
+  };
+  window.fetch = new Proxy(window.fetch, {
+    apply(target, self, args) {
+      const [asked, init] = args;
+      const answered = leaves(init?.method ?? (asked instanceof Request ? asked.method : "GET"));
+      const answer = Reflect.apply(target, self, args);
+      answer.then(answered, answered);
+      return answer;
+    },
+  });
+  const methods = new WeakMap();
+  const { open, send } = XMLHttpRequest.prototype;
+  XMLHttpRequest.prototype.open = function (...args) {
+    methods.set(this, args[0]);
+    return open.apply(this, args);
+  };
+  XMLHttpRequest.prototype.send = function (...args) {
+    this.addEventListener("loadend", leaves(methods.get(this)), { once: true });
+    return send.apply(this, args);
+  };
   const shifted = (entries) => {
     for (const entry of entries) {
       if (entry.hadRecentInput) continue;
