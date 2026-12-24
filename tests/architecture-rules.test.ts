@@ -59,7 +59,8 @@ const MAY: Readonly<Record<string, string>> = {
   rules: "rules model",
   tables: "tables model",
   model: "model",
-  screens: "screens rules model",
+  queries: "queries doors rules model",
+  screens: "screens queries rules model",
   index: "index steps store client rules tables model",
   server: "server index steps store client rules tables model",
 };
@@ -70,7 +71,7 @@ describe("layer", () => {
     "%s importing %s",
     (from, to) => {
       const allowed = (MAY[from] ?? "").split(" ").includes(to);
-      const rule = to === "doors" && from !== "doors" ? "door" : "layer";
+      const rule = to === "doors" ? "door" : "layer";
       expect(
         found({
           [`src/books/${from}/one.ts`]: takes(`books/${to}/two`),
@@ -200,6 +201,37 @@ const PAIRS: readonly (readonly [string, Pair])[] = [
         "src/loans/screens.tsx": takes("books/screens/cover"),
         "src/pages/a.ts": takes("books/screens/cover"),
       },
+    },
+  ],
+  [
+    "front: queries in what a browser does not load",
+    {
+      given: { "src/books/queries.ts": OK },
+      wrong: { "src/loans/steps.ts": takes("books/queries") },
+      lines: ["front src/loans/steps.ts -> src/books/queries.ts"],
+      right: {
+        "src/loans/queries.ts": takes("books/queries"),
+        "src/loans/screens.tsx": takes("books/queries"),
+        "src/pages/a.ts": takes("books/queries"),
+      },
+    },
+  ],
+  [
+    "front: screens in queries, which a page loads before it draws",
+    {
+      given: { "src/books/screens.tsx": OK },
+      wrong: { "src/loans/queries.ts": takes("books/screens") },
+      lines: ["front src/loans/queries.ts -> src/books/screens.tsx"],
+      right: { "src/loans/screens.tsx": takes("books/screens") },
+    },
+  ],
+  [
+    "door: a door in another subject's queries",
+    {
+      given: { "src/books/doors.ts": OK },
+      wrong: { "src/loans/queries.ts": takes("books/doors") },
+      lines: ["door src/loans/queries.ts -> src/books/doors.ts"],
+      right: { "src/books/queries.ts": takes("books/doors") },
     },
   ],
   [

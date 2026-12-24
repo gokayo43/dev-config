@@ -40,7 +40,8 @@ const LAYERS_BELOW: Readonly<Record<Part, readonly Part[]>> = {
   rules: ["rules", "tables", "model"],
   tables: ["tables", "model"],
   model: ["model"],
-  screens: ["screens", "rules", "model"],
+  queries: ["queries", "doors", "rules", "model"],
+  screens: ["screens", "queries", "rules", "model"],
   index: ["index", "steps", "store", "client", "rules", "tables", "model"],
   server: ["server", "index", "steps", "store", "client", "rules", "tables", "model"],
 };
@@ -128,7 +129,7 @@ type InSubject = Extract<Place, { in: "subject" }>;
 /** An import between two files of one subject. */
 function inside(from: InSubject, to: InSubject, edge: Edge): Refusal[] {
   if (from.part === undefined || to.part === undefined) return [];
-  if (to.part === "doors" && from.part !== "doors") return [door(to)];
+  if (to.part === "doors" && !LAYERS_BELOW[from.part].includes("doors")) return [door(to)];
   if (from.part === "rules" && to.part === "tables" && edge.runtime) {
     return [
       {
@@ -151,9 +152,15 @@ function inside(from: InSubject, to: InSubject, edge: Edge): Refusal[] {
 
 const door = (to: InSubject): Refusal => ({
   rule: "door",
-  why: `a door of ${to.subject} is imported by the wiring and by its other doors alone`,
+  why: `a door of ${to.subject} is imported by the wiring, its other doors and its queries alone`,
   fix: "call the step the door calls, through the subject's front where the caller is another subject",
 });
+
+/** The fronts a browser loads, each with the parts of another subject that may import it. */
+const BROWSER_FRONTS: ReadonlyMap<Part, ReadonlySet<Part>> = new Map([
+  ["screens", new Set<Part>(["screens"])],
+  ["queries", new Set<Part>(["queries", "screens"])],
+]);
 
 /** An import that lands in another subject. */
 function across(map: Architecture, from: Place, to: InSubject): Refusal[] {
@@ -172,17 +179,16 @@ function across(map: Architecture, from: Place, to: InSubject): Refusal[] {
       why: `this file is no front of ${to.subject}`,
       fix: `import it from ${to.subject}'s front, and have the front hand it out where it does not yet`,
     });
-  } else if (
-    to.part === "screens" &&
-    from.in === "subject" &&
-    from.part !== undefined &&
-    from.part !== "screens"
-  ) {
-    refusals.push({
-      rule: "front",
-      why: `the screens of ${to.subject} are for pages and for other subjects' screens, and this is ${from.part}`,
-      fix: "import it in screens, or take what is no component from the subject's index or server",
-    });
+  } else if (from.in === "subject" && from.part !== undefined && to.part !== undefined) {
+    const { part } = to;
+    const readers = BROWSER_FRONTS.get(part);
+    if (readers !== undefined && !readers.has(from.part)) {
+      refusals.push({
+        rule: "front",
+        why: `the ${part} of ${to.subject} are for pages and for other subjects' ${[...readers].join(" and ")}, and this is ${from.part}`,
+        fix: `import it there, or take what is ${part === "screens" ? "no component" : "no question to the server"} from the subject's index or server`,
+      });
+    }
   }
   return refusals;
 }

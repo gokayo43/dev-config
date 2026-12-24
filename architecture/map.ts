@@ -116,6 +116,7 @@ const PARTS = [
   "index",
   "server",
   "screens",
+  "queries",
   "doors",
   "steps",
   "store",
@@ -286,7 +287,7 @@ export interface Placement {
 }
 
 const PART = new Map<string, Part>(PARTS.map((part) => [part, part]));
-const FRONTS: ReadonlySet<Part> = new Set(["index", "server", "screens"]);
+const FRONTS: ReadonlySet<Part> = new Set(["index", "server", "screens", "queries"]);
 const EXTENSION = /(?:\.d)?\.[cm]?[jt]sx?$/;
 
 /** The part of a cut subject a file is, by its path below the subject's folder. */

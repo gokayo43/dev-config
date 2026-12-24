@@ -212,15 +212,23 @@ empty one is left out, and a file in none of them is an error of the map.
 | `rules`   | `model`, and types of `tables`                         |
 | `tables`  | `model`                                                |
 | `model`   | nothing                                                |
-| `screens` | `rules`, `model`                                       |
-| `index`   | everything but `doors`, `screens` and `server`         |
-| `server`  | everything but `doors` and `screens`                   |
+| `queries` | `doors`, `rules`, `model`                              |
+| `screens` | `queries`, `rules`, `model`                            |
+| `index`   | `steps`, `store`, `client`, `rules`, `tables`, `model` |
+| `server`  | what `index` may, and `index`                          |
 
-Every part may import itself. `index`, `server` and `screens` are the
+Every part may import itself. `index`, `server`, `queries` and `screens` are the
 **fronts**, the files other subjects may import; of a front that is a folder,
 each file directly in it. `index` is for everybody. `server` is for a program
 that also ships code to a browser, and holds what only a server may load.
 `screens` holds components, for pages and other subjects' `screens`.
+
+`queries` is where a browser asks the subject's doors for something: the query
+options, the mutations and the hooks over them. It is for pages, and for other
+subjects' `queries` and `screens`. It names a door by its type where the call
+goes over HTTP, and imports the door itself where a compiler puts the call in its
+place, as with TanStack Start's server functions. The gate does not know that
+compiler, so a program with one says in `unreachable` what a browser may not load.
 
 ## The rules
 
@@ -229,10 +237,10 @@ Each finding opens with one of these words.
 | Rule          | Refuses                                                                                                                                                                      |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `order`       | an import of a subject that is not in the importer's `uses`                                                                                                                  |
-| `front`       | an import into another subject that lands on no front of it, or on its `screens` from a part that is no screen                                                               |
+| `front`       | an import into another subject that lands on no front of it, or on its `screens` or `queries` from a part they are not for                                                   |
 | `layer`       | an import inside a cut subject that the table above does not hold                                                                                                            |
 | `pure`        | in `rules` and `model`: the clock or chance, a value import of what is `reserved`, or of a name another subject's front takes from its `doors`, `steps`, `store` or `client` |
-| `door`        | an import of a file in `doors` by anything but the wiring and the subject's own `doors`                                                                                      |
+| `door`        | an import of a file in `doors` by anything but the wiring and the subject's own `doors` and `queries`                                                                        |
 | `base`        | an import by the base of a subject, a page or the wiring                                                                                                                     |
 | `wiring`      | an import of the wiring by anything else                                                                                                                                     |
 | `pages`       | an import of a page by anything but pages and the wiring                                                                                                                     |
