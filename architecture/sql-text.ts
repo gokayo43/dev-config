@@ -4,16 +4,8 @@ import type { Node } from "oxc-parser";
 import type { Clients } from "./clients.ts";
 import type { Dialect } from "./dialects.ts";
 import type { At, ModuleFacts } from "./facts.ts";
-import {
-  ALSO,
-  beginsStatement,
-  named as spelt,
-  OTHERWISE,
-  type Piece,
-  readsAsSql,
-  readSql,
-  type SqlUse,
-} from "./sql.ts";
+import { beginsStatement, readsAsSql, readSql, type SqlUse } from "./sql.ts";
+import { ALSO, keyOf as keyIn, OTHERWISE, type Piece } from "./sql-tokens.ts";
 import { bare, calledName, type Call, isFunction, keyOf, said } from "./syntax.ts";
 import { isNothing, type Tally } from "./tables.ts";
 import type { Types, Typing } from "./types.ts";
@@ -470,7 +462,7 @@ export class SqlText {
     if (this.#isRaw(node.callee, at)) return this.#whole(text, "texts", writing);
     if (this.#isLibrary({ ...at, node: node.callee }, "identifier")) {
       const name = this.#whole(text, "texts", writing);
-      const quote = { text: this.#rules.dialect.quote, by: at };
+      const quote = { text: this.#rules.dialect.lexis.quote, by: at };
       return name === undefined ? undefined : [quote, ...name, quote];
     }
     return this.#joined(at, node, writing);
@@ -570,8 +562,10 @@ export class SqlText {
 
   /** Reads all the SQL, now that `tables` holds every table by its name in the database. */
   finish(tables: ReadonlyMap<string, string>): void {
-    const { dialect } = this.#rules;
-    const named = new Map([...tables].map(([name, table]) => [spelt(name, dialect), table]));
+    const { lexis } = this.#rules.dialect;
+    const named = new Map(
+      [...tables].map(([text, table]) => [keyIn({ is: "name", text }, lexis), table]),
+    );
     const taken = new Set(
       [...this.#sites.values()].flatMap(({ pieces }) => [...writersOf(pieces)]),
     );
@@ -634,7 +628,7 @@ export class SqlText {
     named: ReadonlyMap<string, string>,
   ): readonly string[] | undefined {
     if ("name" in table) {
-      const known = named.get(spelt(table.name, this.#rules.dialect));
+      const known = named.get(table.key);
       return known === undefined ? undefined : [known];
     }
     const { hole } = table;

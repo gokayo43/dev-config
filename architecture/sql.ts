@@ -2,22 +2,18 @@
  * The tables a piece of SQL names, and whether it reads or writes each. The
  * text may be a whole statement or a fragment another one is built from, and
  * may hold holes, the values a template puts in it. What MySQL and Postgres
- * write differently is asked of the dialect.
+ * write differently is asked of the dialect. A word only one of them has stands
+ * here like any other, and the other names it among those it `lacks`.
  */
 
 import { must } from "../narrowing.ts";
-import type { Dialect, Form } from "./dialects.ts";
-
-/** Text, or the value a template puts between two texts, with where it is written. */
-export type Piece<T> = { readonly by: T } & ({ readonly text: string } | { readonly hole: T });
-
-/** Stands between two texts of which the program writes one, where the second begins a statement. */
-export const OTHERWISE = "\u0001";
-/** Stands between two of the same where the second begins none, and may be another table in the place of the first. */
-export const ALSO = "\u0002";
+import type { Dialect } from "./dialects.ts";
+import { ALSO, keyOf, OTHERWISE, type Piece, type Token, tokens } from "./sql-tokens.ts";
 
 /** A table as the text names it. */
-type Named<T> = { readonly name: string } | { readonly hole: T };
+type Named<T> =
+  /** Its name as it is written, and what the database knows it by. */
+  { readonly name: string; readonly key: string } | { readonly hole: T };
 
 export interface SqlUse<T> {
   readonly does: "read" | "write";
@@ -48,165 +44,6 @@ export const beginsStatement = (text: string, { statement }: Dialect): boolean =
 export const readsAsSql = (text: string, { statement, fragment }: Dialect): boolean =>
   statement.test(text) || fragment.test(text);
 
-type Spelt<T> =
-  | { readonly is: "word"; readonly text: string; readonly upper: string }
-  | { readonly is: "name"; readonly text: string }
-  | { readonly is: "hole"; readonly hole: T }
-  /** A name glued to a hole: `loans_${year}`. */
-  | { readonly is: "glued"; readonly text: string }
-  | { readonly is: "value" }
-  | { readonly is: "mark"; readonly text: string };
-type Token<T> = Spelt<T> & { readonly by: T };
-
-function foundAt(pattern: RegExp, text: string, at: number): string | undefined {
-  pattern.lastIndex = at;
-  return pattern.exec(text)?.[0];
-}
-
-function afterSpace(text: string, from: number, { space, nestsComments }: Dialect): number {
-  let at = from;
-  for (;;) {
-    const start = at;
-    at += foundAt(space, text, at)?.length ?? 0;
-    if (nestsComments && text.startsWith("/*", at)) at = afterComment(text, at);
-    if (at === start) return at;
-  }
-}
-
-/** Where a comment ends that may hold others. */
-function afterComment(text: string, from: number): number {
-  let depth = 0;
-  for (const { 0: mark, index } of text.slice(from).matchAll(/\/\*|\*\//g)) {
-    depth += mark === "/*" ? 1 : -1;
-    if (depth === 0) return from + index + mark.length;
-  }
-  return text.length;
-}
-
-/** Where a value that stands in quotes, or between delimiters, ends; none where none begins here. */
-function afterText(text: string, at: number, dialect: Dialect): number | undefined {
-  const opening = foundAt(dialect.text, text, at);
-  if (opening !== undefined) {
-    const last = at + opening.length - 1;
-    return closing(text, last, dialect.escapes.test(opening)) + 1;
-  }
-  const delimiter = dialect.delimiter && foundAt(dialect.delimiter, text, at);
-  if (delimiter === undefined) return undefined;
-  const end = text.indexOf(delimiter, at + delimiter.length);
-  return end === -1 ? text.length : end + delimiter.length;
-}
-
-const holesIn = (text: string): number => text.split("\0").length - 1;
-
-/** One pass over the pieces as one text, in which a hole is one character no SQL holds. */
-function tokens<T>(pieces: readonly Piece<T>[], dialect: Dialect): Token<T>[] {
-  const holes: T[] = [];
-  const ends: { readonly end: number; readonly by: T }[] = [];
-  let text = "";
-  for (const piece of pieces) {
-    if ("text" in piece) text += piece.text.replaceAll("\0", "");
-    else {
-      holes.push(piece.hole);
-      text += "\0";
-    }
-    ends.push({ end: text.length, by: piece.by });
-  }
-  const tokenised: Token<T>[] = [];
-  let hole = 0;
-  let at = 0;
-  let piece = 0;
-  let start = 0;
-  const found = {
-    push: (token: Spelt<T>): void => {
-      while (must(ends[piece]).end <= start) piece += 1;
-      tokenised.push({ ...token, by: must(ends[piece]).by });
-    },
-  };
-  const take = (): Spelt<T> => {
-    hole += 1;
-    return { is: "hole", hole: must(holes[hole - 1]) };
-  };
-  while (at < text.length) {
-    const next = afterSpace(text, at, dialect);
-    if (next > at) {
-      // A hole inside a comment is still one of the pieces.
-      hole += holesIn(text.slice(at, next));
-      at = next;
-      continue;
-    }
-    start = at;
-    const end = afterText(text, at, dialect);
-    if (end !== undefined) {
-      hole += holesIn(text.slice(at, end));
-      at = end;
-      found.push({ is: "value" });
-      continue;
-    }
-    const char = text.charAt(at);
-    if (char === dialect.quote) {
-      const last = closing(text, at, false);
-      const inside = text.slice(at + 1, last);
-      at = last + 1;
-      if (inside === "\0") found.push(take());
-      else {
-        hole += holesIn(inside);
-        for (const each of quoted<T>(inside, char)) found.push(each);
-      }
-      continue;
-    }
-    if (char === "\0") {
-      at += 1;
-      const after = foundAt(dialect.word, text, at);
-      const token = take();
-      if (after === undefined) found.push(token);
-      else {
-        found.push({ is: "glued", text: `…${after}` });
-        at += after.length;
-      }
-      continue;
-    }
-    const word = foundAt(dialect.word, text, at);
-    if (word === undefined) {
-      found.push({ is: "mark", text: char });
-      at += 1;
-      continue;
-    }
-    at += word.length;
-    const upper = word.toUpperCase();
-    const isValue = dialect.value.test(word);
-    if (text.charAt(at) === "\0" && !dialect.keywords.has(upper) && !isValue) {
-      at += 1;
-      hole += 1;
-      found.push({ is: "glued", text: `${word}…` });
-    } else found.push(isValue ? { is: "value" } : { is: "word", text: word, upper });
-  }
-  return tokenised;
-}
-
-/** A name in quotes, for each way it may be written. */
-function quoted<T>(inside: string, quote: string): Spelt<T>[] {
-  return inside
-    .split(`\n${ALSO}`)
-    .flatMap((name, index): Spelt<T>[] => [
-      ...(index > 0 ? [{ is: "mark", text: ALSO } as const] : []),
-      name.includes("\0")
-        ? { is: "glued", text: name.replaceAll("\0", "…") }
-        : { is: "name", text: name.replaceAll(quote + quote, quote) },
-    ]);
-}
-
-function closing(text: string, from: number, hasEscapes: boolean): number {
-  const quote = text.charAt(from);
-  for (let at = from + 1; at < text.length; at += 1) {
-    if (hasEscapes && text.charAt(at) === "\\") at += 1;
-    else if (text.charAt(at) === quote) {
-      if (text.charAt(at + 1) !== quote) return at;
-      at += 1;
-    }
-  }
-  return text.length;
-}
-
 /** Functions whose arguments hold the word FROM. */
 const TAKES_FROM = new Set([
   "EXTRACT",
@@ -217,8 +54,15 @@ const TAKES_FROM = new Set([
   "POSITION",
   "OVERLAY",
 ]);
-/** The words a whole statement follows. */
-const BEFORE_STATEMENT = new Set(["UNION", "EXCEPT", "INTERSECT", "ALL", "EXPLAIN"]);
+const setOf = (words: string): ReadonlySet<string> => new Set(words.split(" "));
+/** The words a whole statement follows, and those it follows in parentheses. */
+const BEFORE_STATEMENT = "UNION EXCEPT INTERSECT ALL EXPLAIN";
+const STANDS_BEFORE = setOf(BEFORE_STATEMENT);
+const HOLDS_STATEMENT = setOf(
+  `${BEFORE_STATEMENT} AS FROM JOIN EXISTS MATERIALIZED LATERAL ARRAY COPY`,
+);
+/** The words that take what stands before their parentheses, where any other word before some is a function. */
+const OPENS = setOf("FROM JOIN SET INHERITS VACUUM ANALYZE REINDEX CLUSTER REPACK");
 
 /** A table in a list, with the alias the rest of the statement knows it by. */
 interface Listed<T> {
@@ -290,11 +134,9 @@ class Reader<T> {
   /** Whether a statement begins at a place: the text's first, or one after another or in parentheses. */
   #begins(at: number): "text" | "part" | undefined {
     if (at === 0) return "text";
-    if (this.#isEnd(at - 1) || BEFORE_STATEMENT.has(this.#upper(at - 1) ?? "")) return "part";
+    if (this.#isEnd(at - 1) || STANDS_BEFORE.has(this.#upper(at - 1) ?? "")) return "part";
     if (!this.#isMark(at - 1, "(")) return undefined;
-    return this.#dialect.holdsStatement.has(this.#upper(at - 2) ?? "")
-      ? "part"
-      : this.#begins(at - 1);
+    return HOLDS_STATEMENT.has(this.#upper(at - 2) ?? "") ? "part" : this.#begins(at - 1);
   }
 
   /** Reads on until no more than `depth` pairs of parentheses are open. */
@@ -362,18 +204,19 @@ class Reader<T> {
     }
   }
 
+  // oxlint-disable-next-line complexity -- one case for each word that names a table, all in the one place that decides it
   #word(word: string): void {
     const here = this.#frame;
-    const { ends, opens, forms, noStatement, modifiers, kinds } = this.#dialect;
+    const { ends, lacks, unknown, noStatement, modifiers, kinds } = this.#dialect;
     const before = this.#upper(this.#at - 1);
     const first = this.#isFirst(this.#at);
     const start = this.#at;
     this.#at += 1;
     if (ends.has(word)) here.listing = false;
-    if (this.#isMark(this.#at, "(") && !opens.has(word)) return;
-    const form = forms.get(word);
-    if (form !== undefined) {
-      this.#own(form, start);
+    if (lacks.has(word) || (this.#isMark(this.#at, "(") && !OPENS.has(word))) return;
+    const isStatement = first && !this.#isColumn();
+    if (isStatement && unknown.has(word)) {
+      this.#giveUp(start);
       return;
     }
     switch (word) {
@@ -386,6 +229,9 @@ class Reader<T> {
         return;
       case "JOIN":
         this.#list("read");
+        return;
+      case "STRAIGHT_JOIN":
+        if (before !== "SELECT") this.#list("read");
         return;
       case "UPDATE":
         if (noStatement.has(before ?? "")) return;
@@ -402,7 +248,17 @@ class Reader<T> {
         if (!noStatement.has(before ?? "")) this.#delete();
         return;
       case "INSERT":
+      case "REPLACE":
         this.#insert(first);
+        return;
+      case "MERGE":
+        if (this.#upper(this.#at) === "INTO") this.#merge();
+        return;
+      case "INTO":
+        // `SELECT … INTO late`, which makes the table.
+        this.#skip(kinds);
+        this.#skip(new Set(["TABLE"]));
+        this.#one("write");
         return;
       case "TRUNCATE":
         this.#skip(new Set(["TABLE"]));
@@ -419,38 +275,39 @@ class Reader<T> {
         this.#skip(kinds);
         if (this.#upper(this.#at) === "TABLE" || first) this.#definition(word, start);
         return;
-      default:
-        if (first) this.#statement(word, start);
-    }
-  }
-
-  /** A word that only one of the dialects has. */
-  #own(form: Form, start: number): void {
-    switch (form) {
-      case "join":
-        if (this.#upper(start - 1) !== "SELECT") this.#list("read");
-        return;
-      case "insert":
-        this.#insert(this.#isFirst(start));
-        return;
-      case "merge":
-        if (this.#upper(this.#at) === "INTO") this.#merge();
-        return;
-      case "into":
-        // `SELECT … INTO late`, which makes the table.
-        this.#skip(this.#dialect.kinds);
-        this.#skip(new Set(["TABLE"]));
-        this.#one("write");
-        return;
-      case "like":
+      case "LIKE":
         // `CREATE TABLE late (LIKE loans)`; anywhere else it compares.
         if (this.#isMark(start - 1, "(") || this.#isMark(start - 1, ",")) this.#one("read");
         return;
-      case "inherits":
+      case "INHERITS":
         if (!this.#isMark(this.#at, "(")) return;
         this.#mark("(");
         this.#list("read");
+        return;
+      case "LOAD":
+        if (isStatement) this.#load();
+        return;
+      case "COPY":
+        if (isStatement) this.#copy(start);
+        return;
+      case "LOCK":
+        if (!isStatement) return;
+        // A lock changes no row, as FOR UPDATE changes none.
+        this.#skip(new Set(["TABLE"]));
+        this.#every("read");
+        return;
+      case "SHOW":
+        if (isStatement) this.#pass();
+        return;
+      default:
     }
+  }
+
+  /** Whether the word before this place is a column, which begins a fragment as a statement's name begins one. */
+  #isColumn(): boolean {
+    const next = this.#tokens[this.#at];
+    const after = next?.is === "word" ? next.upper : next?.is === "mark" ? next.text : "";
+    return this.#dialect.afterColumn.test(after);
   }
 
   #insert(isStatement: boolean): void {
@@ -487,7 +344,7 @@ class Reader<T> {
       at += 1;
       while (["NOT", "MATERIALIZED"].includes(this.#upper(at) ?? "")) at += 1;
       if (!this.#isMark(at, "(")) return;
-      const name = named(this.#nameOf(token), this.#dialect);
+      const name = keyOf(token, this.#dialect.lexis);
       if (isRecursive) hidden.add(name);
       const depth = this.#frames.length;
       this.#at = at;
@@ -499,32 +356,11 @@ class Reader<T> {
     }
   }
 
-  /** The statements only the beginning of a text tells apart from a column of the same name. */
-  #statement(word: string, start: number): void {
-    const does = this.#dialect.first.get(word);
-    const next = this.#tokens[this.#at];
-    const after = next?.is === "word" ? next.upper : next?.is === "mark" ? next.text : "";
-    if (does === undefined || this.#dialect.afterColumn.test(after)) return;
-    switch (does) {
-      case "load":
-        while (this.#at < this.#tokens.length && this.#upper(this.#at) !== "INTO") this.#at += 1;
-        this.#skip(new Set(["INTO", "TABLE"]));
-        this.#one("write");
-        return;
-      case "copy":
-        this.#copy(start);
-        return;
-      case "lock":
-        // A lock changes no row, as FOR UPDATE changes none.
-        this.#skip(new Set(["TABLE"]));
-        this.#every("read");
-        return;
-      case "passed":
-        this.#pass();
-        return;
-      case "unknown":
-        this.#giveUp(start);
-    }
+  /** `LOAD DATA INFILE '…' INTO TABLE loans`. */
+  #load(): void {
+    while (this.#at < this.#tokens.length && this.#upper(this.#at) !== "INTO") this.#at += 1;
+    this.#skip(new Set(["INTO", "TABLE"]));
+    this.#one("write");
   }
 
   /** `COPY loans (id) FROM …` writes the table and `COPY loans TO …` reads it; what is copied of a query stands in parentheses. */
@@ -535,7 +371,7 @@ class Reader<T> {
       this.#giveUp(start);
       return;
     }
-    this.#one(this.#upper(at) === "FROM" ? "write" : "read");
+    this.#one(this.#upper(at) === "FROM" ? "write" : "read", { hasColumns: true });
     this.#pass();
   }
 
@@ -672,7 +508,7 @@ class Reader<T> {
   /** Each table of a list that no query stands in. */
   #every(does: "read" | "write"): void {
     const by = this.#by;
-    this.#one(does, by);
+    this.#one(does, { by });
     this.#rest(does, by);
   }
 
@@ -702,7 +538,7 @@ class Reader<T> {
       this.#mark("(");
       this.#frame.listing = true;
     }
-    this.#one(does, by, isOther);
+    this.#one(does, { by, isOther });
   }
 
   /** Each table that may be written in the place of the one that was just read. */
@@ -717,7 +553,16 @@ class Reader<T> {
   }
 
   /** The table a word that takes one stands before; what stands there instead is quoted as unread. */
-  #one(does: "read" | "write", by = this.#by, isOther = false): void {
+  #one(
+    does: "read" | "write",
+    how: {
+      readonly by?: T;
+      readonly isOther?: boolean;
+      /** Whether parentheses after it hold its columns; after a table that is read they are a function's otherwise. */
+      readonly hasColumns?: boolean;
+    } = {},
+  ): void {
+    const { by = this.#by } = how;
     while (this.#isMark(this.#at, ALSO)) this.#at += 1;
     // `LATERAL (…)`, `ROWS FROM (…)` and `JSON_TABLE(…)` make their rows, and name no table.
     if (this.#upper(this.#at) === "LATERAL" || this.#isPhrase(["ROWS", "FROM"])) {
@@ -733,7 +578,25 @@ class Reader<T> {
       this.#lost(start, glued, by);
       return;
     }
-    if (does === "read" && this.#isMade(start)) return;
+    const isCalled = this.#isMark(this.#at, "(") && this.#tokens[this.#at - 1]?.is === "word";
+    if (does === "read" && isCalled && how.hasColumns !== true) return;
+    this.#note(does, { parts, last, by, isOther: how.isOther === true });
+    this.#others(does, by);
+  }
+
+  /** Writes down the table that was just read, with the alias after it. */
+  #note(
+    does: "read" | "write",
+    {
+      parts,
+      last,
+      by,
+      isOther,
+    }: Omit<Listed<T>, "table" | "alias"> & {
+      readonly parts: readonly Named<T>[];
+      readonly last: Named<T>;
+    },
+  ): void {
     const isHidden = this.#isHidden(parts, does);
     const table = qualified(parts, this.#dialect) ?? last;
     const alias = this.#alias();
@@ -742,7 +605,6 @@ class Reader<T> {
       // It is the statement's own, and no table.
     } else if (changing === undefined || changing.setting) this.uses.push({ does, table, by });
     else changing.tables.push({ table, alias, by, isOther });
-    this.#others(does, by);
   }
 
   /** Goes past the ONLY before a table; whether parentheses stand around the table then. */
@@ -759,8 +621,7 @@ class Reader<T> {
     const isChanged = does === "write" || this.#frame.changing?.setting === false;
     if (isChanged && this.#dialect.changesPastWith) return false;
     if (only === undefined || more.length > 0 || !("name" in only)) return false;
-    const name = named(only.name, this.#dialect);
-    return this.#frames.some(({ hidden }) => hidden.has(name));
+    return this.#frames.some(({ hidden }) => hidden.has(only.key));
   }
 
   #lost(start: number, glued: string | undefined, by: T): void {
@@ -783,28 +644,15 @@ class Reader<T> {
         parts.push({ hole: token.hole });
       } else if (token?.is === "glued") {
         glued = token.text;
-        parts.push({ name: token.text });
+        parts.push({ name: token.text, key: token.text });
       } else if (token?.is === "name" || (token?.is === "word" && token.upper !== "DUAL")) {
-        parts.push({ name: this.#nameOf(token) });
+        parts.push({ name: token.text, key: keyOf(token, this.#dialect.lexis) });
       } else break;
       this.#at += 1;
       if (!this.#isMark(this.#at, ".")) break;
       this.#at += 1;
     }
     return { parts, glued };
-  }
-
-  /** What the database knows a name by that is written so. */
-  #nameOf({ is, text }: { readonly is: "word" | "name"; readonly text: string }): string {
-    return is === "word" && this.#dialect.folds ? text.toLowerCase() : text;
-  }
-
-  /** Whether the name that was just read from `start` on is a function's, which makes the rows; a COPY's table has its columns there. */
-  #isMade(start: number): boolean {
-    if (!this.#isMark(this.#at, "(") || this.#tokens[this.#at - 1]?.is !== "word") return false;
-    let at = start - 1;
-    while (this.#isMark(at, ALSO) || this.#isMark(at, ".")) at -= 2;
-    return this.#upper(at) !== "COPY";
   }
 
   #alias(): string | undefined {
@@ -868,20 +716,16 @@ class Reader<T> {
   }
 }
 
-/** A name as it is compared with another. */
-export const named = (name: string, { folds }: Dialect): string =>
-  folds ? name : name.toLowerCase();
-
 /** A table of one of the server's own schemas, by its whole name. */
 function qualified<T>(parts: readonly Named<T>[], { system }: Dialect): Named<T> | undefined {
   const [schema, table] = parts;
   if (schema === undefined || table === undefined) return undefined;
-  return "name" in schema && "name" in table && system.has(schema.name.toLowerCase())
-    ? { name: `${schema.name}.${table.name}` }
+  return "name" in schema && "name" in table && system.has(schema.key)
+    ? { name: `${schema.name}.${table.name}`, key: `${schema.key}.${table.key}` }
     : undefined;
 }
 
 /** Every table the text names, with what the text does to it. */
 export function readSql<T>(pieces: readonly Piece<T>[], dialect: Dialect): SqlReading<T> {
-  return new Reader(tokens(pieces, dialect), dialect).read();
+  return new Reader(tokens(pieces, dialect.lexis), dialect).read();
 }

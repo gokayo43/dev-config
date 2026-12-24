@@ -8,9 +8,9 @@
 import type { Node } from "oxc-parser";
 
 import { Clients } from "./clients.ts";
-import { DIALECTS, spokenIn } from "./dialects.ts";
 import { type At, boundNames, type Module, type ModuleFacts } from "./facts.ts";
 import { Fields } from "./fields.ts";
+import { LIBRARIES, spokenIn } from "./libraries.ts";
 import { must } from "../narrowing.ts";
 import { mayHoldSql, SqlText } from "./sql-text.ts";
 import { bare, keyOf, said, calledName } from "./syntax.ts";
@@ -57,8 +57,8 @@ const NAMES = new Set([
 ]);
 const FINDERS = new Set(["findFirst", "findMany"]);
 /** What declares a table, in either dialect, and the makers of tables whose names this reader does not follow. */
-const TABLES = DIALECTS.flatMap(({ tables }) => tables);
-const MAKERS = DIALECTS.flatMap(({ makers }) => makers);
+const TABLES = LIBRARIES.flatMap(({ tables }) => tables);
+const MAKERS = LIBRARIES.flatMap(({ makers }) => makers);
 
 type Call = Extract<Node, { type: "CallExpression" }>;
 type Member = Extract<Node, { type: "MemberExpression" }>;
@@ -156,23 +156,24 @@ class Drizzle {
   read(): TableReading {
     const modules = this.#opened(this.#handing());
     const spoken = spokenIn(this.#program.facts, this.#values.graph);
-    const clients = new Clients(this.#values, this.#types, { modules, dialects: spoken.all });
+    const clients = new Clients(this.#values, this.#types, { modules, libraries: spoken.all });
     const texts = new Map(
-      DIALECTS.map((dialect) => [
-        dialect,
+      LIBRARIES.map((library) => [
+        library,
         new SqlText(this.#values, this.#tally, {
           tablesOf: (at) => this.#tablesOf(at),
-          dialect,
+          dialect: library.dialect,
           clients,
           types: this.#types,
           functions: this.#program.sql,
         }),
       ]),
     );
-    const textsIn = (file: string): SqlText[] =>
-      spoken.of(file).map((dialect) => must(texts.get(dialect)));
+    const textsIn = new Map(
+      modules.map(({ file }) => [file, spoken.of(file).map((library) => must(texts.get(library)))]),
+    );
     visitEach(this.#values, modules, (at, around) => {
-      const own = textsIn(at.module.file);
+      const own = must(textsIn.get(at.module.file));
       this.#visit(at, around, clients, own);
       for (const each of own) each.visit(at, around.at(-1));
     });
@@ -255,13 +256,16 @@ class Drizzle {
     return handing;
   }
 
-  #isLibrary(at: At, ...called: readonly string[]): boolean {
+  /** What Drizzle names what an expression comes to; none where it is not Drizzle's. */
+  #ofLibrary(at: At): string | undefined {
     const found = this.#values.follow(at);
-    return (
-      "package" in found &&
-      /^drizzle-orm(?:\/|$)/.test(found.package) &&
-      (called.length === 0 || called.includes(found.name))
-    );
+    return "package" in found && /^drizzle-orm(?:\/|$)/.test(found.package)
+      ? found.name
+      : undefined;
+  }
+
+  #isLibrary(at: At, ...called: readonly string[]): boolean {
+    return called.includes(this.#ofLibrary(at) ?? "");
   }
 
   /** The table a `pgTable(…)` or a `mysqlTable(…)` declares. */
@@ -474,7 +478,7 @@ class Drizzle {
     if (node.type === "MemberExpression") {
       if (NAMES.has(keyOf(node.property, node.computed) ?? "")) return true;
     }
-    if (this.#isLibrary(callee)) return true;
+    if (this.#ofLibrary(callee) !== undefined) return true;
     // `one(authors)` and `many(loans)`, which `relations` hands to the function it is given.
     return (
       ["one", "many"].includes(calledName(node, callee.scope) ?? "") &&
@@ -558,7 +562,7 @@ class Drizzle {
     texts: readonly SqlText[],
   ): void {
     const callee = { ...at, node: node.callee };
-    if (this.#isLibrary(callee)) {
+    if (this.#ofLibrary(callee) !== undefined) {
       if (this.#isLibrary(callee, ...MAKERS)) this.#tally.stop(at);
       if (this.#isRelations(at)) this.#relate(at, node);
       if (this.#isLibrary(callee, ...TABLES)) {
@@ -597,6 +601,7 @@ class Drizzle {
   /** A builder's method given something the text does not say is a table. */
   #built(at: At, name: string, table: At, texts: readonly SqlText[]): void {
     if (this.#tablesOf(table).length > 0) return;
+    // Each of them keeps the text it finds here, so all are asked.
     if (texts.map((each) => each.table(table)).includes(true)) return;
     if (this.#isBuilt.ask(table).includes("no"))
       this.#tally.stop(at, `${name}(${said(table.node)})`);

@@ -9,7 +9,8 @@ import { Clients, isClientName } from "./clients.ts";
 import { type At, CHOSEN, type Module, type ModuleFacts } from "./facts.ts";
 import { type Field, holdsNoField } from "./fields.ts";
 import { Inputs, isChosen } from "./prisma-inputs.ts";
-import { type Model, type PrismaType, dialectOf, readSchema } from "./schema.ts";
+import type { Library } from "./libraries.ts";
+import { type Model, type PrismaType, readSchema } from "./schema.ts";
 import { mayHoldSql, SqlText } from "./sql-text.ts";
 import { bare, type Binding, type Call, keyOf, said } from "./syntax.ts";
 import {
@@ -110,6 +111,7 @@ class Prisma {
   readonly #types: Types;
   readonly #program: PrismaProgram;
   readonly #models: ReadonlyMap<string, Model>;
+  readonly #library: Library;
   readonly #delegates: ReadonlyMap<string, Model>;
   readonly #tally = new Tally();
   /** Each name a relation of some model has. */
@@ -124,7 +126,9 @@ class Prisma {
     this.#program = program;
     this.#values = program.values;
     this.#types = new Types(program.values);
-    this.#models = readSchema(program.schema);
+    const { models, library } = readSchema(program.schema);
+    this.#models = models;
+    this.#library = library;
     this.#relations = new Set(
       [...this.#models.values()].flatMap(({ relations }) => [...relations.keys()]),
     );
@@ -165,11 +169,10 @@ class Prisma {
 
   read(): TableReading {
     const modules = this.#opened();
-    const dialect = dialectOf(this.#program.schema);
-    const clients = new Clients(this.#values, this.#types, { modules, dialects: [dialect] });
+    const clients = new Clients(this.#values, this.#types, { modules, libraries: [this.#library] });
     const texts = new SqlText(this.#values, this.#tally, {
       tablesOf: () => [],
-      dialect,
+      dialect: this.#library.dialect,
       clients,
       types: this.#types,
       functions: this.#program.sql,

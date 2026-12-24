@@ -4,8 +4,8 @@
  */
 import type { Node } from "oxc-parser";
 
-import type { Dialect } from "./dialects.ts";
 import { type At, boundNames, type Module } from "./facts.ts";
+import type { Library } from "./libraries.ts";
 import {
   bare,
   calledName,
@@ -47,8 +47,8 @@ interface Known {
   readonly types: Readonly<Record<Wanted, RegExp>>;
 }
 
-function knownIn(dialects: readonly Dialect[]): Known {
-  const all = (of: (dialect: Dialect) => string): string => dialects.map(of).join("|");
+function knownIn(libraries: readonly Library[]): Known {
+  const all = (of: (library: Library) => string): string => libraries.map(of).join("|");
   const client = `(?:Prisma|Transaction|Tx|Db)\\w*Client\\b|\\b(?:${all(({ client: type }) => type)})\\b`;
   return {
     names: {
@@ -80,12 +80,12 @@ export class Clients {
     types: Types,
     {
       modules,
-      dialects,
-    }: { readonly modules: readonly Module[]; readonly dialects: readonly Dialect[] },
+      libraries,
+    }: { readonly modules: readonly Module[]; readonly libraries: readonly Library[] },
   ) {
     this.#values = values;
     this.#types = types;
-    this.#known = knownIn(dialects);
+    this.#known = knownIn(libraries);
     this.#question = new Question<On, Answer>(values.steps, {
       place: (on) =>
         "at" in on
