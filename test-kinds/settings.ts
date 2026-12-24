@@ -7,13 +7,13 @@ import { eachKind, type PerKind } from "./names.ts";
 export const SETTINGS = "test-kinds.json";
 
 /** What the tests of one kind may not load. */
-export type Never = Target & {
+type Never = Target & {
   readonly why: string;
   /** The test files it does not hold for. */
   readonly except: readonly PathPattern[];
 };
 
-export interface Slower {
+interface Slower {
   readonly file: string;
   readonly seconds: number;
   readonly why: string;
