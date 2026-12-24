@@ -110,6 +110,7 @@ export async function duplicateCode({ root, event }: Input): Promise<Verdict> {
     why: READS_THE_BASE_REF,
     pathspecs: SOURCE,
     keeps: isGraded,
+    keepsMoved: () => false,
     noun: "source file",
     nothing: "nothing to look for",
   });

@@ -106,9 +106,12 @@ uncommitted changes to tracked files rather than grade a tree that is neither.
 The diff is asked from the same kind of empty git directory the generated
 marking is, with every config file of the reader's set aside, the checkout's,
 the global and the system one alike, so no clean filter, `info/attributes` line
-or setting anybody made for themselves reaches it. Rename detection is git's
-default, since under `diff.renames=copies` a copied file arrives as a copy with
-no line written, the one change this gate exists to see. The indent heuristic
+or setting anybody made for themselves reaches it. A moved file's
+lines are not the branch's, wherever in the repository the file came from and
+however many files moved, so a file renamed from a name this gate does not read
+brings its clones along unreported. Copies are not looked for, since a copied
+file would arrive with no line written, the one change this gate exists to see.
+The indent heuristic
 is off, since it can slide a change onto lines the branch never wrote. And
 `--text`, `--no-ext-diff`, `--no-textconv` and no reader's attributes file keep
 a `-diff` marking, a NUL byte, an external diff driver or a text converter from

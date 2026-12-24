@@ -95,6 +95,17 @@ one-line edit inside an existing function sits inside a mutant of the whole
 enclosing block, and failing on that one would fail the branch for code it did
 not write. The block belongs to whoever wrote the block.
 
+A moved file's lines are not the branch's, wherever in the repository the file
+came from and however many files moved. Moved is what git calls a rename: the
+old name is gone, and at least half of the text stood under it. Where a branch
+moves a file and copies it as well, git picks which of the two is the move. A
+domain file that was moved and left as it was is not mutated, and one that was
+moved and edited is mutated whole and held to its edited lines. **A green lane
+therefore does not say that a file moved in from an ungraded folder is tested.**
+What its tests never caught stays unreported, until somebody writes the line
+anew. A named test file that was moved is run, since a move breaks relative
+imports.
+
 Three statuses count as undetected on a line this branch wrote, and they ask for
 different things:
 

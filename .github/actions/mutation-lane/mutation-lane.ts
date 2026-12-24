@@ -520,6 +520,8 @@ export async function mutationLane({
       ...[...named].map((file) => `:(literal)${file}`),
     ],
     keeps: (path) => named.has(path) || mutable(path),
+    // A move breaks a test's relative imports without writing a line of it.
+    keepsMoved: (path) => named.has(path),
     noun: changedNoun(run),
     nothing: `nothing to mutate${testsNoted(run)}`,
   });
