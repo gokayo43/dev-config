@@ -211,7 +211,7 @@ describe("a nightly that is red", () => {
   // The fuzzer's two facts, out of the artifact the run left behind — the seed
   // replays the whole run and the command replays the one request, and neither
   // survives anywhere else once the logs expire.
-  test("and the fuzzer's seed and first failure where the run got that far", async () => {
+  test("and the fuzzer's seed and first failure where the fuzzer is what failed", async () => {
     const { log } = await ran({
       result: "failure",
       fuzz: {
@@ -231,7 +231,7 @@ describe("a nightly that is red", () => {
     expect(log).toContain("/things/:id");
   });
 
-  test("but says nothing about a fuzzer that never ran", async () => {
+  test("but says nothing about a fuzzer that left no report", async () => {
     const { log } = await ran({ result: "failure" });
     expect(log).not.toContain("Fuzzer");
   });

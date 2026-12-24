@@ -2739,7 +2739,7 @@ it.
 ### The suite has to have run
 
 A lane that can silently not run is not a gate, so the test step writes a JUnit
-report and the step after it reads the run out of that report. Both ways a suite
+report and reads the run out of it. Both ways a suite
 disappears are visible there: `test.skipIf(!process.env.TEST_DATABASE_URL)` and
 friends report `<skipped/>`, while a test body that returns early on the same
 condition reports `assertions="0"`. Without the check, CI stays green while

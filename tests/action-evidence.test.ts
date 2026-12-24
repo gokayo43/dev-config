@@ -125,6 +125,11 @@ describe("what a published action keeps", () => {
     for (const step of uploads) expect(record(step)["if"]).toBe("${{ failure() }}");
   });
 
+  // GitHub counts a step that may fail as passed, and `failure()` then never holds.
+  test.each(publishing)("$name lets none of its steps fail unnoticed", ({ steps }) => {
+    for (const step of steps) expect(record(step)["continue-on-error"]).toBeUndefined();
+  });
+
   // A step behind the upload could fail with nothing left to keep its files.
   test.each(publishing)("$name uploads after every other step", ({ steps, uploads, rest }) => {
     expect(steps).toEqual([...rest, ...uploads]);
