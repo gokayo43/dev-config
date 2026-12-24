@@ -63,6 +63,7 @@ import {
   type PlaywrightTestOptions,
   type PlaywrightWorkerArgs,
   type PlaywrightWorkerOptions,
+  type Request,
   // oxlint-disable-next-line eslint/no-restricted-imports -- the one import the base's ban points at: this module is what wraps `test`, so the fixture every spec is told to use has to reach the fixture it wraps
   test as base,
   type TestType,
@@ -173,6 +174,72 @@ function measured(kind: unknown): kind is Measured {
   return MEASURED.some((each) => each === kind);
 }
 
+/** A stretch of time, in ms since the epoch. */
+interface Span {
+  readonly from: number;
+  readonly to: number;
+}
+
+/** What a document says of a shift beside its sentence, every time in ms since the epoch. */
+interface Moment {
+  /** What moved: a document that says it again of the same elements is not told twice. */
+  readonly what: string;
+  /** When the document was opened. */
+  readonly opened: number;
+  readonly at: number;
+  /** What the user did in the document until it was said. */
+  readonly acts: readonly Span[];
+}
+
+/** One request a page's own script made. */
+interface Sent extends Span {
+  readonly writes: boolean;
+}
+
+/**
+ * How far apart the browser's two clocks may stand, in ms: a request is timed by
+ * the machine's and an event by one set to it when the browser started. They
+ * were measured 3ms apart at most, and a machine that is setting its clock
+ * right can add to that.
+ */
+const DRIFT = 50;
+
+/** Whether `at` falls in what `span` explains: itself and `RECENT` after it. */
+function explains({ from, to }: Span, at: number): boolean {
+  return at >= from - DRIFT && at <= to + RECENT;
+}
+
+/**
+ * Whether a shift is the page's answer to what the user sent. The server answers
+ * when it gets to it, and the page moves then because they asked, so a shift is
+ * theirs from the moment a request of theirs leaves until `RECENT` after its
+ * answer, and so is one from a request that leaves in that time: the list read
+ * again after a save. A request is theirs when it writes and leaves within
+ * `RECENT` of something they did. A read alone explains nothing, as the page
+ * knew at the click that something was to come.
+ *
+ * Judged once the test is over, from what Playwright saw leave: nothing is put
+ * in the place of the page's own `fetch`, which would show in how the page
+ * fails, and by then every act and every answer is known.
+ */
+function answers({ opened, at, acts }: Moment, requests: readonly Sent[]): boolean {
+  const saves: Sent[] = [];
+  const reads: Sent[] = [];
+  for (const sent of requests.toSorted((a, b) => a.from - b.from)) {
+    if (sent.from < opened - DRIFT) continue;
+    const follows = saves.some((save) => explains(save, sent.from));
+    if (sent.writes && (follows || acts.some((act) => explains(act, sent.from)))) saves.push(sent);
+    else if (follows) reads.push(sent);
+  }
+  return [...saves, ...reads].some((sent) => explains(sent, at));
+}
+
+/** The kinds of request a page's script makes and waits for: a `sendBeacon` is a `ping`, which nothing on the page answers to. */
+const ASKED = new Set(["fetch", "xhr"]);
+
+/** The methods that ask for something and change nothing. */
+const READS = new Set(["GET", "HEAD"]);
+
 /** One invariant, broken once. */
 interface Violation {
   readonly kind: "console.error" | "pageerror" | Measured;
@@ -250,15 +317,8 @@ const DRAIN = `window.${DRAINER}()`;
  * until they all return, because its windows are not known before then; any
  * other is judged as it is observed.
  *
- * What the user sends is answered whenever the server gets to it, and the page
- * then moves because they asked. So an entry is also theirs from the moment
- * such a request leaves until `RECENT` after its answer, and so is one from a
- * request that leaves in that time: the list read again after a save. A request
- * is what they send when it writes, which is any method but GET and HEAD, and
- * leaves within `RECENT` of something they did. A read alone opens nothing, as
- * the page knew at the click that something was to come. Both ways a page asks
- * are watched where it calls them, because the order of the click, the request
- * and the shift is known there and nowhere else.
+ * A shift the document cannot excuse is reported with its moment and what the
+ * user did until then, and the runner has the last word on it (`answers`).
  *
  * The reporter is read once, here, so a page that later replaces the global
  * does not replace where its reports go.
@@ -341,77 +401,51 @@ const WATCH = `(() => {
     if (dx !== 0) legs.push(Math.abs(dx) + "px " + (dx > 0 ? "right" : "left"));
     return legs.length ? legs.join(" and ") : "by less than a pixel";
   };
-  const within = ({ from, to }, at) => at >= from && at <= to + ${RECENT};
+  // Held from here on, because a spec can put a clock of its own in their place,
+  // and what the browser and the runner time by is the real one.
+  const now = performance.now.bind(performance);
+  const opened = performance.timeOrigin;
   const marks = [];
-  const sent = [];
+  const touches = [];
   const held = [];
   const running = new Map();
   const judge = (entry) => {
-    if ([...marks, ...sent].some((span) => within(span, entry.startTime))) return;
+    if (marks.some(({ from, to }) => entry.startTime >= from && entry.startTime <= to + ${RECENT})) return;
     const sources = entry.sources.slice(0, ${OFFENDERS});
     const score = "score " + entry.value.toFixed(4);
     const moved = sources.length
       ? sources.map((source) => named(source) + " moved " + travel(source)).join(", ")
       : "something moved";
-    say("layout-shift", sources.length ? sources.map(named).join(", ") : score,
-      score + ", with no input in the ${RECENT}ms before: " + moved);
+    report("layout-shift", score + ", with no input in the ${RECENT}ms before: " + moved, {
+      what: sources.length ? sources.map(named).join(", ") : score,
+      opened,
+      at: opened + entry.startTime,
+      acts: [...touches, ...marks].map(({ from, to }) => ({ from: opened + from, to: opened + to })),
+    });
   };
   window.${ACTOR} = (edge, id) => {
-    const now = performance.now();
+    const at = now();
     if (edge !== "end")
-      return void running.set(id, { called: edge === "called" ? now : undefined, trusted: undefined, any: undefined });
+      return void running.set(id, { called: edge === "called" ? at : undefined, trusted: undefined, any: undefined });
     // Undefined for an action that replaced the document: it ends in one it never started in.
     const action = running.get(id);
     running.delete(id);
-    marks.push({ from: (action && (action.called ?? action.trusted ?? action.any)) ?? now, to: now });
+    marks.push({ from: (action && (action.called ?? action.trusted ?? action.any)) ?? at, to: at });
     if (running.size === 0) held.splice(0).forEach(judge);
   };
   for (const type of ["input", "change"]) {
     window.addEventListener(type, (event) => {
       for (const action of running.values()) {
-        action.any = event.timeStamp;
-        if (event.isTrusted) action.trusted = event.timeStamp;
+        action.any = now();
+        if (event.isTrusted) action.trusted = now();
       }
     }, true);
   }
-  let touched = -Infinity;
   for (const type of ["pointerdown", "pointerup", "click", "keydown", "input", "change"]) {
     window.addEventListener(type, (event) => {
-      if (event.isTrusted) touched = performance.now();
+      if (event.isTrusted) touches.push({ from: now(), to: now() });
     }, true);
   }
-  // Answers the function that says the request has been answered.
-  const leaves = (method) => {
-    const from = performance.now();
-    const writes = !["GET", "HEAD"].includes(String(method).toUpperCase());
-    const follows = sent.some((span) => span.writes && within(span, from));
-    const theirs = from - touched <= ${RECENT}
-      || marks.some((span) => within(span, from))
-      || Array.from(running.values()).some((action) => action.any !== undefined);
-    if (!follows && !(writes && theirs)) return () => undefined;
-    const span = { writes, from, to: Infinity };
-    sent.push(span);
-    return () => { span.to = performance.now(); };
-  };
-  window.fetch = new Proxy(window.fetch, {
-    apply(target, self, args) {
-      const [asked, init] = args;
-      const answered = leaves(init?.method ?? (asked instanceof Request ? asked.method : "GET"));
-      const answer = Reflect.apply(target, self, args);
-      answer.then(answered, answered);
-      return answer;
-    },
-  });
-  const methods = new WeakMap();
-  const { open, send } = XMLHttpRequest.prototype;
-  XMLHttpRequest.prototype.open = function (...args) {
-    methods.set(this, args[0]);
-    return open.apply(this, args);
-  };
-  XMLHttpRequest.prototype.send = function (...args) {
-    this.addEventListener("loadend", leaves(methods.get(this)), { once: true });
-    return send.apply(this, args);
-  };
   const shifted = (entries) => {
     for (const entry of entries) {
       if (entry.hadRecentInput) continue;
@@ -455,6 +489,25 @@ const WATCH = `(() => {
     attributes: true,
   });
 })();`;
+
+/** What `page`'s own document asked for, each request timed by the browser once it was answered. */
+function requestsOf(
+  page: Page,
+  sent: ReadonlyMap<Request, { readonly noticed: number; answered?: number }>,
+): Sent[] {
+  return [...sent].flatMap(([request, { noticed, answered = Infinity }]) => {
+    // A service worker's request has no frame to ask for.
+    if (request.serviceWorker() !== null || request.frame() !== page.mainFrame()) return [];
+    const { startTime } = request.timing();
+    return [
+      {
+        from: startTime > 0 ? startTime : noticed,
+        to: answered,
+        writes: !READS.has(request.method()),
+      },
+    ];
+  });
+}
 
 /** The option a repo sets, declared so `test.use({ sweepAllowlist })` type-checks. */
 export interface InvariantSweep {
@@ -720,6 +773,14 @@ export const test: TestType<
     });
 
     const violations: Violation[] = [];
+    /** Every shift a document could not excuse, for `answers` to judge at the end. */
+    const shifts: {
+      readonly page: Page;
+      readonly moment: Moment;
+      readonly violation: Violation;
+    }[] = [];
+    /** Every request a page's script made, by when it was noticed and when it was answered. */
+    const sent = new Map<Request, { readonly noticed: number; answered?: number }>();
     /** Every URL the browser actually loaded a document or a script from. */
     const fetched = new Set<string>();
 
@@ -751,6 +812,15 @@ export const test: TestType<
     context.on("response", (response) => {
       if (ADDRESSABLE.has(response.request().resourceType())) fetched.add(response.url());
     });
+    context.on("request", (request) => {
+      if (ASKED.has(request.resourceType())) sent.set(request, { noticed: Date.now() });
+    });
+    const answered = (request: Request): void => {
+      const noted = sent.get(request);
+      if (noted !== undefined) noted.answered = Date.now();
+    };
+    context.on("requestfinished", answered);
+    context.on("requestfailed", answered);
     context.on("console", (message) => {
       const page = message.page();
       if (page === null || message.type() !== "error") return;
@@ -779,10 +849,15 @@ export const test: TestType<
     // navigation runs reads it in its first frame. A *binding* rather than a
     // plain exposed function: a binding is told which frame called it, so the
     // URL is the frame's own and a report from any but the top frame is dropped.
-    await context.exposeBinding(REPORTER, ({ frame, page }, kind: unknown, detail: unknown) => {
-      if (frame !== page.mainFrame() || !measured(kind)) return;
-      record({ kind, at: frame.url(), detail: sanitized(detail) });
-    });
+    await context.exposeBinding(
+      REPORTER,
+      ({ frame, page }, kind: unknown, detail: unknown, moment?: Moment) => {
+        if (frame !== page.mainFrame() || !measured(kind)) return;
+        const violation = { kind, at: frame.url(), detail: sanitized(detail) };
+        if (moment === undefined) record(violation);
+        else shifts.push({ page, moment, violation });
+      },
+    );
     await context.addInitScript(WATCH);
     context.on("page", adopt);
     for (const open of context.pages()) adopt(open);
@@ -790,6 +865,14 @@ export const test: TestType<
     await provide(context);
 
     await Promise.all(context.pages().map(async (page) => await ask(page, DRAIN)));
+
+    const told = new Set<string>();
+    for (const { page, moment, violation } of shifts) {
+      const key = `${moment.opened} ${moment.what}`;
+      if (told.has(key) || answers(moment, requestsOf(page, sent))) continue;
+      told.add(key);
+      record(violation);
+    }
 
     expect(
       violations.map(describe),

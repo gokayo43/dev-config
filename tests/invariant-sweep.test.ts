@@ -380,8 +380,8 @@ const CASES = [
     "a shift of long-named elements keeps its score and its advice",
     `  await page.goto("/long-names-shift");\n  await expect(page.locator("#banner")).toBeAttached();`,
   ),
-  // A sweep that knows only the half-second fails these, and so does one that
-  // lets go once the save itself is answered.
+  // A sweep that knows only the half-second fails these three, and so does one
+  // that lets go once the save itself is answered, or at the head of an answer.
   spec(
     "a page that moves once a save is answered and its list read again passes",
     `  await page.goto("/saved");\n  await page.click("#fetch");\n  await expect(page.locator("#banner")).toBeAttached();`,
@@ -390,15 +390,25 @@ const CASES = [
     "the same asked for through XMLHttpRequest passes",
     `  await page.goto("/saved");\n  await page.click("#xhr");\n  await expect(page.locator("#banner")).toBeAttached();`,
   ),
+  // One that takes only the browser's own input for the user fails this.
+  spec(
+    "the same asked for by page.selectOption passes",
+    `  await page.goto("/saved");\n  await page.selectOption("#pick", "b");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  ),
   // A sweep that took every request for the user's passes this.
   spec(
     "a page that moves once a read is answered late fails",
     `  await page.goto("/read-late");\n  await page.click("#open");\n  await expect(page.locator("#banner")).toBeAttached();`,
   ),
-  // One that never asked whether the user had done anything passes this.
+  // One that lets a read explain the next read passes this.
+  spec(
+    "a page that reads on after the list was read again, and then moves, fails",
+    `  await page.goto("/read-on");\n  await page.click("#save");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  ),
+  // One that took a page's own events for the user's passes this.
   spec(
     "a page that moves on the answer to its own write fails",
-    `  await page.goto("/sends-by-itself");\n  await expect(page.locator("#banner")).toBeAttached();`,
+    `  await page.goto("/writes-by-itself");\n  await page.fill("#field", "x");`,
   ),
   // One that excused all that follows a save passes this.
   spec(
@@ -613,6 +623,7 @@ describe("what the sweep lets through", () => {
     "a page that moves because the user clicked or typed passes",
     "a page that moves once a save is answered and its list read again passes",
     "the same asked for through XMLHttpRequest passes",
+    "the same asked for by page.selectOption passes",
     "a shift under page.emulateMedia passes",
     "a shift under page.fill passes",
     "a shift under a locator's fill passes",
@@ -690,7 +701,12 @@ describe("what the sweep catches", () => {
     ["a page the test left by a link still reports its shift", "layout-shift", "/late-shift"],
     ["a shift that arrives long after the click fails", "layout-shift", "/slow-panel"],
     ["a page that moves once a read is answered late fails", "layout-shift", "/read-late"],
-    ["a page that moves on the answer to its own write fails", "layout-shift", "/sends-by-itself"],
+    [
+      "a page that reads on after the list was read again, and then moves, fails",
+      "layout-shift",
+      "/read-on",
+    ],
+    ["a page that moves on the answer to its own write fails", "layout-shift", "/writes-by-itself"],
     ["a page that moves long after a save was answered fails", "layout-shift", "/saved-long-ago"],
     ["an embed that shifts its host fails the host", "layout-shift", "/shifting-embed"],
     ["an entry for a shifting embed covers no other page", "layout-shift", "/late-shift"],

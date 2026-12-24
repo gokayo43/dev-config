@@ -88,8 +88,8 @@ export const LONG_AFTER = 900;
  */
 const LATE_FIELD = 1_200;
 
-/** A request by the older of the two ways a page has, as a promise. */
-const ASKED_BY_XHR = `const asked = (method) => new Promise((answered) => { const request = new XMLHttpRequest(); request.addEventListener("loadend", answered); request.open(method, "/held"); request.send(); });`;
+/** A request answered late, as a promise, by each of the two ways a page has. */
+const ASKS_LATE = `const asked = async (method) => { const answer = await fetch("/held", { method }); await answer.text(); }; const askedByXhr = (method) => new Promise((answered) => { const request = new XMLHttpRequest(); request.addEventListener("loadend", answered); request.open(method, "/held"); request.send(); });`;
 
 /** One block of the height a shift is measured in, so a diagnostic's distance is a number known here. */
 const BLOCK = 60;
@@ -281,33 +281,42 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
         ),
       },
       // A save whose answer takes its time, and a list read again after it that
-      // takes as long: what the user asked for moves the content then. Each way
-      // a page can ask has its button.
+      // takes as long: what the user asked for moves the content then. A button
+      // for each way a page can ask, and a list that saves as it is picked from.
       "/saved": {
         type: "text/html",
         body: html(
-          `<button id="fetch">save</button><button id="xhr">save</button>${CONTENT}<script>${ASKED_BY_XHR} document.getElementById("fetch").addEventListener("click", async () => { await fetch("/held", { method: "POST" }); await fetch("/held"); ${PUSH} }); document.getElementById("xhr").addEventListener("click", async () => { await asked("POST"); await asked("GET"); ${PUSH} });</script>`,
+          `<button id="fetch">save</button><button id="xhr">save</button><select id="pick" aria-label="pick"><option>a</option><option>b</option></select>${CONTENT}<script>${ASKS_LATE} const saves = (id, type, ask) => document.getElementById(id).addEventListener(type, async () => { await ask("POST"); await ask("GET"); ${PUSH} }); saves("fetch", "click", asked); saves("xhr", "click", askedByXhr); saves("pick", "change", asked);</script>`,
         ),
       },
       // The click only reads, so the page knew that something was to come.
       "/read-late": {
         type: "text/html",
         body: html(
-          `<button id="open">open</button>${CONTENT}<script>document.getElementById("open").addEventListener("click", async () => { await fetch("/held"); ${PUSH} });</script>`,
+          `<button id="open">open</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("open").addEventListener("click", async () => { await asked("GET"); ${PUSH} });</script>`,
         ),
       },
-      // The page writes on its own, a visit it counts say.
-      "/sends-by-itself": {
+      // The list read again after the save is what the save changed. What the
+      // page reads after that is its own.
+      "/read-on": {
         type: "text/html",
         body: html(
-          `${CONTENT}<script>${SHOWN}.then(async () => { await fetch("/held", { method: "POST" }); ${PUSH} })</script>`,
+          `<button id="save">save</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("save").addEventListener("click", async () => { await asked("POST"); await asked("GET"); await asked("GET"); ${PUSH} });</script>`,
+        ),
+      },
+      // The page writes on its own, a visit it counts say, behind an input event
+      // of its own, and is answered long before the field the test waits for.
+      "/writes-by-itself": {
+        type: "text/html",
+        body: html(
+          `<input id="other" aria-label="other">${CONTENT}<script>${ASKS_LATE} ${SHOWN}.then(async () => { setTimeout(() => { ${LATE_CONTROLS} }, ${LONG_AFTER * 3}); document.getElementById("other").dispatchEvent(new Event("input", { bubbles: true })); await asked("POST"); ${PUSH} })</script>`,
         ),
       },
       // The save was answered long before the page moves.
       "/saved-long-ago": {
         type: "text/html",
         body: html(
-          `<button id="save">save</button>${CONTENT}<script>document.getElementById("save").addEventListener("click", async () => { await fetch("/held", { method: "POST" }); setTimeout(() => { ${PUSH} }, ${LONG_AFTER}); });</script>`,
+          `<button id="save">save</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("save").addEventListener("click", async () => { await asked("POST"); setTimeout(() => { ${PUSH} }, ${LONG_AFTER}); });</script>`,
         ),
       },
       // Laid out for the printer, the content stands lower.
@@ -501,9 +510,17 @@ export function serving(): Serving {
         );
       }
       if (path === "/held") {
-        // An answer that arrives after the user's half-second is over.
-        await Bun.sleep(LONG_AFTER);
-        return new Response(null, { status: 204 });
+        // Its head arrives at once, and the rest of it after the user's
+        // half-second is over.
+        return new Response(
+          new ReadableStream({
+            async start(answer) {
+              answer.enqueue("on its way");
+              await Bun.sleep(LONG_AFTER);
+              answer.close();
+            },
+          }),
+        );
       }
       const page = pages.get(path);
       if (page === undefined) return new Response("no such fixture page", { status: 404 });

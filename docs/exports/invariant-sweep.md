@@ -153,12 +153,14 @@ page in the process; a page no sweeping context watches goes straight through.
 What the user sends is answered when the server gets to it, and the page moves
 then because they asked: the row they deleted goes, the total they changed gets
 longer. So a shift is theirs from the moment a request of theirs leaves until
-500ms after its answer, however long that takes, and so is one of a request
+500ms after its answer, however long that takes, and so is one from a request
 that leaves in that time, such as the list read again after a save. A request is
-theirs when it writes, which is any method but GET and HEAD, and leaves within
-500ms of something they did. The sweep sees it where the page calls `fetch` or
-`XMLHttpRequest`, both of which it wraps in the page. Without this, one suite
-passed on a quick machine and failed on a busy one.
+theirs when the page's own script makes it, it writes, which is any method but
+GET and HEAD, and it leaves within 500ms of something they did. A read that
+follows a read explains nothing more. The sweep takes this from what Playwright
+saw leave and be answered, and judges it when the test is over, so the page's
+own `fetch` is left as it is. Without this, a suite passed on a quick machine
+and failed on a busy one.
 
 Four things count as the page moving on its own:
 
@@ -365,8 +367,12 @@ already declares it as a fixture that is not an option.
 - **A shift the page makes on its own while an answer to the user's write is
   awaited,** and up to 500ms after it. A read that leaves in that time and is
   never answered, a long poll say, keeps it from being seen for good.
-- **That a page moved by a write sent some other way was the user's:** a
-  `WebSocket`, a `sendBeacon`, or a worker's own `fetch`. Such a shift fails.
+- **A slow panel behind a read sent as a POST,** as GraphQL sends them. Nothing
+  in the request says that it only reads.
+- **That a shift was the user's when their write left later than 500ms after
+  what they did,** a save that waits for them to stop typing say, or when it was
+  sent some other way: a `WebSocket`, a `sendBeacon`, a form that opens a page, a
+  worker's or a frame's own request. Such a shift fails.
 - **A document whose scripting is disabled,** one served with a `sandbox`
   policy that does not allow scripts. The sweep's script sees that as the
   document starts and does nothing in it.
