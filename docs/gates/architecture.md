@@ -228,7 +228,8 @@ options, the mutations and the hooks over them. It is for pages, and for other
 subjects' `queries` and `screens`. It names a door by its type where the call
 goes over HTTP, and imports the door itself where a compiler puts the call in its
 place, as with TanStack Start's server functions. The gate does not know that
-compiler, so a program with one says in `unreachable` what a browser may not load.
+compiler, so to `unreachable` such a door is an import like any other, and the
+compiler's own check holds what a browser may load past it.
 
 ## The rules
 
