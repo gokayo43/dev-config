@@ -61,6 +61,9 @@ names the field, as in `At lines[1].at:`.
   its own finding settles counts one less, since Bun's own is then not asked. At
   a place that Bun's own passes over, a value without fields, such as a `File`,
   counts one more.
+- At a place that Bun's own passes over, three rare differences still pass: a
+  field added to a date, the contents of a `File` that carries an added field,
+  and a matcher that stands in the received value.
 - Bun 1.4.4 hands a replaced matcher no label, so there
   `expect(value, "label").toMatchObject(…)` fails without its label. Bun 1.5.0
   prints it.

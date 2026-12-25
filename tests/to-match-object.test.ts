@@ -80,6 +80,10 @@ function shared(at: Date, most: number): Shared {
 const ONE = { n: 1 };
 const ITEM = [1];
 const IS_TEXT: unknown = expect.any(String);
+const TWO = { n: 2 };
+const WANT = { n: 1 };
+const LATE = new Error("late");
+const lateWith = (detail: { readonly n: number }) => Object.assign(new Error("late"), { detail });
 const FILE = new File(["a"], "a");
 const FOUND = /a/u.exec("a");
 
@@ -135,11 +139,30 @@ const DIFFERENT = [
     { a: FILE, b: FILE },
     "At b:",
   ],
+  ["objects after a place passed over", [ONE, ONE, TWO], [{ n: 1 }, WANT, WANT], "At [2].n:"],
+  [
+    "errors met before",
+    { a: LATE, b: LATE },
+    { a: new Error("late"), b: { message: "x" } },
+    "At b.message:",
+  ],
+  [
+    "fields of an error met before",
+    { a: lateWith(ONE), b: ONE },
+    { a: lateWith({ n: 1 }), b: { n: 2 } },
+    "At b.n:",
+  ],
+  [
+    "fields met by inheritance",
+    { a: { p: ONE }, b: ONE },
+    { a: Object.create({ p: { n: 1 } }) as unknown, b: { n: 2 } },
+    "At b.n:",
+  ],
   [
     "inherited fields",
     { a: ONE, b: ONE },
     { a: ONE, b: Object.create({ n: 2 }) as unknown },
-    "At b:",
+    "At b.n:",
   ],
   [
     "lists, one with a hole",
@@ -289,12 +312,32 @@ describe("toMatchObject under the preload", () => {
     expect([body, body]).toMatchObject([{ id: "a1" }, { id: "a1", line: { sku: "x" } }]);
   });
 
+  // Kills a walk that hands Bun's own an inherited matcher, which it writes into the value.
+  test("the received value stays as it was at a place passed over", () => {
+    const line = { n: 1 };
+    const inherits = Object.create({ n: expect.any(Number) as unknown }) as unknown;
+    expect([line, line]).toMatchObject([{}, inherits]);
+    expect(typeof line.n).toBe("number");
+  });
+
   // `g` keeps in the matcher where it found the text. Kills a walk that asks a matcher Bun's own asks too.
   test("a matcher is asked once", () => {
     const hasO = () => expect.stringMatching(/o/gu) as unknown;
-    const held = { n: "o" };
+    const once = { n: "o" };
     expect({ a: "o" }).toMatchObject({ a: hasO() });
-    expect({ a: held, b: { c: held } }).toMatchObject({ a: { n: "o" }, b: { c: { n: hasO() } } });
+    expect({ a: once, b: { c: once } }).toMatchObject({ a: { n: "o" }, b: { c: { n: hasO() } } });
+    const user = () => {
+      const same = { id: "o" };
+      return { user: same, owner: same };
+    };
+    const owned: unknown = expect.objectContaining({ id: hasO() });
+    expect(user()).toMatchObject({ user: expect.any(Object) as unknown, owner: { id: hasO() } });
+    expect(user()).toMatchObject({ user: { id: "o" }, owner: owned });
+    const wanted = { id: hasO() };
+    expect(user()).toMatchObject({ user: wanted, owner: wanted });
+    const parent: { id: string; kids: unknown[] } = { id: "o", kids: [] };
+    parent.kids.push({ parent });
+    expect(parent).toMatchObject({ kids: [{ parent: { id: hasO() } }] });
   });
 
   // Kills a repair blind to `.not`, whose match under `.not` passes.
