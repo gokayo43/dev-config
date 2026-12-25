@@ -2,8 +2,21 @@ import { describe, expect, test } from "bun:test";
 import { mkdir, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
+import {
+  array,
+  boolean,
+  constantFrom,
+  dictionary,
+  letrec,
+  nat,
+  oneof,
+  property,
+  record as fields,
+} from "fast-check";
+
 import { plainly, record } from "../.github/actions/_lib/gate.ts";
 import { must } from "../narrowing.ts";
+import { check } from "../property.ts";
 import { scratch, SPAWNED_CASE_MS } from "./tree.ts";
 
 /**
@@ -64,6 +77,10 @@ function shared(at: Date, most: number): Shared {
   return value;
 }
 
+const ONE = { n: 1 };
+const ITEM = [1];
+const IS_TEXT: unknown = expect.any(String);
+
 /* Each pair is one Bun's own `toMatchObject` calls a match. The last column is
    where the failure says they differ. */
 const DIFFERENT = [
@@ -86,7 +103,80 @@ const DIFFERENT = [
   ["sets", { skus: new Set(["A"]) }, { skus: new Set(["B"]) }, "skus"],
   ["sets of dates", { days: new Set([DAY]) }, { days: new Set([NEXT]) }, "days"],
   ["kinds, an object and a date", { at: {} }, { at: DAY }, "At at:"],
+  ["objects, one received twice", { a: ONE, b: ONE }, { a: { n: 1 }, b: { n: 2 } }, "At b.n:"],
+  ["objects, one expected twice", { a: { n: 1 }, b: { n: 2 } }, { a: ONE, b: ONE }, "At b.n:"],
+  [
+    "objects of a list",
+    [{ a: { n: 1 } }, { a: { n: 2 } }],
+    [{ a: ONE }, { a: ONE }],
+    "At [1].a.n:",
+  ],
+  ["lists, one expected twice", { a: [1], b: [2] }, { a: ITEM, b: ITEM }, "At b[0]:"],
+  ["lengths of a list expected twice", { a: [1], b: [1, 2] }, { a: ITEM, b: ITEM }, "At b:"],
+  ["fields of an object received twice", { a: ONE, b: ONE }, { a: ONE, b: { m: 1 } }, "At b.m:"],
+  [
+    "kinds under an object received twice",
+    { a: ONE, b: ONE },
+    { a: ONE, b: { n: ONE } },
+    "At b.n:",
+  ],
+  ["texts by a matcher", { a: ONE, b: ONE }, { a: { n: 1 }, b: { n: IS_TEXT } }, "At b.n:"],
+  [
+    "addresses under an object received twice",
+    { a: { to: new URL("https://a.test") }, b: { to: new URL("https://b.test") } },
+    (() => {
+      const same = { to: new URL("https://a.test") };
+      return { a: same, b: same };
+    })(),
+    "At b.to:",
+  ],
 ] as const;
+
+type Tree = number | readonly Tree[] | { readonly [key: string]: Tree };
+
+const isList = (value: Tree): value is readonly Tree[] => Array.isArray(value);
+
+const { tree } = letrec<{ tree: Tree }>((tie) => ({
+  tree: oneof(
+    { maxDepth: 4 },
+    nat(1),
+    array(tie("tree"), { maxLength: 3 }),
+    dictionary(constantFrom("a", "b", "c"), tie("tree"), { noNullPrototype: true }),
+  ),
+}));
+
+/** `value` built anew, its number at `wrong` counted from the left made another. */
+function copyOf(value: Tree, wrong = -1): Tree {
+  let met = 0;
+  const copy = (part: Tree): Tree => {
+    if (typeof part === "number") return met++ === wrong ? part + 2 : part;
+    if (isList(part)) return part.map(copy);
+    return Object.fromEntries(Object.entries(part).map(([key, held]) => [key, copy(held)]));
+  };
+  return copy(value);
+}
+
+/** `value` with one object standing at every place that holds the same. */
+function sharing(value: Tree): Tree {
+  const known = new Map<string, Tree>();
+  const share = (part: Tree): Tree => {
+    if (typeof part === "number") return part;
+    const text = JSON.stringify(part);
+    const held =
+      known.get(text) ??
+      (isList(part)
+        ? part.map(share)
+        : Object.fromEntries(Object.entries(part).map(([key, inner]) => [key, share(inner)])));
+    known.set(text, held);
+    return held;
+  };
+  return share(value);
+}
+
+const numbersIn = (value: Tree): number =>
+  typeof value === "number"
+    ? 1
+    : Object.values(value).reduce<number>((n, v) => n + numbersIn(v), 0);
 
 describe("toMatchObject under the preload", () => {
   test.each(DIFFERENT)("tells apart two %s", (_what, received, expected, where) => {
@@ -94,6 +184,21 @@ describe("toMatchObject under the preload", () => {
       expect(received).toMatchObject(expected);
     }).toThrow(where);
     expect(received).not.toMatchObject(expected);
+  });
+
+  // The number changed is the oracle. Kills a walk that passes over a place
+  // because its object, on either side, stood at a place before it.
+  test("one wrong number is found wherever it stands and whatever is shared", () => {
+    const whole = fields({ held: tree, by: nat(), one: boolean(), other: boolean() });
+    check(
+      property(whole, ({ held, by, one, other }) => {
+        const said: Tree = { x: held, y: [held, 0] };
+        const expected = one ? sharing(said) : copyOf(said);
+        const as = (value: Tree) => (other ? sharing(value) : value);
+        expect(as(copyOf(said))).toMatchObject(expected);
+        expect(as(copyOf(said, by % numbersIn(said)))).not.toMatchObject(expected);
+      }),
+    );
   });
 
   // Kills a repair that compares by identity.
@@ -133,8 +238,9 @@ describe("toMatchObject under the preload", () => {
     expect(held()).toMatchObject(held());
   });
 
-  test("a `.not` that a difference settles counts one less", () => {
-    expect.assertions(1 + 1);
+  test("a `.not` counts the same", () => {
+    expect.assertions(2 + (2 + 1));
+    expect({ units: 3 }).not.toMatchObject({ units: 4 });
     expect({ at: DAY }).not.toMatchObject({ at: NEXT });
   });
 
@@ -184,6 +290,10 @@ const failed = (code) => Object.assign(new Error("a"), { code });
 const plain = { a: 1, list: [1, { b: "x" }], at: new Date(1) };
 const cases = {
   "two dates": () => expect({ at: new Date(1) }).toMatchObject({ at: new Date(2) }),
+  "one object at two places": () => {
+    const one = { n: 1 };
+    expect([one, one]).toMatchObject([{ n: 1 }, { n: 2 }]);
+  },
   "a subset": () => expect(plain).toMatchObject({ list: [1, { b: "x" }] }),
   "a different field": () => expect(plain).toMatchObject({ a: 2, at: new Date(1) }),
   "a longer list": () => expect(plain).toMatchObject({ list: [1] }),
@@ -202,6 +312,30 @@ const cases = {
   "an error's other field": () => expect({ e: failed(1) }).toMatchObject({ e: failed(2) }),
   "a number for a pattern": () => expect({}).toMatchObject(1),
   "a number for a pattern under not": () => expect({}).not.toMatchObject(1),
+  "an inherited field": () => expect({ a: Object.create({ n: 1 }) }).toMatchObject({ a: { n: 1 } }),
+  "a hidden field": () =>
+    expect({ a: Object.defineProperty({}, "n", { value: 1 }) }).toMatchObject({ a: { n: 1 } }),
+  "a list for an object": () => expect({ a: [1, 2] }).toMatchObject({ a: { 0: 1, length: 2 } }),
+  "an object for a list": () => expect({ a: { 0: 1, length: 1 } }).toMatchObject({ a: [1] }),
+  "bytes for a list": () => expect({ a: new Uint8Array([1]) }).toMatchObject({ a: [1] }),
+  "more bytes": () => expect({ a: Buffer.from([1, 2]) }).toMatchObject({ a: new Uint8Array([1]) }),
+  "a function for an object": () => expect({ a: () => 1 }).toMatchObject({ a: {} }),
+  "an object for a function": () => expect({ a: {} }).toMatchObject({ a: () => 1 }),
+  "an object for a pattern of text": () => expect({ a: {} }).toMatchObject({ a: /x/ }),
+  "a class for its plain fields": () => expect({ a: { n: 1 } }).toMatchObject({ a: new (class { n = 1; })() }),
+  "not a number": () => expect({ a: NaN }).toMatchObject({ a: NaN }),
+  "minus zero": () => expect({ a: 0 }).toMatchObject({ a: -0 }),
+  "a hole in a list": () => expect({ a: [undefined] }).toMatchObject({ a: [,] }),
+  "text of a list's length": () => expect({ a: "x" }).toMatchObject({ a: ["x"] }),
+  "matchers": () =>
+    expect({ a: 1, b: "x", c: [1, 2], d: { n: 1, m: 2 }, e: 0.1 + 0.2 }).toMatchObject({
+      a: expect.anything(),
+      b: expect.stringMatching(/x/),
+      c: expect.arrayContaining([2]),
+      d: expect.not.objectContaining({ n: 2 }),
+      e: expect.closeTo(0.3),
+    }),
+  "an address": () => expect({ a: new URL("https://a.test") }).toMatchObject({ a: new URL("https://a.test") }),
 };
 
 test("cases", () => {
@@ -218,7 +352,11 @@ test("cases", () => {
 });
 `;
 
-const TWO_DATES = "two dates";
+/** The cases Bun's own gets wrong, each with where the repaired one says they differ. */
+const MISSED = [
+  ["two dates", "At at:"],
+  ["one object at two places", "At [1].n:"],
+] as const;
 
 /** The cases as a consuming repo's own `bun test` answers them, under the bunfig given. */
 async function consumerSays(bunfig: string): Promise<Map<string, string>> {
@@ -249,8 +387,10 @@ const BUNS_OWN = "[test]\n";
 const REPAIRED = '[test]\npreload = ["./node_modules/@gokayo43/dev-config/to-match-object.ts"]\n';
 
 describe("a consuming repo's suite", () => {
-  // Bun's defect, held here so that its repair is noticed. RED MEANS BUN HAS
-  // REPAIRED IT (oven-sh/bun#44405). Then these go together, in one change:
+  // Bun's two defects, held here so that their repair is noticed. RED MEANS BUN
+  // HAS REPAIRED ONE: the dates of oven-sh/bun#44405, or the object at two
+  // places. Its row goes, and what to-match-object.ts does for it alone. With
+  // the second of them these go together, in one change:
   // - to-match-object.ts, its `exports` and `files` entries in package.json, its
   //   line in bunfig.toml, its page, and this file;
   // - the repo contract's test-preload.ts, its wiring in repo-contract.ts, its
@@ -259,26 +399,28 @@ describe("a consuming repo's suite", () => {
   //   README's exception for a specifier with an extension included.
   // Each consumer takes the line out of every bunfig.toml in the change that
   // moves its pin: `bun test` does not start on a preload that is gone.
-  test(
-    "Bun's own toMatchObject calls two different dates equal; red means Bun repaired it and the export and its check go",
-    async () => {
-      expect((await consumerSays(BUNS_OWN)).get(TWO_DATES)).toBe("match");
+  test.each(MISSED)(
+    "Bun's own toMatchObject passes %s; red means Bun repaired it",
+    async (missed) => {
+      expect((await consumerSays(BUNS_OWN)).get(missed)).toBe("match");
     },
     SPAWNED_CASE_MS,
   );
 
-  // Bun's own is the oracle for every case but the repaired one, and the line
+  // Bun's own is the oracle for every case but the repaired ones, and the line
   // the page asks for is the only thing between the two runs. Each answer ends
   // in Bun's own rather than being it, because bun 1.4.4 puts a line of its own
   // above what a replaced matcher says. Kills a repair that takes Bun's refusal
   // of a number for a difference, which `.not` passes.
   test(
-    "the one line in bunfig.toml changes that answer and no other",
+    "the one line in bunfig.toml changes those answers and no other",
     async () => {
       const [own, repaired] = await Promise.all([consumerSays(BUNS_OWN), consumerSays(REPAIRED)]);
-      expect(repaired.get(TWO_DATES)).toContain("At at:");
-      own.delete(TWO_DATES);
-      expect(own.size).toBe(18);
+      for (const [missed, where] of MISSED) {
+        expect(repaired.get(missed)).toContain(where);
+        own.delete(missed);
+      }
+      expect(own.size).toBe(34);
       for (const [name, said] of own) expect(repaired.get(name), name).toEndWith(said);
     },
     SPAWNED_CASE_MS,
