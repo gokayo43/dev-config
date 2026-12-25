@@ -141,9 +141,10 @@ describe("the conformance test is owed", () => {
 
   // Invariant 2: the problem names what to do, and both ways out.
   test("and the problem names the kit, the doc and the waiver", async () => {
-    expect(await graded(OWES)).toEqual([containing(`runs requestTimingConforms from ${KIT}`)]);
-    expect(await graded(OWES)).toEqual([containing("`operations-timed-otherwise`")]);
-    expect(await graded(OWES)).toEqual([containing("serves nothing a connector covers")]);
+    const said = await graded(OWES);
+    expect(said).toEqual([containing(`runs requestTimingConforms from ${KIT}`)]);
+    expect(said).toEqual([containing("`operations-timed-otherwise`")]);
+    expect(said).toEqual([containing("serves nothing a connector covers")]);
   });
 });
 
@@ -249,10 +250,11 @@ describe("operations-timed-otherwise", () => {
       "no manifest ships elysia, next, @tanstack/react-start",
     ],
   ])("is refused on %s, which does not owe the rule", async (_what, shape, why) => {
-    expect(await graded(shape, {}, OTHERWISE)).toEqual([
+    const said = await graded(shape, {}, OTHERWISE);
+    expect(said).toEqual([
       containing(`${WAIVING_NOTHING} — request timing is owed by a live repo`),
     ]);
-    expect(await graded(shape, {}, OTHERWISE)).toEqual([containing(why)]);
+    expect(said).toEqual([containing(why)]);
   });
 
   test.each([
@@ -342,11 +344,9 @@ test("request timing counts an Effect program's waits", () => requestTimingEffec
   });
 
   test("and with neither test, each is its own problem, and each offers the waiver", async () => {
-    expect(await graded(OWES, {}, {}, shipsEffect)).toEqual([
-      containing(OWED),
-      containing(OWED_CHECK),
-    ]);
-    expect(await graded(OWES, {}, {}, shipsEffect)).toEqual([
+    const said = await graded(OWES, {}, {}, shipsEffect);
+    expect(said).toEqual([containing(OWED), containing(OWED_CHECK)]);
+    expect(said).toEqual([
       containing("`operations-timed-otherwise`"),
       containing("`operations-timed-otherwise`"),
     ]);

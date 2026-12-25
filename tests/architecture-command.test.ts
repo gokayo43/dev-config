@@ -18,6 +18,7 @@ import {
   owning,
   scratch,
   type Tree,
+  under,
 } from "./tree.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -181,6 +182,37 @@ describe("the command", () => {
     expect(shrunk.said).toContain("::error file=src/desk/d.ts,line=2::write: ");
     expect(shrunk.said).not.toContain("src/desk/c.ts");
     expect(shrunk.status).toBe(1);
+  });
+
+  // A map that is wrong places files wrongly, so a list measured by it would
+  // lose lines that still hold, or gain ones that do not.
+  test.each([
+    ["--shrink", { [LIST]: listed(WRONG_LINES) }],
+    ["--record", {}],
+  ])("%s writes nothing by a map that is wrong", async (write, list: Tree) => {
+    const map = MAP.replace('uses: ["books"]', 'uses: ["toys"]');
+    await using repo = await branch({ ...CLEAN, ...WRONG, ...list, "architecture.ts": map });
+    const { said, status } = await command(repo.root, write);
+    expect(said).toContain(`${LIST} was not written`);
+    expect(status).toBe(1);
+    expect(await git(repo.root, ["status", "--porcelain"])).toBe("");
+  });
+
+  // Git's paths start at the checkout, and the list's at the map. The wrong
+  // implementations read the base's list, or what was renamed, by git's.
+  test("a map below the root of the checkout is judged by the paths from it", async () => {
+    const before = { ...CLEAN, ...WRONG, [LIST]: listed(WRONG_LINES) };
+    const { "src/desk/b.ts": moved, ...rest } = before;
+    await using repo = await branch(
+      under("apps/library", before),
+      under("apps/library", { ...rest, "src/desk/c.ts": moved }),
+    );
+    const root = join(repo.root, "apps/library");
+    expect((await command(root, "--shrink")).status).toBe(0);
+    expect(JSON.parse(await listOn(root))).toEqual({
+      lines: WRONG_LINES.map((line) => line.replace("desk/b.ts", "desk/c.ts")),
+      redrawn: [],
+    });
   });
 
   test("the base is where the branch left the default branch, not where that is now", async () => {

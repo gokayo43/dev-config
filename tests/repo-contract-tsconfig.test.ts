@@ -28,8 +28,7 @@ describe("a check of the base a tsconfig sets back", () => {
     "    // The generated client is typed loosely, and its own types are what we check.";
 
   // Each kind the design names: a flag the base sets `true` written `false`,
-  // one of the two the base sets `false` written `true`, a member of the
-  // `strict` family the base turns on only through `strict`, the module flags,
+  // one of the two the base sets `false` written `true`, the module flags,
   // which are checks like any other boolean the base states, and a flag the
   // base states written `null`, which hands it back to TypeScript's default.
   // The likeliest wrong implementation treats only `false` as a weakening,
@@ -40,8 +39,6 @@ describe("a check of the base a tsconfig sets back", () => {
     `"exactOptionalPropertyTypes": false`,
     `"allowUnreachableCode": true`,
     `"allowUnusedLabels": true`,
-    `"strictNullChecks": false`,
-    `"useUnknownInCatchVariables": false`,
     `"verbatimModuleSyntax": false`,
     `"isolatedModules": false`,
     `"erasableSyntaxOnly": false`,
@@ -53,6 +50,27 @@ describe("a check of the base a tsconfig sets back", () => {
       containing("sets back a check the base turns on, with no reason"),
     ]);
     expect(await contract(withTsconfig(`${REASON}\n    ${entry}`))).toEqual([]);
+  });
+
+  // The base turns these on through `strict` and names none of them, so the gate
+  // holds a list of its own. The oracle is TypeScript's reference, under
+  // `strict`. The wrong implementation is a list that misses one.
+  test("each check `strict` turns on is refused when it is set back by itself", async () => {
+    const family = [
+      "alwaysStrict",
+      "noImplicitAny",
+      "noImplicitThis",
+      "strictBindCallApply",
+      "strictBuiltinIteratorReturn",
+      "strictFunctionTypes",
+      "strictNullChecks",
+      "strictPropertyInitialization",
+      "useUnknownInCatchVariables",
+    ];
+    const body = family.map((flag) => `    "${flag}": false`).join(",\n");
+    expect(await contract(withTsconfig(body))).toEqual(
+      family.map((flag) => containing(`${flag}: false sets back a check the base turns on`)),
+    );
   });
 
   // Invariant 2 stated against the base itself rather than a list typed here:

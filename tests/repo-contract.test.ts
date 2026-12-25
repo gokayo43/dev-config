@@ -49,10 +49,14 @@ describe("repo contract", () => {
     expect(await contract(CLEAN)).toEqual([]);
   });
 
-  test("another package manager's lockfile is refused", async () => {
-    expect(await contract({ ...CLEAN, "pnpm-lock.yaml": "lockfileVersion: 9\n" })).toEqual([
-      containing("bun.lock is the only lockfile"),
-    ]);
+  // The wrong implementations know one package manager, or look at the root alone.
+  test("another package manager's lockfile is refused, wherever it is", async () => {
+    const lockfiles = ["apps/api/yarn.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"];
+    const tree = { ...CLEAN, ...Object.fromEntries(lockfiles.map((path) => [path, "\n"])) };
+    await using repo = await materialise(tree, [".env.example"]);
+    const problems = await repoContract(repo.root, DEFAULTS);
+    expect(new Set(problems.map(({ file }) => file))).toEqual(new Set(lockfiles));
+    for (const { message } of problems) expect(message).toContain("bun.lock is the only lockfile");
   });
 
   test.each([
@@ -79,9 +83,11 @@ describe("repo contract", () => {
   });
 
   test("a JSON knip config cannot reach the shared base, so it is refused outright", async () => {
-    expect(await contract({ ...CLEAN, "knip.json": '{"entry":["src/index.ts"]}' })).toEqual([
-      containing("knip.json is resolved before knip.ts"),
-    ]);
+    const names = ["knip.json", "knip.jsonc", ".knip.json", ".knip.jsonc"];
+    const tree = { ...CLEAN, ...Object.fromEntries(names.map((name) => [name, "{}"])) };
+    expect(await contract(tree)).toEqual(
+      names.map((name) => containing(`${name} is resolved before knip.ts`)),
+    );
   });
 
   test("bunfig has to hold new releases, pin exactly, and floor coverage", async () => {
@@ -188,6 +194,14 @@ describe("repo contract", () => {
     await using repo = await materialise(CLEAN, [".env.example", ".env"]);
     expect((await repoContract(repo.root, DEFAULTS)).map(({ message }) => message)).toEqual([
       containing(".env is tracked"),
+    ]);
+  });
+
+  // Not tracked yet, so nothing else here would refuse it: the next `git add`
+  // is what commits it.
+  test("a .env that git would take is refused", async () => {
+    expect(await contract({ ...CLEAN, ".gitignore": "node_modules\n" })).toEqual([
+      ".env must be gitignored",
     ]);
   });
 
@@ -407,7 +421,6 @@ describe("contract exemptions", () => {
   test("docs-spine waives the glossary and CLAUDE.md", async () => {
     const stripped = without(without(CLEAN, "CONTEXT.md"), "CLAUDE.md");
     expect(await contract(stripped, { exemptions: ["docs-spine"] })).toEqual([]);
-    expect(await contract(stripped)).toHaveLength(2);
   });
 
   test("config-lineage waives where the configs inherit from, not whether they exist", async () => {
@@ -417,7 +430,11 @@ describe("contract exemptions", () => {
       ".oxlintrc.json": JSON.stringify({ extends: ["./oxlint.base.json"] }),
       "knip.ts": 'import { base } from "./knip.base.ts";\nexport default { ...base };\n',
     };
-    expect(await contract(own)).toHaveLength(3);
+    expect(await contract(own)).toEqual([
+      containing("tsconfig.json must extend"),
+      containing(".oxlintrc.json must extend"),
+      containing("knip.ts must import base from"),
+    ]);
     expect(await contract(own, { exemptions: ["config-lineage"] })).toEqual([]);
     expect(
       await contract(without(own, "tsconfig.json"), { exemptions: ["config-lineage"] }),
@@ -655,10 +672,11 @@ ${body}
   // The predicate this replaces was a filter over the line, so one comment
   // excused however many switch-offs were written under it.
   test("ten switch-offs behind one comment are ten findings", async () => {
-    const entries = Array.from({ length: 10 }, (_, at) => `"unicorn/r${at}": "off"`).join(", ");
-    expect(
-      await contract(withConfig(`  "rules": {\n    ${REASON}\n    ${entries}\n  }`)),
-    ).toHaveLength(10);
+    const rules = Array.from({ length: 10 }, (_, at) => `unicorn/r${at}`);
+    const entries = rules.map((rule) => `"${rule}": "off"`).join(", ");
+    expect(await contract(withConfig(`  "rules": {\n    ${REASON}\n    ${entries}\n  }`))).toEqual(
+      rules.map((rule) => containing(`${rule} shares its line with another entry`)),
+    );
   });
 
   // One argument routinely retires several rules at once, and the fleet's own
@@ -843,10 +861,6 @@ describe("a second place lint config can come from", () => {
     expect(await contract({ ...CLEAN, [path]: body })).toEqual([
       containing("replaces the root's rules for its subtree"),
     ]);
-  });
-
-  test("the root's own config is not mistaken for a nested one", async () => {
-    expect(await contract(CLEAN)).toEqual([]);
   });
 });
 

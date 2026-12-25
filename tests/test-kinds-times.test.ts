@@ -8,7 +8,9 @@ import { join } from "node:path";
 
 import { plainly } from "../.github/actions/_lib/gate.ts";
 import { type Lane, timed } from "../test-kinds/check.ts";
+import { must } from "../narrowing.ts";
 import { reportOf } from "../test-kinds/reports.ts";
+import { containing } from "./matchers.ts";
 import { history, type Tree } from "./tree.ts";
 
 const ROOT = join(import.meta.dir, "..");
@@ -21,6 +23,7 @@ const TREE: Tree = {
   "tests/unit/cars.test.ts": "export {};\n",
   "tests/price.test.ts": "export {};\n",
   "tests/stock.db.test.ts": "export {};\n",
+  "tests/till.browser.test.ts": "export {};\n",
   "tests/year.test.ts": "export {};\n",
 };
 
@@ -36,10 +39,11 @@ const saying = (times: readonly (readonly [string, number])[], status = 0): stri
 
 type Asked = Partial<Omit<Lane, "reports">>;
 
-async function judged(report: string, asked: Asked = {}, tree: Tree = TREE) {
-  await using repo = await history({ ...tree, "report.xml": report });
+async function judged(report: string | readonly string[], asked: Asked = {}) {
+  const reports = Object.fromEntries([report].flat().map((each, at) => [`report-${at}.xml`, each]));
+  await using repo = await history({ ...TREE, ...reports });
   const lane = { kind: "rule", all: false, command: [], ...asked } as const;
-  const { refused, ...rest } = timed(repo.root, { ...lane, reports: ["report.xml"] });
+  const { refused, ...rest } = timed(repo.root, { ...lane, reports: Object.keys(reports) });
   return { ...rest, refused: refused.map(({ rule, file, why }) => `${rule} ${file}: ${why}`) };
 }
 
@@ -61,10 +65,28 @@ describe("a new test file is held to the time of its kind", () => {
     ]);
   });
 
-  test("each kind has a time of its own", async () => {
-    const at = (seconds: number) => reportOf([["tests/stock.db.test.ts", seconds]]);
-    expect((await judged(at(4.9), { kind: "database" })).refused).toEqual([]);
-    expect((await judged(at(5.1), { kind: "database" })).refused).toHaveLength(1);
+  test.each([
+    ["database", "tests/stock.db.test.ts", 5],
+    ["browser", "tests/till.browser.test.ts", 10],
+  ] as const)("a %s test has a time of its own", async (kind, file, limit) => {
+    const at = (seconds: number) => reportOf([[file, seconds]]);
+    expect((await judged(at(limit), { kind })).refused).toEqual([]);
+    expect((await judged(at(limit + 0.1), { kind })).refused).toEqual([
+      containing(`this ${kind} test has ${limit}`),
+    ]);
+  });
+
+  // Two of Vitest's projects may run one file, each into a report of its own.
+  test("one in two reports is held to its longest time, whichever comes first", async () => {
+    const [slow, quick] = [1.2, 0.1].map((seconds) => reportOf([["tests/price.test.ts", seconds]]));
+    for (const reports of [
+      [slow, quick],
+      [quick, slow],
+    ]) {
+      expect((await judged(reports.map(must))).refused).toEqual([
+        containing("it took 1.2 seconds"),
+      ]);
+    }
   });
 
   test("a file may have a limit of its own, and one that does not need it is told", async () => {
@@ -135,45 +157,59 @@ describe("a report that says no times is no pass", () => {
   });
 });
 
-/** Loading takes 1.4 s and the case nothing, so only a time that counts loading is over the limit. */
-const slow = (from: string): string =>
-  `import { describe, test } from "${from}";\nawait new Promise((done) => setTimeout(done, 1400));\ndescribe("a", () => describe("b", () => test("c", () => {})));\n`;
+/** The most seconds `tests/slow.test.ts` may take below. */
+const LIMIT = 0.4;
+
+/** Ends no sooner than `ms`, at the top of a file, so loading it is what takes the time. */
+const waits = (ms: number): string => `await new Promise((done) => setTimeout(done, ${ms}));\n`;
+
+/** Its cases take nothing, so only a time that counts loading is over the limit. */
+const slow = (from: string, ms: number): string =>
+  `import { describe, test } from "${from}";\n${waits(ms)}describe("a", () => describe("b", () => test("c", () => {})));\n`;
 const quick = (from: string): string => `import { test } from "${from}";\ntest("d", () => {});\n`;
 
-describe("the runner's own report counts what a file loads", () => {
-  test.each<[string, string, Tree, (report: string) => string[]]>([
+/** Vitest's config: a setup file that takes as long as loading does, each too short to be over the limit without the other. */
+const vitestConfig = (reporters: string): string =>
+  `export default { test: { include: ["tests/*.test.ts"], setupFiles: ["setup.mjs"], reporters: ${reporters} } };\n`;
+const REPORTER = JSON.stringify(join(ROOT, "dist/test-kinds-vitest.js"));
+const VITEST = ["node", join(ROOT, "node_modules/vitest/vitest.mjs"), "run"];
+
+describe("the runner's own report counts what a file sets up and loads", () => {
+  test.each<[string, string, number, Tree, string[]]>([
     [
       "Bun's",
       "bun:test",
+      500,
       {},
-      (report) => [
-        "bun",
-        "--no-install",
-        "test",
-        "--reporter=junit",
-        `--reporter-outfile=${report}`,
-      ],
+      ["bun", "--no-install", "test", "--reporter=junit", "--reporter-outfile=report.xml"],
     ],
     [
-      "Vitest's, by the reporter shipped here",
+      "Vitest's, by the reporter shipped here and the file Vitest is told",
       "vitest",
-      { "vitest.config.mjs": 'export default { test: { include: ["tests/*.test.ts"] } };\n' },
-      (report) => [
-        "node",
-        join(ROOT, "node_modules/vitest/vitest.mjs"),
-        "run",
-        `--reporter=${join(ROOT, "dist/test-kinds-vitest.js")}`,
-        `--outputFile=${report}`,
-      ],
+      250,
+      { "vitest.config.mjs": vitestConfig(`[${REPORTER}]`), "setup.mjs": waits(250) },
+      [...VITEST, "--outputFile=report.xml"],
     ],
-  ])("%s", async (_, from, more, command) => {
+    [
+      "Vitest's, by the reporter shipped here and the file it is given itself",
+      "vitest",
+      250,
+      {
+        "vitest.config.mjs": vitestConfig(`[[${REPORTER}, { outputFile: "report.xml" }]]`),
+        "setup.mjs": waits(250),
+      },
+      VITEST,
+    ],
+  ])("%s", async (_, from, ms, more, command) => {
     await using repo = await history({
-      "test-kinds.json": "{}",
+      "test-kinds.json": JSON.stringify({
+        slower: { "tests/slow.test.ts": { seconds: LIMIT, why: "so the case need not wait long" } },
+      }),
       ...more,
-      "tests/slow.test.ts": slow(from),
+      "tests/slow.test.ts": slow(from, ms),
       "tests/quick.test.ts": quick(from),
     });
-    const run = Bun.spawn(command("report.xml"), {
+    const run = Bun.spawn(command, {
       cwd: repo.root,
       env: plainly(Bun.env),
       stdout: "pipe",

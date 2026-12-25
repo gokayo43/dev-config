@@ -48,6 +48,24 @@ function taken(source: string, tree: Tree = {}, tsconfig = TSCONFIG): Record<str
   );
 }
 
+test("the aliases are read from the tsconfig the map names, and from its folder", () => {
+  const at = "config/tsconfig.app.json";
+  const { findings, errors } = judged(
+    { ...MAP, tsconfig: at },
+    {
+      ...BOOKS,
+      "tsconfig.json": "{}",
+      [at]: '{ "compilerOptions": { "paths": { "~/*": ["../src/*"] } } }',
+      "src/desk/a.tsx": 'import { ok } from "~/books"; ok;',
+    },
+  );
+  expect(errors).toEqual([]);
+  expect(findings.map(({ rule, to }) => `${rule} ${to}`).toSorted()).toEqual([
+    `order ${FRONT}`,
+    `reserved ${FRONT}`,
+  ]);
+});
+
 describe("an import", () => {
   test.each([
     ["a value that is read", 'import { ok } from "~/books"; ok;'],

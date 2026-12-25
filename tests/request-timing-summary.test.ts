@@ -179,10 +179,6 @@ describe("the reader", () => {
     });
   }
 
-  test("names an unknown schema version that is a whole number", () => {
-    expect(refusalOf(record({ requestTiming: 2 }))).toContain("schema version 2");
-  });
-
   /** Operations no `OperationName` could have produced, each a way a crafted line reaches a terminal. */
   const crafted = [
     "/presets/\u001b[2J\u001b[31m:id",

@@ -546,3 +546,20 @@ describe("a Prisma sample", () => {
     ).toEqual(["write Loan"]);
   });
 });
+
+// Prisma reads a folder of files as one schema, and a relation may cross them.
+// The wrong implementations read the default file alone, or one of the folder's.
+test("the models are read from every file of the folder the map names", () => {
+  const half = SCHEMA.indexOf("model Loan");
+  const nested = "prisma.loan.create({ data: { book: { create: {} } } });";
+  expect(
+    seen("prisma", PRISMA + nested, {
+      tables: { reader: "prisma", schema: "db/models/" },
+      tree: {
+        "prisma/schema.prisma": "",
+        "db/models/lending/loans.prisma": SCHEMA.slice(half),
+        "db/models/people.prisma": SCHEMA.slice(0, half),
+      },
+    }),
+  ).toEqual(["write Book", "write Loan"]);
+});

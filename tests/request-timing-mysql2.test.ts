@@ -197,8 +197,10 @@ describe("the mysql2 connector", () => {
     // connection class; one it refused would hold the single connection.
     await using database = await scratchDatabase(1);
     const pool = timedPool(database.pool);
-    pool.releaseConnection(await pool.getConnection());
+    const first = await pool.getConnection();
+    pool.releaseConnection(first);
     const again = await pool.getConnection();
+    expect(again.connection).toBe(first.connection);
     again.release();
   });
 });
