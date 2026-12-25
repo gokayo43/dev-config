@@ -31,7 +31,7 @@ peer that the repository names in its own `package.json`.
 | 2      | it could not judge: an argument, `tsconfig` or settings it cannot read, no parser, a clone too shallow to hold the base, or a base it cannot find |
 
 It judges the files git tracks, as they are on disk, so a new file counts once it
-is added to git. `--base` and the checkout's `fetch-depth: 0` are as for
+is added to git. `--base` and the checkout's `fetch-depth` are as for
 [`architecture`](architecture.md#running-it). It reads only the files the new
 tests load.
 

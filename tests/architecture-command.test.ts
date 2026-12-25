@@ -83,6 +83,27 @@ async function branch(...trees: readonly Tree[]): Promise<Fixture> {
   return owning(making, { root });
 }
 
+/** A clone two commits deep of the merge GitHub tests a pull request on: `change` merged into `CLEAN`. */
+async function pullRequest(change: Tree): Promise<Fixture> {
+  await using from = await history(CLEAN, change);
+  const [base = "", head = ""] = from.revs;
+  const merge = await git(from.root, [
+    ...IDENTITY,
+    "commit-tree",
+    `${head}^{tree}`,
+    `-p${base}`,
+    `-p${head}`,
+    "-mMerge",
+  ]);
+  await git(from.root, ["branch", "merge", merge.trim()]);
+  await using making = new AsyncDisposableStack();
+  const { root } = making.use(await scratch());
+  await rm(root, { recursive: true });
+  const url = pathToFileURL(from.root).href;
+  await git(from.root, ["clone", "--quiet", "--depth=2", "--branch=merge", url, root]);
+  return owning(making, { root });
+}
+
 const listOn = async (root: string): Promise<string> => await Bun.file(join(root, LIST)).text();
 
 describe("the command", () => {
@@ -91,6 +112,17 @@ describe("the command", () => {
     const { said, status } = await command(repo.root);
     expect(said).toBe("::notice::the architecture check passes, with 0 exceptions on the list\n");
     expect(status).toBe(0);
+  });
+
+  // Killed: a base that is HEAD itself, where a crossing put on the list with the change passes.
+  test("holds a pull request's merge against its first parent, in a clone two commits deep", async () => {
+    await using clean = await pullRequest({ ...CLEAN, "src/desk/c.ts": "export {};\n" });
+    expect((await command(clean.root, "--base", "HEAD^1")).status).toBe(0);
+    await using wrong = await pullRequest({ ...CLEAN, ...WRONG, [LIST]: listed(WRONG_LINES) });
+    expect((await command(wrong.root, "--base", "HEAD")).status).toBe(0);
+    const { said, status } = await command(wrong.root, "--base", "HEAD^1");
+    for (const line of WRONG_LINES) expect(said).toContain(line);
+    expect(status).toBe(1);
   });
 
   // Killed: a map that ends well when `bun run architecture` finds no script of that name and runs the file.
@@ -329,15 +361,11 @@ describe("the command never passes what it could not judge", () => {
     await using from = await branch(CLEAN, { ...CLEAN, "src/desk/c.ts": "export {};\n" });
     await using clone = await scratch();
     await rm(clone.root, { recursive: true });
-    await git(from.root, [
-      "clone",
-      "--quiet",
-      "--depth",
-      "1",
-      pathToFileURL(from.root).href,
-      clone.root,
-    ]);
-    const { said, status } = await command(clone.root);
+    // The branch and main as they stand, each without its parent.
+    await git(from.root, ["branch", "main", "refs/remotes/origin/main"]);
+    const url = pathToFileURL(from.root).href;
+    await git(from.root, ["clone", "--quiet", "--depth=1", "--no-single-branch", url, clone.root]);
+    const { said, status } = await command(clone.root, "--base", "origin/main");
     expect(said).toContain("too shallow");
     expect(status).toBe(2);
   });
