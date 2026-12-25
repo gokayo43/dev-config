@@ -44,7 +44,7 @@ copy of it into halves too short to count.
 
 ## Which files
 
-Source is every file git tracks ending `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs` or
+Source is every file git tracks ending `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` or
 `.cjs`. Never a `.d.ts`, never anything under a `dist/` folder at any depth and
 never anything under `node_modules`. A declaration file and a committed build
 each hold a second copy of the code by design, and this repo commits its

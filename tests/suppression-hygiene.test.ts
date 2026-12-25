@@ -58,11 +58,20 @@ describe("suppression hygiene", () => {
   test.each([
     "/* oxlint-disable no-console */",
     "/* eslint-disable no-console */",
+    "/* Stryker disable all */",
     "// oxlint-disable-line no-console",
     "// eslint-disable-line no-console",
   ])("%s is held to the same rule", async (line) => {
     expect(await hygiene({ ...CLEAN, "src/cli.ts": `${line}\nconsole.log("hi");\n` })).toEqual([
       containing("src/cli.ts: line 1"),
+    ]);
+  });
+
+  // The mutation lane mutates every extension TypeScript has, and leaves what a
+  // directive takes out to this gate.
+  test.each(["src/fee.tsx", "src/fee.mts", "src/fee.cts"])("%s is read", async (file) => {
+    expect(await hygiene({ ...CLEAN, [file]: "// Stryker disable all\nexport {};\n" })).toEqual([
+      containing(`${file}: line 1`),
     ]);
   });
 

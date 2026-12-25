@@ -335,14 +335,25 @@ export function directivesIn(source: string, pattern: RegExp): Directive[] {
   });
 }
 
+/** What opens a comment that names one of these directives, each a regular expression. */
+export function opening(...directives: readonly string[]): RegExp {
+  return new RegExp(String.raw`(?:\/\/|\/\*)\s*(?:${directives.join("|")})\b`);
+}
+
 /** The extensions source is written in, as pathspecs: every gate that reads a repo's code reads these. */
-export const SOURCE = ["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"];
+export const SOURCE = ["*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"];
 
 /**
  * The directive that keeps a clone the duplicate-code gate would refuse, which
  * suppression-hygiene holds to its reason like every other.
  */
 export const KEEP_CLONE = "duplicate-code-allow";
+
+/**
+ * The comment that takes mutants out of the mutation lane's run, which
+ * suppression-hygiene holds to its reason and the lane's summary repeats.
+ */
+export const DISABLE_MUTANTS = "Stryker disable";
 
 /**
  * One entry per line — not space-separated, because an entry contains spaces: a

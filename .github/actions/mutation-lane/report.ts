@@ -8,6 +8,7 @@
  */
 import {
   byCodeUnit,
+  type Directive,
   isList,
   isObject,
   kindOf,
@@ -44,8 +45,9 @@ type Worth = "detected" | "undetected" | "outside";
  * `undetected` is the finding — `Survived` means tests ran the line and all
  * passed, `NoCoverage` means none ran it, the same statement one step earlier.
  * `outside` is Stryker's own reading: a mutant that would not compile, that
- * errored, or that the config declined is neither caught nor missed, so it is
- * out of the ratio rather than a zero in it.
+ * errored, or that a `Stryker disable` took out is neither caught nor missed, so
+ * it is out of the ratio rather than a zero in it. That such a comment says why
+ * is `suppression-hygiene`'s to refuse, and the summary shows what it says.
  */
 const WORTH = {
   Killed: "detected",
@@ -66,22 +68,6 @@ const WORTH = {
  * ratio, and most of what is outside the ratio is not here.
  */
 const NO_VERDICT = new Set<Status>(["RuntimeError", "Pending"]);
-
-/**
- * The one status whose worth depends on where it sits. `Ignored` is a
- * `Stryker disable` comment in the source, and out of the ratio it takes the
- * mutant from BOTH sides of the fraction — so a branch that writes an untested
- * line and disables it raises the score it should have lowered, and clears the
- * floor it should have breached. On a line the branch wrote, the directive is
- * the branch's own choice and counts as a mutant nothing caught. Elsewhere it
- * is somebody's earlier decision, and outside is the honest reading.
- *
- * That it also has to say WHY is not enforced here: `suppression-hygiene` holds
- * every disable in the tree to carrying its reason, whichever tool reads it.
- */
-function worthOf(status: Status, own: boolean): Worth {
-  return status === "Ignored" && own ? "undetected" : WORTH[status];
-}
 
 interface Mutant {
   readonly file: string;
@@ -231,13 +217,10 @@ function tally(graded: readonly Graded[]): Tally | undefined {
 function survivorProblem(mutant: Mutant): Problem {
   const at = `line ${mutant.from}`;
   const swap = `\`${mutant.replacement}\` (${mutant.mutator})`;
-  const wrote = "this branch wrote that line";
   const message =
     mutant.status === "NoCoverage"
       ? `write the test that reaches ${at}: this branch wrote it and nothing runs it, so ${swap} in its place goes unnoticed`
-      : mutant.status === "Ignored"
-        ? `write the test for ${at} or drop the \`Stryker disable\` above it: ${wrote}, and a disabled ${swap} counts as one nothing caught rather than leaving the score`
-        : `write the case that fails on ${swap} at ${at}: ${wrote} and the suite passes either way`;
+      : `write the case that fails on ${swap} at ${at}: this branch wrote that line and the suite passes either way`;
   return { file: mutant.file, message };
 }
 
@@ -269,10 +252,14 @@ function linesOf(
   return lines;
 }
 
-/** What the report says, as the score to publish and the mutants to fail on. */
+/**
+ * What the report says, as the score to publish and the mutants to fail on.
+ * `disables` holds every `Stryker disable` of the changed files.
+ */
 export function verdict(
   text: string,
   changed: ReadonlyMap<string, ReadonlySet<number>>,
+  disables: ReadonlyMap<string, readonly Directive[]>,
   bound: number | undefined,
   tests: Tests,
   wrote: string,
@@ -283,7 +270,7 @@ export function verdict(
   // outranks anything read out of it.
   const graded = mutants.map((mutant): Graded => {
     const own = inTheChange(mutant, linesOf(changed, mutant.file));
-    return { mutant, own, worth: worthOf(mutant.status, own) };
+    return { mutant, own, worth: WORTH[mutant.status] };
   });
   const files = plural(changed.size, "changed domain file");
 
@@ -303,11 +290,15 @@ export function verdict(
     };
   }
 
+  const takenOut = graded.filter((each) => each.mutant.status === "Ignored");
+  const reasons = reasonsGiven(takenOut, disables);
+
   const counted = tally(graded);
   if (counted === undefined) {
     const outside = graded.filter((each) => each.worth === "outside").length;
     return {
-      note: `${heldNothing(mutants.length, noVerdict.length, outside, files)}${testsNoted(tests)}`,
+      note: `${heldNothing(mutants.length, noVerdict.length, outside, files)}${takenOutNoted(takenOut)}${testsNoted(tests)}`,
+      ...(reasons.length > 0 && { table: [HEADING, "", ...reasons].join("\n") }),
       problems: [],
     };
   }
@@ -325,8 +316,8 @@ export function verdict(
   }
 
   return {
-    note: `mutation score ${percent(counted.score)} over ${files}${timeoutsNoted(counted)}${testsNoted(tests)}`,
-    table: table(counted, surviving, noVerdict.length, bound),
+    note: `mutation score ${percent(counted.score)} over ${files}${timeoutsNoted(counted)}${takenOutNoted(takenOut)}${testsNoted(tests)}`,
+    table: table(counted, surviving, noVerdict.length, bound, reasons),
     problems,
   };
 }
@@ -336,10 +327,40 @@ function timeoutsNoted({ timedOut, detected }: Tally): string {
   return timedOut === 0 ? "" : `, ${timedOut} of the ${detected} caught by timing out`;
 }
 
+/** How many mutants a `Stryker disable` took out of the run, said wherever one took any. */
+function takenOutNoted(takenOut: readonly Graded[]): string {
+  if (takenOut.length === 0) return "";
+  const own = takenOut.filter((each) => each.own).length;
+  return `, ${plural(takenOut.length, "mutant")} taken out by a \`Stryker disable\`, ${own} of them on this branch's own lines`;
+}
+
+/**
+ * Why mutants left the run, for the review to read: every `Stryker disable` in
+ * the files that hold them, wherever the mutants sit. A branch can write one
+ * over lines it did not write, and can write lines under one that stood there.
+ */
+function reasonsGiven(
+  takenOut: readonly Graded[],
+  disables: ReadonlyMap<string, readonly Directive[]>,
+): string[] {
+  if (takenOut.length === 0) return [];
+  const files = [...new Set(takenOut.map((each) => each.mutant.file))].toSorted(byCodeUnit);
+  return [
+    "Taken out of the run. Read whether each reason says that nobody loses anything by the mistake:",
+    "",
+    ...files.flatMap((file) =>
+      (disables.get(file) ?? []).map(
+        ({ line, reason }) => `- ${span(`${file}:${line}`)} ${span(reason)}`,
+      ),
+    ),
+    "",
+  ];
+}
+
 /**
  * What a report holding no score says instead, which is two different facts. A
  * file of types has no mutants at all; a file whose every mutant left the ratio
- * — disabled elsewhere, or running at module load — has mutants and no score,
+ * — disabled, or running at module load — has mutants and no score,
  * and calling that "no mutants" is the lane stating something untrue about a
  * report it is holding.
  */
@@ -348,15 +369,18 @@ function heldNothing(mutants: number, notGraded: number, outside: number, files:
   return `no mutant in ${files} counted toward a score: ${notGraded} not graded, ${outside} outside the ratio`;
 }
 
+const HEADING = "### Mutation lane";
+
 /** The measurement, in the shape the coverage floor's own README paragraph argues for. */
 function table(
   counted: Tally,
   surviving: readonly Mutant[],
   notGraded: number,
   bound: number | undefined,
+  reasons: readonly string[],
 ): string {
   return [
-    "### Mutation lane",
+    HEADING,
     "",
     "| Measurement | Value |",
     "| --- | --- |",
@@ -373,6 +397,7 @@ function table(
         `- ${span(`${mutant.file}:${mutant.from}`)} ${mutant.mutator} → ${span(mutant.replacement)} (${mutant.status})`,
     ),
     "",
+    ...reasons,
     "A floor, not a target: it catches a change that shipped without the test that",
     "pins it. Raise it only once the score comfortably exceeds it.",
     "",

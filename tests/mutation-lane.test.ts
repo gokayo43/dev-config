@@ -164,7 +164,8 @@ describe("a run of the mutation lane", () => {
 
   // The words Stryker's own report uses for a disabled mutant and for one that
   // ended the run as the file loaded: the verdict's cases are written in them.
-  test("reads a disabled mutant and one that ended the run on import out of Stryker's report", async () => {
+  // The reason stands in no report, since Stryker reads one only after a colon.
+  test("reads a disabled mutant and one that ended the run on import out of Stryker's report, and the reason out of the source", async () => {
     const verdict = await lane([
       repo({ "src/domain/pricing.ts": GUARD + PRICING, "tests/pricing.test.ts": TOTAL_TEST }),
       repo({
@@ -173,11 +174,13 @@ describe("a run of the mutation lane", () => {
       }),
     ]);
 
-    expect(messages(verdict)).toEqual([
-      containing("write the test for line 12 or drop the `Stryker disable` above it"),
-      containing("write the test for line 12 or drop the `Stryker disable` above it"),
-    ]);
-    expect(verdict.note).toBe("mutation score 44.4% over 1 changed domain file");
+    expect(messages(verdict)).toEqual([]);
+    expect(verdict.note).toBe(
+      "mutation score 57.1% over 1 changed domain file, 2 mutants taken out by a `Stryker disable`, 2 of them on this branch's own lines",
+    );
+    expect(verdict.table).toEqual(
+      containing("- `src/domain/pricing.ts:11` `the fee is a product decision, not arithmetic`"),
+    );
     expect(verdict.table).toEqual(containing("| Not graded | 2 |"));
   });
 

@@ -152,17 +152,16 @@ What its tests never caught stays unreported, until somebody writes the line
 anew. A named test file that was moved is run, since a move breaks relative
 imports.
 
-Three statuses count as undetected on a line this branch wrote, and they ask for
+Two statuses count as undetected on a line this branch wrote, and they ask for
 different things:
 
-| Status       | What it means                                 | The diagnostic asks for              |
-| ------------ | --------------------------------------------- | ------------------------------------ |
-| `Survived`   | tests ran the line and all passed             | a case that fails on the replacement |
-| `NoCoverage` | no test reached the line at all               | a test that reaches it               |
-| `Ignored`    | a `// Stryker disable` took it out of the run | the test, or the directive gone      |
+| Status       | What it means                     | The diagnostic asks for              |
+| ------------ | --------------------------------- | ------------------------------------ |
+| `Survived`   | tests ran the line and all passed | a case that fails on the replacement |
+| `NoCoverage` | no test reached the line at all   | a test that reaches it               |
 
-`Killed` and `Timeout` are caught. A mutant that would not compile, and one the
-config declined, is neither caught nor missed: outside the ratio rather than a
+`Killed` and `Timeout` are caught. A mutant that would not compile, and a disabled
+one, is neither caught nor missed: outside the ratio rather than a
 zero in it — Stryker's own definition of the score, kept rather than reinvented.
 
 **A mutant the run produced no verdict for is the third thing**, and the one
@@ -182,10 +181,8 @@ field a reading of anything:
 | `true`             | it runs at module load, so a run it ended did so before any test ran  | leaves it out of the ratio, counted in the **Not graded** row |
 | `false`, or absent | it is only ever active inside a test, so it cannot be why no test ran | fails the lane, wherever in the file it sits                  |
 
-A static mutant never fails the branch: there is no test anyone could write for
-one, and a `// Stryker disable` on a line the branch wrote counts here as a
-mutant nothing caught — so failing it would be a red with no exit. A static
-mutant that makes its file throw on import never gets here: the runner reads a
+An errored static mutant never fails the branch: there is no test anyone could
+write for one, so failing it would be a red with no exit. A static mutant that makes its file throw on import never gets here: the runner reads a
 test file that fails to load as a failing suite and scores the mutant caught.
 
 Every other ungraded mutant is a statement about the run rather than about the
@@ -195,20 +192,29 @@ as **one** problem for the whole class. With the baseline guaranteed clean this
 is boundary validation rather than a state anything has been seen to reach: it
 refuses a report the runner should not be able to write.
 
-**`Ignored` — a `// Stryker disable` in the source — is the one status whose
-worth depends on where it sits.** Out of the ratio it takes the mutant from
-_both_ sides of the fraction, so a branch that wrote an untested line and
-disabled it scored **higher** than one that only wrote the line — 100% against
-50% — and cleared a floor it should have breached. On a line the branch wrote,
-the directive is the branch's own choice and counts as a mutant nothing caught.
-Elsewhere it is somebody's earlier decision, and outside is the honest reading.
+**A mutant that a `// Stryker disable` took out of the run is outside the ratio
+and fails nothing, on the branch's own lines too.** Many a mistake in a pure
+file harms nobody, such as one in a label or in the rounding of a drawing, and
+owes no test. A lane that failed the branch for it would have one written that
+protects nothing. The directive says who would lose what by the mistake, which
+is nobody:
 
-A `// Stryker disable` also has to say **why**, in the ` -- reason` form every
-other suppression in this house pays. That is not enforced here: it is
-[suppression hygiene](suppression-hygiene.md), which holds every disable in the
-tree to the same rule whichever tool reads it. Stryker honours the reason in any
-of its three spellings — bare, `: reason` and ` -- reason` — so carrying one
-costs the directive nothing.
+```ts
+// Stryker disable next-line all -- nobody loses anything: a wrong label is read and corrected
+```
+
+`// Stryker disable all -- reason` at the head of a file covers the whole of it,
+and what a later branch writes there. So it is for a file that holds only
+wording or looks, and a rule that decides something moves out of it.
+
+What it costs is that an untested rule can be disabled as easily as a label, and
+no gate can tell the two apart. The review does. It reads each new directive in
+the change itself, since the lane may run only once the review is over. The
+run's note counts the mutants taken out, and its summary lists every `Stryker
+disable` of the files that hold them, with its reason, so new lines under a
+directive that stood there already are seen too. That there is a reason, in the
+` -- reason` form every other suppression in this house pays, is [suppression
+hygiene](suppression-hygiene.md)'s to refuse.
 
 ## Which tests the run loads, and whether it passed
 
@@ -418,7 +424,7 @@ At the default that is a minute a hang, where Stryker's defaults ended one at
 ## The score, and the floor
 
 The mutation score over the files the branch touched goes to the run summary
-whenever at least one mutant counts toward it, passing or failing, with the
+whenever at least one mutant counts toward it or was disabled, passing or failing, with the
 undetected mutants on the branch's own lines listed under it and a **Not
 graded** row counting the mutants the run produced no verdict for — which, on
 any run that reaches the summary at all, are exactly the static ones, because the run's suite passed unmutated and every other
@@ -444,7 +450,8 @@ red CI run that teaches everyone to ignore red CI runs.
 The floor and the containment rule cover each other. Containment lets a mutant
 past when a branch edits one line of a block it did not write; the floor is
 still measured over every mutant in every file the branch touched, so a file
-whose score is falling says so whoever wrote the lines.
+whose score is falling says so whoever wrote the lines. A disabled mutant is the
+exception, and the note counts it.
 
 ## Turning it on
 
