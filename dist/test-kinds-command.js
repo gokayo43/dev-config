@@ -275,7 +275,7 @@ function judgeLoads(parser, sources, fresh, never) {
 			return reach(held, [target]).filter(({ to }) => !but.some((path) => isPackage(path, to))).map(reached("reach", why, BREAK_THE_CHAIN));
 		})),
 		...simulated(fresh.all, sources.read),
-		...lost(fresh.all, linksOf(loads), judgeReading(loads))
+		...lost(heldBack(fresh, never), linksOf(loads), judgeReading(loads))
 	];
 }
 const reached = (rule, why, fix) => ({ start, to, line, chain }) => ({
@@ -334,6 +334,11 @@ const simulated = (tests, read) => tests.flatMap((file) => {
 		why: `${PAGE}, by its environment comment`,
 		fix: PAGE_FIX
 	}] : [];
+});
+/** The tests that `never` keeps from anything: only out of their reach can what is not followed hide a refusal. */
+const heldBack = (fresh, never) => KINDS.flatMap((kind) => {
+	const exceptions = never[kind].map(({ except }) => matcher(except));
+	return fresh[kind].filter((test) => exceptions.some((isExcepted) => !isExcepted(test)));
 });
 /** Each place the trail of a test ends because what stands there cannot be followed. */
 function lost(tests, links, unread) {

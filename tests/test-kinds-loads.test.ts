@@ -294,6 +294,17 @@ describe("a trail that cannot be followed", () => {
     expect(judged({ [RULE]: 'import "~/price";', "src/odd.ts": text })).toEqual([]);
   });
 
+  test.each(LOST)("%s is let be where nothing is kept from the test", (_, text) => {
+    const trail = { "src/odd.ts": text };
+    const load = 'import "~/odd";';
+    expect(judged({ ...trail, "tests/parts/a.browser.test.ts": load })).toEqual([]);
+
+    const excepted = { ...NEVER, rule: NEVER.rule.slice(0, 1) };
+    expect(judged({ ...trail, "tests/parts/rights/a.test.ts": load }, excepted)).toEqual([]);
+    expect(judged({ ...trail, "tests/parts/rights/a.test.ts": load })).toHaveLength(1);
+    expect(judged({ ...trail, "tests/parts/a.db.test.ts": load })).toHaveLength(1);
+  });
+
   test("the test file itself may be where it ends", () => {
     expect(judged({ [RULE]: '\nimport "./gone";' })).toEqual([
       `reach ${RULE}:2 -> ./gone: this import lands on no file git tracks, so what it brings in was not judged; it stands in line 2 of ${RULE}`,
