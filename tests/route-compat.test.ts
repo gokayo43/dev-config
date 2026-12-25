@@ -180,9 +180,9 @@ describe("the snapshot the app keeps honest", () => {
     expect(verdict.problems).toEqual([]);
   });
 
-  // The gate is the generator, so the content has to leave the run whichever way
-  // it went: on a red run it is the file to copy, and on a green one it is what
-  // the app declared, for the run after it.
+  // The gate is the generator, so the content is written whichever way this floor
+  // went: where it refuses, that is the file to copy, and where a later step
+  // fails it is what the app declared.
   test("the content is written for the artifact even on a run with nothing to fix", async () => {
     const { evidence } = await drive(SETTLED);
     expect(evidence).toBe(snapshotOf(SERVED));
