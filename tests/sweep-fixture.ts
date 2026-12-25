@@ -109,8 +109,12 @@ const LATE_CONTROLS = `for (const [tag, id] of [["input", "field"], ["select", "
 /** A script that adds a `BLOCK`-high element above the content. */
 const PUSH = `const b = document.createElement("div"); b.id = "banner"; b.style.height = "${BLOCK}px"; document.body.prepend(b);`;
 
-/** A script that adds an element reaching past the right edge. */
-const WIDEN = `const d = document.createElement("div"); d.style.cssText = "width:${TOO_WIDE}px;height:10px"; document.body.append(d);`;
+/**
+ * A script that adds an element reaching past the right edge to `body`, which
+ * each page holds from its start: `setContent` puts another in its place, and
+ * the page's timers run on.
+ */
+const WIDEN = `const d = document.createElement("div"); d.style.cssText = "width:${TOO_WIDE}px;height:10px"; body.append(d);`;
 
 /**
  * A promise that settles once the document has painted its content. Content
@@ -167,7 +171,7 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
       "/after-load": {
         type: "text/html",
         body: html(
-          `<script>const visit = Number(sessionStorage.getItem(location.search)) + 1; sessionStorage.setItem(location.search, visit); if (visit === Number(new URLSearchParams(location.search).get("on"))) addEventListener("load", () => setTimeout(() => { ${WIDEN} }, ${AFTER_LOAD}))</script>`,
+          `<script>const { body } = document; const visit = Number(sessionStorage.getItem(location.search)) + 1; sessionStorage.setItem(location.search, visit); if (visit === Number(new URLSearchParams(location.search).get("on"))) addEventListener("load", () => setTimeout(() => { ${WIDEN} }, ${AFTER_LOAD}))</script>`,
         ),
       },
       // Our own console error, wearing the vendor's name. `sourceURL` is a
@@ -213,7 +217,7 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
       "/never-loads": {
         type: "text/html",
         body: html(
-          `<img src="/never" alt=""><script>setTimeout(() => { ${WIDEN} }, ${NEVER_QUIET})</script>`,
+          `<img src="/never" alt=""><script>const { body } = document; setTimeout(() => { ${WIDEN} }, ${NEVER_QUIET})</script>`,
         ),
       },
       // Overflow that arrives with the bytes of an image asked for after `load`,

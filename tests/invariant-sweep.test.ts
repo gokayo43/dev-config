@@ -388,9 +388,11 @@ const ONCE: readonly Case[] = [
     breaks: ["layout-shift", "/image-shift"],
     unsteady: "it lands before anything has run in the page",
   },
+  // Its allowlist names the page of a shifting embed, which covers no other page.
   {
     title: "a shift after the page loaded fails",
     body: BODY.lateShift,
+    use: EMBED_ALLOWED,
     breaks: ["layout-shift", "/late-shift"],
     unsteady: "it lands while the drain waits",
   },
@@ -798,6 +800,16 @@ describe("the sweep, over pages that hold and break its invariants", () => {
 
   test("a config that says nothing of video records nothing without the switch", () => {
     expect(outcome("a page that breaks nothing passes").videos).toEqual([]);
+  });
+});
+
+describe("a config that asks for video itself, without the switch", () => {
+  const outcome = ran(files([{ title: "a plain page", body: BODY.clean }]), {
+    use: { video: "on" },
+  });
+
+  test("records", () => {
+    expect(outcome("a plain page").videos).toHaveLength(1);
   });
 });
 
