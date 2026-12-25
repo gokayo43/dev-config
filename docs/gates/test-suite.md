@@ -187,8 +187,10 @@ take that decision back, in either direction.
   property predicate returned a boolean instead of asserting, is
   indistinguishable from a test that never ran.
 
-The report is uploaded whatever happened to the run, because a failing suite is
-exactly when the per-test detail is worth having.
+The report is uploaded when the suite or one of these checks fails, because that
+is when the per-test detail is worth having. A suite that passed and a cancelled
+run upload nothing, because stored files count against the account's storage, and
+that holds for a suite that passed in a job where a later step failed.
 
 ## Cancellation
 
