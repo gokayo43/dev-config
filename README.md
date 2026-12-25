@@ -129,6 +129,7 @@ root has its name.
 | `architecture`          | what the architecture gate refuses, and the list of exceptions it still accepts                  | [docs/gates/architecture.md](docs/gates/architecture.md)           |
 | `bun-tools`             | lint, format and type findings, from one pinned Bun on any runtime                               | [docs/commands/bun-tools.md](docs/commands/bun-tools.md)           |
 | `capacity-ramp`         | how many simultaneous users an address holds, and which path slowed first when it broke          | [docs/commands/capacity-ramp.md](docs/commands/capacity-ramp.md)   |
+| `commit-message`        | what a commit message breaks of Conventional Commits, as the `commit-msg` hook                   | [docs/commands/commit-message.md](docs/commands/commit-message.md) |
 | `dev-server`            | one boot of the checkout's app per worktree, with an empty Postgres of its own                   | [One dev server per worktree](#one-dev-server-per-worktree), below |
 | `duplicate-code`        | what the duplicate-code gate says of HEAD, before the check workflow runs it                     | [docs/commands/duplicate-code.md](docs/commands/duplicate-code.md) |
 | `request-timing-report` | per operation, where a log's requests spent their time                                           | [docs/exports/request-timing.md](docs/exports/request-timing.md)   |
