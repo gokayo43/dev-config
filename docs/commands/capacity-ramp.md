@@ -134,6 +134,8 @@ A run ends in one of four ways:
   before its last step finished, and the reason printed says which. A target
   that dies or stops answering part way through is not this case: its refused
   and unanswered requests are failed requests, and the step breaks on them.
+  A stop ends the k6 that is running at once, so the target gets no more
+  requests from then on.
 
 `Failed` counts requests k6 judged failed, by status; `no answer` is a request
 that got no response at all. A step that broke on failed requests usually names
@@ -200,6 +202,10 @@ applied, for the same reason: the bounds are the command's.
 Name each request by the route it hits, `http.get(url, { tags: { name:
 "/presets/:id" } })`, when a path carries an id: k6 groups `Slowest paths` by
 that name, and without it every id is a path of its own.
+
+A script that imports a k6 extension (`k6/x/...`) is refused, with exit 2. k6
+would fetch another k6 that carries the extension and run that one, which is
+not the pinned k6 the result names.
 
 ## k6
 
