@@ -64,8 +64,8 @@ inputs:
     default: ""
   db-gate-evidence:
     description: >-
-      The artifact name for everything this gate leaves behind — the route-log
-      snapshot, the route table the committed snapshot
+      The artifact name for everything this gate leaves behind when one of its
+      steps fails — the route-log snapshot, the route table the committed snapshot
       must hold, the three data dumps the backfill check compares, every request
       the fuzzer refused an answer to, and the app's own output, whichever of
       them the run got as far as writing. A matrix that
@@ -334,12 +334,12 @@ runs:
     # next run's checkout cleans away. A step that failed is exactly when its
     # partial evidence is worth having — the route table behind a floor's
     # verdict, the fuzzer's report, the output of an app that never answered —
-    # and a cancelled run has nothing to say. Reproducing any of
-    # them by re-running with more printing is the shape of debugging every
-    # diagnostic here exists to avoid, so the files leave the run whatever
-    # happened to it.
+    # and reproducing any of them by re-running with more printing is the shape
+    # of debugging every diagnostic here exists to avoid. A gate that passed and
+    # a cancelled run leave nothing, since stored files count against the
+    # account's storage.
     - name: Publish what the gate read
-      if: ${{ !cancelled() }}
+      if: ${{ failure() }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
         # The one place this name is defaulted, so a caller passing an empty
@@ -364,3 +364,4 @@ runs:
           ${{ runner.temp }}/server.log
         # Each of these is written by a step that may not have been reached.
         if-no-files-found: ignore
+        retention-days: 2
