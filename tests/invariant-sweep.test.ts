@@ -40,6 +40,8 @@ interface Case {
   readonly title: string;
   /** What the spec does with its page and its context. */
   readonly body: string;
+  /** What the spec's file holds beside it. */
+  readonly beside?: string;
   /** The options the spec's file sets with `test.use`. */
   readonly use?: Use;
   /** What the failure has to say, for a case the sweep has to fail; a case without it has to pass. */
@@ -55,11 +57,11 @@ interface Case {
  * A case the sweep has to fail is declared with `test.fail`: Playwright ends the
  * worker, and its browser with it, after every test that fails unannounced.
  */
-function spec({ title, body, use, breaks }: Case): string {
+function spec({ title, body, beside = "", use, breaks }: Case): string {
   return `import { expect } from "@playwright/test";
 import { test } from ${SWEEP};
 
-${use === undefined ? "" : `test.use(${JSON.stringify(use)});\n`}${breaks === undefined ? "test" : "test.fail"}(${JSON.stringify(title)}, async ({ page, context }) => {
+${beside}${use === undefined ? "" : `test.use(${JSON.stringify(use)});\n`}${breaks === undefined ? "test" : "test.fail"}(${JSON.stringify(title)}, async ({ page, context }) => {
 ${body}
 });
 `;
@@ -107,28 +109,39 @@ function ran(specs: Readonly<Record<string, string>>, run?: Run): (title: string
 const HORIZON = 1_000;
 
 /**
- * What a spec that measures a departure runs first. The drain sleeps on the
- * page's own `setTimeout`, so wrapping it lets each document tally the sleep
- * it was asked for, in the whole ms the timer takes: its delay is a WebIDL
- * `long`. `leave` navigates and notes what that departure asked for under
- * `ASKED`. The tally lives in the document and is read there, so a measured
- * departure navigates within the document. The drain runs before the call
- * whatever the call goes on to replace.
+ * What the file of a spec that measures a departure holds beside it. The drain
+ * sleeps on the page's own `setTimeout`, so wrapping it lets each document tally
+ * the sleep it was asked for, in the whole ms the timer takes: its delay is a
+ * WebIDL `long`. The sweep's script holds on to the timer as a document starts,
+ * and a context runs its scripts in the order it was given them, so the wrap is
+ * given to the next context the browser makes before the sweep has it. `leave`
+ * navigates and notes what that departure asked for under `ASKED`. The tally
+ * lives in the document and is read there, so a measured departure navigates
+ * within the document. The drain runs before the call whatever the call goes on
+ * to replace.
  */
-const MEASURED = `  await page.addInitScript(() => {
-    const sleep = window.setTimeout;
-    window.__asked = 0;
-    window.setTimeout = (handler, ms, ...rest) => {
-      window.__asked += Math.trunc(ms);
-      return sleep(handler, ms, ...rest);
-    };
-  });
-  const asked = async () => await page.evaluate(() => window.__asked);
-  const leave = async (url) => {
-    const before = await asked();
-    await page.goto(url);
-    test.info().annotations.push({ type: ${JSON.stringify(ASKED)}, description: String((await asked()) - before) });
+const MEASURING = `test.beforeAll(({ browser }) => {
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (options) => {
+    browser.newContext = newContext;
+    const context = await newContext(options);
+    await context.addInitScript(() => {
+      const sleep = window.setTimeout;
+      window.__asked = 0;
+      window.setTimeout = (handler, ms, ...rest) => {
+        window.__asked += Math.trunc(ms);
+        return sleep(handler, ms, ...rest);
+      };
+    });
+    return context;
   };
+});
+const asked = async (page) => await page.evaluate(() => window.__asked);
+const leave = async (page, url) => {
+  const before = await asked(page);
+  await page.goto(url);
+  test.info().annotations.push({ type: ${JSON.stringify(ASKED)}, description: String((await asked(page)) - before) });
+};
 `;
 
 /** How many times slower the slowed renderer runs, through Chromium's own CPU throttling: DevTools' 6x preset. */
@@ -246,14 +259,16 @@ const ONCE: readonly Case[] = [
   // either way.
   {
     title: "leaving an animated page costs no more than its budget",
-    body: `${MEASURED}  await page.goto("/animated");\n  await leave("/animated#left");`,
+    body: `  await page.goto("/animated");\n  await leave(page, "/animated#left");`,
+    beside: MEASURING,
   },
   // The second is a fragment: a navigation with no new document behind it.
   // Nothing re-runs in the page, so a drain waiting on anything armed per
   // navigation waits for a word that can no longer be spoken.
   {
     title: "a same-document navigation does not stall the next one",
-    body: `${MEASURED}  await page.goto("/clean");\n  await page.goto("/clean#section");\n  await leave("/clean#next");`,
+    body: `  await page.goto("/clean");\n  await page.goto("/clean#section");\n  await leave(page, "/clean#next");`,
+    beside: MEASURING,
   },
   // The popup logs its violation and then goes, while the drain that would have
   // flushed it is still waiting. What it measured has already crossed; the run
