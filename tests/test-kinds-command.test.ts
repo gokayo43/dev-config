@@ -3,12 +3,10 @@
  * with, from its source and as built. What it refuses is graded beside its rules.
  */
 import { describe, expect, test } from "bun:test";
-import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { plainly } from "../.github/actions/_lib/gate.ts";
-import { git, history, scratch, type Tree, without } from "./tree.ts";
+import { history, type Tree, without } from "./tree.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const SOURCE = ["bun", "--no-install", join(ROOT, "test-kinds-command.ts")];
@@ -100,17 +98,6 @@ describe("never passes what it could not judge", () => {
     const { said, status } = await ran([...SOURCE, ...args], repo.root);
     expect(said).toStartWith("::error::test-kinds: ");
     expect(said).toContain(says);
-    expect(status).toBe(2);
-  });
-
-  test("a clone too shallow to hold the base", async () => {
-    await using from = await history(CLEAN, WRONG);
-    await using clone = await scratch();
-    await rm(clone.root, { recursive: true });
-    const url = pathToFileURL(from.root).href;
-    await git(from.root, ["clone", "--quiet", "--depth", "1", url, clone.root]);
-    const { said, status } = await ran(SOURCE, clone.root);
-    expect(said).toContain("which what is listed is held against");
     expect(status).toBe(2);
   });
 });

@@ -226,7 +226,6 @@ function trackedFiles(root) {
 }
 /** The commit a list that only shrinks is held against: where this branch and `rev` part, or it and origin's default branch. */
 function baseOf(root, rev) {
-	if (told(root, ["rev-parse", "--is-shallow-repository"], "what is listed is held against the commit the branch started from, and git did not say what this clone holds").trim() === "true") throw new Unable("this clone is too shallow to hold the commit the branch started from, which what is listed is held against: check out with fetch-depth: 0, or run `git fetch --unshallow`");
 	const named = rev === void 0 || rev === "" ? DEFAULT_BRANCH : rev;
 	const commit = ask(root, [
 		"rev-parse",
@@ -236,9 +235,17 @@ function baseOf(root, rev) {
 		`${named}^{commit}`
 	]);
 	if ("refused" in commit) throw new Unable(named === DEFAULT_BRANCH ? `${DEFAULT_BRANCH} names no commit in this clone, so there is no default branch to hold what is listed against: \`git remote set-head origin --auto\` sets it, or name a commit with --base` : `the base ${named} names no commit in this clone`);
+	const base = commit.said.trim();
+	if (!("refused" in ask(root, [
+		"merge-base",
+		"--is-ancestor",
+		base,
+		"HEAD"
+	]))) return base;
+	if (told(root, ["rev-parse", "--is-shallow-repository"], "what is listed is held against the commit the branch started from, and git did not say what this clone holds").trim() === "true") throw new Unable(`this clone is too shallow to hold the commit the branch and ${named} part at, which what is listed is held against: check out with fetch-depth: 0, or the merge of a pull request with fetch-depth: 2 and --base HEAD^1, or run \`git fetch --unshallow\``);
 	return told(root, [
 		"merge-base",
-		commit.said.trim(),
+		base,
 		"HEAD"
 	], `${named} shares no history with HEAD, so there is nothing to hold what is listed against`).trim();
 }

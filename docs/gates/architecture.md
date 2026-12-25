@@ -56,10 +56,16 @@ command uses: the working directory, `architecture.exceptions.json`, and
 origin's default branch.
 
 The gate judges the files git tracks, as they are on disk. A new file counts
-once it is added to git. A checkout on GitHub needs `fetch-depth: 0`. In a pull
-request's run, `--base "origin/$GITHUB_BASE_REF"` names the branch it targets,
-since a checkout by action sets no `origin/HEAD`. That variable is empty in every
-other run, so a run on a push names its branch, as `--base origin/main`.
+once it is added to git.
+
+A run on GitHub checks out with `fetch-depth: 2` and passes `--base HEAD^1`. On a
+pull request `actions/checkout` takes GitHub's merge of it, whose first parent is
+the branch it targets, and on a push of one merge `HEAD^1` is what the branch was
+before. A checkout with a `ref` of its own, such as the pull request's head, has
+another first parent, so it needs `fetch-depth: 0` and
+`--base "origin/$GITHUB_BASE_REF"`. In a shallow clone the base has to be an
+ancestor of HEAD, and any other is refused, since such a clone may name a wrong
+place where the two part.
 
 ## The map
 

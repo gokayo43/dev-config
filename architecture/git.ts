@@ -38,16 +38,6 @@ export function trackedFiles(root: string): string[] {
 
 /** The commit a list that only shrinks is held against: where this branch and `rev` part, or it and origin's default branch. */
 export function baseOf(root: string, rev?: string): string {
-  const shallow = told(
-    root,
-    ["rev-parse", "--is-shallow-repository"],
-    "what is listed is held against the commit the branch started from, and git did not say what this clone holds",
-  );
-  if (shallow.trim() === "true") {
-    throw new Unable(
-      "this clone is too shallow to hold the commit the branch started from, which what is listed is held against: check out with fetch-depth: 0, or run `git fetch --unshallow`",
-    );
-  }
   const named = rev === undefined || rev === "" ? DEFAULT_BRANCH : rev;
   const commit = ask(root, [
     "rev-parse",
@@ -63,9 +53,24 @@ export function baseOf(root: string, rev?: string): string {
         : `the base ${named} names no commit in this clone`,
     );
   }
+  const base = commit.said.trim();
+  // A shallow clone leaves parents out and makes none up, so an ancestor it
+  // shows is one, and is itself where the two part. Any other answer it gives
+  // about that place may be a wrong one.
+  if (!("refused" in ask(root, ["merge-base", "--is-ancestor", base, "HEAD"]))) return base;
+  const shallow = told(
+    root,
+    ["rev-parse", "--is-shallow-repository"],
+    "what is listed is held against the commit the branch started from, and git did not say what this clone holds",
+  );
+  if (shallow.trim() === "true") {
+    throw new Unable(
+      `this clone is too shallow to hold the commit the branch and ${named} part at, which what is listed is held against: check out with fetch-depth: 0, or the merge of a pull request with fetch-depth: 2 and --base HEAD^1, or run \`git fetch --unshallow\``,
+    );
+  }
   return told(
     root,
-    ["merge-base", commit.said.trim(), "HEAD"],
+    ["merge-base", base, "HEAD"],
     `${named} shares no history with HEAD, so there is nothing to hold what is listed against`,
   ).trim();
 }
