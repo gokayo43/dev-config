@@ -80,6 +80,8 @@ function shared(at: Date, most: number): Shared {
 const ONE = { n: 1 };
 const ITEM = [1];
 const IS_TEXT: unknown = expect.any(String);
+const FILE = new File(["a"], "a");
+const FOUND = /a/u.exec("a");
 
 /* Each pair is one Bun's own `toMatchObject` calls a match. The last column is
    where the failure says they differ. */
@@ -122,14 +124,30 @@ const DIFFERENT = [
   ],
   ["texts by a matcher", { a: ONE, b: ONE }, { a: { n: 1 }, b: { n: IS_TEXT } }, "At b.n:"],
   [
-    "addresses under an object received twice",
-    { a: { to: new URL("https://a.test") }, b: { to: new URL("https://b.test") } },
-    (() => {
-      const same = { to: new URL("https://a.test") };
-      return { a: same, b: same };
-    })(),
-    "At b.to:",
+    "files, one received twice",
+    { a: FILE, b: FILE },
+    { a: FILE, b: new File(["b"], "b") },
+    "At b:",
   ],
+  [
+    "files, one expected twice",
+    { a: FILE, b: new File(["b"], "b") },
+    { a: FILE, b: FILE },
+    "At b:",
+  ],
+  [
+    "inherited fields",
+    { a: ONE, b: ONE },
+    { a: ONE, b: Object.create({ n: 2 }) as unknown },
+    "At b:",
+  ],
+  [
+    "lists, one with a hole",
+    { a: ITEM, b: ITEM },
+    { a: ITEM, b: Object.assign([], { length: 1 }) },
+    "At b:",
+  ],
+  ["lists, one with a field", { a: FOUND, b: FOUND }, { a: FOUND, b: ["a"] }, "At b:"],
 ] as const;
 
 type Tree = number | readonly Tree[] | { readonly [key: string]: Tree };
@@ -238,9 +256,8 @@ describe("toMatchObject under the preload", () => {
     expect(held()).toMatchObject(held());
   });
 
-  test("a `.not` counts the same", () => {
-    expect.assertions(2 + (2 + 1));
-    expect({ units: 3 }).not.toMatchObject({ units: 4 });
+  test("a `.not` that a difference settles counts one less", () => {
+    expect.assertions(1 + 1);
     expect({ at: DAY }).not.toMatchObject({ at: NEXT });
   });
 
@@ -261,6 +278,23 @@ describe("toMatchObject under the preload", () => {
       sent: { at: aDate },
       seen: { at: new Date(DAY) },
     });
+  });
+
+  // Bun 1.4.4 writes the matcher into `body` (oven-sh/bun#3521), and takes it
+  // for a match there. Kills a walk that holds it against the text.
+  test("a value stands a second call after a matcher", () => {
+    const body = { id: "a1", line: { sku: "x" } };
+    expect([body, body]).toMatchObject([{ id: IS_TEXT }, { line: { sku: IS_TEXT } }]);
+    expect(body).toMatchObject({ id: "a1", line: { sku: "x" } });
+    expect([body, body]).toMatchObject([{ id: "a1" }, { id: "a1", line: { sku: "x" } }]);
+  });
+
+  // `g` keeps in the matcher where it found the text. Kills a walk that asks a matcher Bun's own asks too.
+  test("a matcher is asked once", () => {
+    const hasO = () => expect.stringMatching(/o/gu) as unknown;
+    const held = { n: "o" };
+    expect({ a: "o" }).toMatchObject({ a: hasO() });
+    expect({ a: held, b: { c: held } }).toMatchObject({ a: { n: "o" }, b: { c: { n: hasO() } } });
   });
 
   // Kills a repair blind to `.not`, whose match under `.not` passes.

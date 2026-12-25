@@ -40,8 +40,8 @@ expect([open, open]).toMatchObject([{ kind: "open" }, { kind: "closed" }]);
 expect([{ kind: "open" }, { kind: "closed" }]).toMatchObject([open, open]);
 ```
 
-With the line, every place is compared, whichever object stands there. The
-failure names it, as in `At [1].kind:`.
+With the line, those places are compared too, as Bun's own compares a place it
+does not pass over. The failure names the place, as in `At [1].kind:`.
 
 With the line, a date, error, map or set that the expected value holds has to
 equal the one received, as `toEqual` compares them, at any depth: in a list, an
@@ -57,8 +57,10 @@ names the field, as in `At lines[1].at:`.
 - Two invalid dates differ, as they do under `toEqual`.
 - Its checks count towards `expect.assertions(n)`. A call counts as two where
   Bun's own counts as one, plus one for each date, error, map or set it compares,
-  so `toMatchObject({ at: day })` counts as three, and a `.not` counts the same.
-  A `URL` counts as a date does.
+  so `toMatchObject({ at: day })` counts as three. A `.not` that a difference of
+  its own finding settles counts one less, since Bun's own is then not asked. At
+  a place that Bun's own passes over, a value without fields, such as a `File`,
+  counts one more.
 - Bun 1.4.4 hands a replaced matcher no label, so there
   `expect(value, "label").toMatchObject(…)` fails without its label. Bun 1.5.0
   prints it.
