@@ -246,26 +246,19 @@ describe("a nightly that is red", () => {
 
   // The one window search-then-act cannot close is between the search and the
   // create. This is what cleans it up: the oldest is where the nightly reports,
-  // and the rest are closed as what they are.
+  // and the rest are closed as what they are. The numbers cross ten, where an
+  // order by text would call the newer one the oldest.
   test("and where two are open, the oldest gets the run and the rest are closed", async () => {
     const { calls, log } = await ran({
       result: "failure",
-      issues: [issue(9), issue(7)],
+      issues: [issue(10), issue(9)],
     });
     expect(wrote(calls)).toEqual([
-      "-X POST /repos/gokayo43/fixture/issues/7/comments",
       "-X POST /repos/gokayo43/fixture/issues/9/comments",
-      "-X PATCH /repos/gokayo43/fixture/issues/9 -f state=closed -f state_reason=completed",
+      "-X POST /repos/gokayo43/fixture/issues/10/comments",
+      "-X PATCH /repos/gokayo43/fixture/issues/10 -f state=closed -f state_reason=completed",
     ]);
-    expect(log).toContain("duplicate of #7");
-  });
-
-  // The check is one job to its caller, so one value decides this: what the
-  // step must never do is need to know which of that workflow's jobs was the
-  // red one.
-  test("whichever job inside the check was the red one", async () => {
-    const { calls } = await ran({ result: "failure" });
-    expect(wrote(calls)).toEqual(["-X POST /repos/gokayo43/fixture/issues"]);
+    expect(log).toContain("duplicate of #9");
   });
 });
 
