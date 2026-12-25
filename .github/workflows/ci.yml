@@ -23,8 +23,10 @@ concurrency:
 
 jobs:
   check:
-    runs-on: [self-hosted, linux]
-    timeout-minutes: 15
+    # GitHub's own machine, which a public repository gets without charge: new for
+    # each run and gone after it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
 
     # The replay gate's fixtures are two databases and what each ends up
     # holding, so the suite drives a real Postgres — see tests/replay.test.ts
@@ -78,6 +80,12 @@ jobs:
 
       - uses: ./.github/actions/secret-scan
 
+      # The browser suites start Playwright's runner, whose fixtures use `await
+      # using`: the machine's own Node does not read it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       # This repo runs its own gates on itself, from the working tree. A gate
@@ -125,9 +133,8 @@ jobs:
       # The headless shell rather than the full chromium: nothing here opens a
       # window, and it is the smaller download.
       #
-      # No `--with-deps`: it shells out to `sudo apt-get`, and the runner user
-      # here may not run apt. The shared libraries it would install are already
-      # on the box, which is what lets the browser suites pass without it.
+      # No `--with-deps`: it shells out to `sudo apt-get`, and the shared
+      # libraries it would install are already on GitHub's machine.
       - run: bunx playwright install chromium-headless-shell
 
       # The gates this repo ships are TypeScript, and their suite is what proves

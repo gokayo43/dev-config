@@ -30,6 +30,10 @@ const NIGHTLY = record(
 
 const STEPS = isList(STATIC["steps"]) ? [...STATIC["steps"]] : [];
 
+const SUITE = record(record(DOCUMENT["jobs"])["suite"]);
+
+const SUITE_STEPS = isList(SUITE["steps"]) ? [...SUITE["steps"]] : [];
+
 const DATABASE_JOB = record(record(DOCUMENT["jobs"])["database"]);
 
 /** What a caller may pass, as this workflow declares it. */
@@ -73,6 +77,10 @@ const VALIDATION = await (async (): Promise<string> => {
   }
   return script;
 })();
+
+/** A step that runs the caller's setup command, which the guard only reads. */
+const isSetup = (step: unknown): boolean =>
+  scriptOf(step) !== VALIDATION && scriptOf(step).includes("$SETUP_COMMAND");
 
 /** The guard step's own `env:`, found by the script it carries. */
 const GUARD_ENV = record(record(STEPS.find((step) => scriptOf(step) === VALIDATION))["env"]);
@@ -125,6 +133,7 @@ const NOTHING_SET = {
   AFFECTED: "false",
   STATIC_TIMEOUT_MINUTES: "15",
   RUNNER: "",
+  SUITE_RUNNER: "",
   SETUP_COMMAND: "",
 };
 
@@ -505,10 +514,6 @@ describe("the runner a caller names, and the machine setup it hands the static j
     ]),
   ] as const;
 
-  /** A step that runs the command, which the guard only reads. */
-  const isSetup = (step: unknown): boolean =>
-    scriptOf(step) !== VALIDATION && scriptOf(step).includes("$SETUP_COMMAND");
-
   /** Where a step of the static job sits, found by the action it names. */
   const indexOfAction = (name: string): number =>
     STEPS.findIndex((step) => textAt(record(step), "uses").includes(`/actions/${name}@`));
@@ -516,7 +521,7 @@ describe("the runner a caller names, and the machine setup it hands the static j
   // Both empty by default: a caller that passes neither gets the two labels
   // and no new step, as before the inputs existed.
   test("the inputs are strings, empty by default, each with a row in the README", () => {
-    for (const name of ["runner", "setup-command"]) {
+    for (const name of ["runner", "suite-runner", "setup-command"]) {
       expect(record(INPUTS[name])).toMatchObject({ type: "string", default: "" });
       expect(DOCUMENTED.has(name)).toBe(true);
     }
@@ -527,14 +532,17 @@ describe("the runner a caller names, and the machine setup it hands the static j
 
   // The wrong implementation is the job left with its literal labels, which
   // splits one run between the caller's runner and the fleet's.
-  test.each(JOBS)("%s runs on the one input", (_, job) => {
-    expect(record(job)["runs-on"]).toBe(RUNS_ON);
+  test.each(JOBS)("%s runs on the one input", (where, job) => {
+    expect(record(job)["runs-on"]).toBe(
+      where === "check.yml: suite" ? "${{ inputs['suite-runner'] }}" : RUNS_ON,
+    );
   });
 
-  test("the setup step is the static job's alone, once", () => {
+  test("the setup step is in the two jobs that can run the suite, once each", () => {
     expect(STEPS.filter(isSetup)).toHaveLength(1);
+    expect(SUITE_STEPS.filter(isSetup)).toHaveLength(1);
     for (const [where, job] of JOBS) {
-      if (where === "check.yml: static") continue;
+      if (where === "check.yml: static" || where === "check.yml: suite") continue;
       const steps = record(job)["steps"];
       expect([where, (isList(steps) ? steps : []).filter(isSetup).length]).toEqual([where, 0]);
     }
@@ -542,9 +550,12 @@ describe("the runner a caller names, and the machine setup it hands the static j
 
   // Skipped unless asked for, bounded, failing the job when it fails, and
   // handed the command alone, as data rather than spliced into the script.
-  test("the setup step runs the command as data, bounded, and only when asked", () => {
-    const step = record(STEPS.find(isSetup));
-    expect(step["if"]).toBe("inputs['setup-command'] != ''");
+  test.each([
+    ["static", STEPS, "inputs['setup-command'] != '' && inputs['suite-runner'] == ''"],
+    ["suite", SUITE_STEPS, "inputs['setup-command'] != ''"],
+  ] as const)("%s runs the setup as data, bounded, and only when asked", (_, steps, asked) => {
+    const step = record(steps.find(isSetup));
+    expect(step["if"]).toBe(asked);
     expect(step["timeout-minutes"]).toBe(5);
     expect(step["continue-on-error"]).toBeUndefined();
     expect(record(step["env"])).toEqual({ SETUP_COMMAND: "${{ inputs['setup-command'] }}" });
@@ -571,8 +582,9 @@ describe("the runner a caller names, and the machine setup it hands the static j
     }
   });
 
-  test("the guard reads both inputs", () => {
+  test("the guard reads the three inputs", () => {
     expect(GUARD_ENV["RUNNER"]).toBe("${{ inputs.runner }}");
+    expect(GUARD_ENV["SUITE_RUNNER"]).toBe("${{ inputs['suite-runner'] }}");
     expect(GUARD_ENV["SETUP_COMMAND"]).toBe("${{ inputs['setup-command'] }}");
   });
 
@@ -588,7 +600,7 @@ describe("the runner a caller names, and the machine setup it hands the static j
         SETUP_COMMAND: "sudo apt-get install -y libvips",
       });
       expect(output).toContain(
-        `::error::setup-command needs a runner of the caller's own — runner reads "${runner}", and empty, self-hosted, linux or x64, in any case, names the fleet's own runners, which are shared and persistent, provisioned by their operator, and give a job no sudo`,
+        `::error::setup-command needs a runner of the caller's own — the suite's job reads "${runner}", and empty, self-hosted, linux or x64, in any case, names the fleet's own runners, which are shared and persistent, provisioned by their operator, and give a job no sudo`,
       );
       expect(status).not.toBe(0);
     },
@@ -597,11 +609,89 @@ describe("the runner a caller names, and the machine setup it hands the static j
   test.each([
     { RUNNER: "ubicloud-standard-4", SETUP_COMMAND: "sudo apt-get install -y libvips" },
     { RUNNER: "ubicloud-standard-4", SETUP_COMMAND: "" },
+    { RUNNER: "", SUITE_RUNNER: "ubicloud-standard-8", SETUP_COMMAND: "true" },
   ])("a named runner passes the guard, with a setup command or without", async (inputs) => {
     expect(await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, ...inputs })).toMatchObject({
       status: 0,
     });
   });
+});
+
+describe("the suite on a machine of its own", () => {
+  const suiteOf = (steps: readonly unknown[]): ConfigObject[] =>
+    steps
+      .map((step) => record(step))
+      .filter((step) => textAt(step, "uses").includes("/actions/test-suite@"));
+
+  // The two wrong implementations are a run with the suite in both jobs, which
+  // pays for it twice, and one with it in neither, which is green over nothing.
+  // The job and the step read the one input, each the other's opposite.
+  test("a run has the suite once, in the job the input picks", () => {
+    const [inStatic, ...moreInStatic] = suiteOf(STEPS);
+    const [inSuite, ...moreInSuite] = suiteOf(SUITE_STEPS);
+    expect([moreInStatic, moreInSuite]).toEqual([[], []]);
+    expect(inStatic?.["if"]).toBe("inputs['suite-runner'] == ''");
+    expect(SUITE["if"]).toBe(
+      `inputs['suite-runner'] != '' && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs['suite-runner'])`,
+    );
+    expect(inSuite?.["if"]).toBeUndefined();
+    expect(inSuite?.["with"]).toEqual(inStatic?.["with"]);
+    expect(inSuite?.["uses"]).toBe(inStatic?.["uses"]);
+    expect(SUITE["continue-on-error"]).toBeUndefined();
+    expect(SUITE["timeout-minutes"]).toBe(STATIC["timeout-minutes"]);
+  });
+
+  // Out of order, or without one of these, a caller's suite fails for want of a
+  // package or a generated file, and a checkout that keeps the job's token hands it
+  // to every dependency the install runs.
+  test("the job makes the machine ready in the order the static job does, and keeps no token", () => {
+    const inStatic = STEPS.map((step) => record(step));
+    const like = (match: (step: ConfigObject) => boolean, over: ConfigObject) => ({
+      ...inStatic.find(match),
+      ...over,
+    });
+    const uses = (action: string) => (step: ConfigObject) => textAt(step, "uses").includes(action);
+    const [checkout, bun, ...ready] = SUITE_STEPS.map((step) => record(step));
+    expect(checkout).toEqual({
+      uses: expect.stringMatching(/^actions\/checkout@/),
+      with: { "persist-credentials": false },
+    });
+    expect(bun).toEqual(like(uses("oven-sh/setup-bun@"), {}));
+    expect(ready).toEqual([
+      like(isSetup, { if: "inputs['setup-command'] != ''" }),
+      like(uses("/actions/install@"), {}),
+      { if: "inputs.build", run: "bun run build" },
+      ...suiteOf(SUITE_STEPS),
+    ]);
+  });
+
+  // A suite that passed is what the lane's score stands on, and a job sees no
+  // other job's verdict.
+  test("the mutation lane beside it is refused", async () => {
+    const { status, output } = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      RUNNER: "ubicloud-standard-2",
+      SUITE_RUNNER: "ubicloud-standard-8",
+      MUTATION_LANE: "true",
+    });
+    expect(output).toContain("::error::suite-runner needs mutation-lane: false");
+    expect(status).not.toBe(0);
+  });
+
+  // The job's own condition keeps these labels off the shared machine, and
+  // without this refusal the run would then be green with the suite in no job.
+  test.each(["self-hosted", "Linux", "X64"])(
+    "the fleet's own runners, as %j, are refused for it",
+    async (label) => {
+      const { status, output } = await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        RUNNER: "ubicloud-standard-2",
+        SUITE_RUNNER: label,
+      });
+      expect(output).toContain(`::error::suite-runner reads "${label}"`);
+      expect(status).not.toBe(0);
+    },
+  );
 });
 
 describe("the lanes that take the flag", () => {

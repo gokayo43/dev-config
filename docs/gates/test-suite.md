@@ -34,8 +34,9 @@ binary operator.
 ## The unit lane
 
 "Unit lane" here is not a naming convention a repo opts into — it is the job
-this step runs in. `check.yml`'s `static` job declares no service containers, so
-the suite it runs has nothing but the runner: no database, no cache, no
+this step runs in: `check.yml`'s `static` job, or its `suite` job where the caller
+passes `suite-runner`. Neither declares service containers, so the suite has
+nothing but the runner: no database, no cache, no
 third-party host. Everything that needs one of those is the `database` job,
 which runs [the database gate](db-gate.md) rather than `bun test`. So the lane
 is decided by the workflow and this step only has to hold it to what it already
