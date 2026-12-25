@@ -5,12 +5,15 @@
 # gitleaks reads what git prints. It passes what it cannot parse as nothing to
 # scan, and once git writes a word to stderr, a warning included, it drops its
 # findings and ends with 0 (probed, gitleaks 8.30.1 and git 2.47.3). So the
-# settings that change what git prints are held here, and an error gitleaks logs
-# or a scan that read nothing where lines were added fails the command.
+# settings that change what git prints are held here, and an error gitleaks logs,
+# a git that did not end well, which gitleaks passes over too, or a scan that
+# read nothing where lines were added fails the command.
 #
 # Still unread: UTF-16, whose letters stand a NUL apart, whatever is compressed
 # or encrypted, and files gitleaks' own rules skip by path, such as images.
 set -u
+# Either can name a set of rules that finds nothing.
+unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
 
 fail() {
   echo "secret-scan: this was no clean scan, so it does not pass: $1" >&2
@@ -19,7 +22,11 @@ fail() {
 
 case ${1-} in
   '') option=--staged && set -- diff --staged ;;
-  --history) option='' && set -- log --all --full-history --format= ;;
+  # gitleaks leaves out by itself a file that took the place of a symlink.
+  --history)
+    option="--log-opts='--all --full-history --diff-filter=d'"
+    set -- log --all --full-history --format=
+    ;;
   *) fail "$1 is not an option of it, only --history is" ;;
 esac
 
@@ -29,7 +36,7 @@ empty=$(git hash-object -t tree /dev/null)
 git --attr-source="$empty" rev-parse --git-dir > /dev/null \
   || fail "it needs a git repository and git 2.41 or newer"
 attributes=$(git rev-parse --git-path info/attributes)
-if grep -Eqs '[[:space:]][-!]?(diff|binary)([=[:space:]]|$)' "$attributes"; then
+if grep -Eqs '^[^#]*[[:space:]][-!]?(diff|binary)([=[:space:]]|$)' "$attributes"; then
   fail "$attributes sets how git diffs a file, which can hide its lines"
 fi
 
@@ -48,15 +55,33 @@ held() {
     -c diff.srcPrefix=a/ \
     -c diff.dstPrefix=b/ \
     -c diff.submodule=short \
+    -c log.showRoot=true \
     "$@"
 }
 
-said=$(held -c alias.secret-scan="!gitleaks git $option --redact --no-banner --no-color ." secret-scan 2>&1)
+# The git that gitleaks finds: git itself, which leaves behind how it ended.
+SECRET_SCAN_GIT=$(command -v git)
+SECRET_SCAN=$(mktemp -d) || fail "it could make no temporary folder"
+export SECRET_SCAN_GIT SECRET_SCAN
+trap 'rm -rf "$SECRET_SCAN"' EXIT
+trap 'exit 2' HUP INT TERM
+cat > "$SECRET_SCAN/git" << 'GIT'
+#!/bin/sh
+"$SECRET_SCAN_GIT" "$@"
+status=$?
+case " $* " in *' -U0 '*) echo "$status" > "$SECRET_SCAN/ended" ;; esac
+exit "$status"
+GIT
+chmod +x "$SECRET_SCAN/git"
+
+said=$(held -c alias.secret-scan="!PATH=\"\$SECRET_SCAN:\$PATH\" gitleaks git $option --redact --no-banner --no-color ." secret-scan 2>&1)
 status=$?
 printf '%s\n' "$said" >&2
 error=$(printf '%s\n' "$said" | sed -n 's/^[0-9:]*[AP]M ERR //p' | head -n 1)
 [ -z "$error" ] || fail "$error"
 [ "$status" -eq 0 ] || exit "$status"
+ended=$(cat "$SECRET_SCAN/ended" 2> /dev/null)
+[ "$ended" = 0 ] || fail "git did not finish (${ended:-no exit status}), so gitleaks read part of it at most"
 case $said in
   *'scanned ~0 bytes'*)
     added=$(held "$@" --numstat | awk '$1 > 0 { some = 1; exit } END { print some ? "some" : "none" }')

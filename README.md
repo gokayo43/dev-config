@@ -2245,7 +2245,8 @@ takes those two lines as they stand, with no `skip`, `glob` or other condition.
 --no-banner .` with an answer that can be relied on. gitleaks reads what `git
 diff` prints, and by itself it passes a key where git colours its output, where
 an attribute hides a file's lines, and where git writes anything at all to
-stderr, such as the warning that `core.fsyncObjectFiles` is deprecated. The
+stderr, such as the warning that `core.fsyncObjectFiles` is deprecated, or dies
+halfway. The
 command holds the settings that change what git prints, and ends with 2 and the
 reason where the scan did not finish or read nothing of the lines that were
 added. The cure is then to remove the setting it names. It needs git 2.41 or
