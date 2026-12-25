@@ -312,6 +312,31 @@ describe("toMatchObject under the preload", () => {
     expect([body, body]).toMatchObject([{ id: "a1" }, { id: "a1", line: { sku: "x" } }]);
   });
 
+  // Kills a walk that lists the keys of whatever it meets: 3 MB took 8 seconds.
+  test("a large value under a matcher costs nothing", () => {
+    const content = Buffer.alloc(3_000_000);
+    const started = performance.now();
+    expect({ content }).toMatchObject({ content: expect.any(Buffer) as unknown });
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  // Kills a walk that asks a stand-in for more than the expected fields.
+  test("a stand-in that refuses every other question still matches", () => {
+    const strict = new Proxy(
+      { n: 1 },
+      {
+        get: (of, key) => {
+          if (key !== "n") throw new Error(`unexpected ${String(key)}`);
+          return of.n;
+        },
+        ownKeys: () => {
+          throw new Error("unexpected keys");
+        },
+      },
+    );
+    expect({ api: strict }).toMatchObject({ api: { n: 1 } });
+  });
+
   // Kills a walk that hands Bun's own an inherited matcher, which it writes into the value.
   test("the received value stays as it was at a place passed over", () => {
     const line = { n: 1 };

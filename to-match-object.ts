@@ -13,6 +13,7 @@
  * cannot see `.not`.
  */
 import { expect } from "bun:test";
+import { types } from "node:util";
 
 const MISREAD = [Date, Error, Map, Set] as const;
 const isMisread = (value: unknown) => MISREAD.some((kind) => value instanceof kind);
@@ -34,11 +35,16 @@ function failureOf(assert: () => void): string | undefined {
   }
 }
 
-/** `expect.any(Date)` and its like, which say nothing of themselves but their tag. */
+/**
+ * `expect.any(Date)` and its like, which say nothing of themselves but their
+ * tag. A proxy may throw on being asked for it, and listing the keys of a large
+ * buffer takes seconds, so those two questions come in this order.
+ */
 const isMatcher = (value: unknown) =>
   holdsFields(value) &&
-  Reflect.ownKeys(value).length === 0 &&
-  Object.prototype.toString.call(value).startsWith("[object Expect");
+  !types.isProxy(value) &&
+  Object.prototype.toString.call(value).startsWith("[object Expect") &&
+  Reflect.ownKeys(value).length === 0;
 
 const at = (path: string, failure: string) => (path === "" ? failure : `At ${path}: ${failure}`);
 
@@ -117,7 +123,7 @@ function differenceAt(received: unknown, expected: unknown): string | undefined 
     return Object.is(received, expected) ? undefined : unlike(received, expected);
   }
   if (keysOf(expected).length === 0) {
-    // Without a field it holds no matcher, which Bun's own would write into `received`.
+    // A matcher in a field of it is one that Bun's own would write into `received`.
     return failureOf(() => bunsOwn.call(expect({ value: received }), { value: expected }));
   }
   const alike = Array.isArray(expected)
