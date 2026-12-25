@@ -83,6 +83,18 @@ describe("stack gate", () => {
     expect(problems[0]).toContain(pick);
   });
 
+  // Kills a gate that reads `dependencies` alone: a repo declares its test
+  // runner and its build tools in the other fields.
+  test.each(["devDependencies", "optionalDependencies", "peerDependencies"] as const)(
+    "a refused package is refused under %s too",
+    async (field) => {
+      const manifest = { ...MANIFEST, [field]: { vitest: "4.0.0" } };
+      expect(await gate({ ...CLEAN, "package.json": JSON.stringify(manifest) })).toEqual([
+        containing(`package.json: ${field}.vitest`),
+      ]);
+    },
+  );
+
   // JSON.parse answers null as readily as an object, and the walk below goes
   // straight to a dependency field of one.
   test("a manifest that is JSON but not an object is named, not crashed on", async () => {
