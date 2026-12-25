@@ -16,7 +16,7 @@ import {
   uniqueArray,
 } from "fast-check";
 
-import type { Verdict } from "../.github/actions/_lib/gate.ts";
+import type { Directive, Verdict } from "../.github/actions/_lib/gate.ts";
 import { verdict } from "../.github/actions/mutation-lane/report.ts";
 import type { Tests } from "../.github/actions/mutation-lane/tests.ts";
 import { must } from "../narrowing.ts";
@@ -42,8 +42,8 @@ const STATUSES = [
   "Ignored",
   "Pending",
 ];
-/** The three statuses a mutant on a line the branch wrote is listed under. */
-const LISTED = ["Survived", "NoCoverage", "Ignored"];
+/** The two statuses a mutant on a line the branch wrote is listed under. */
+const LISTED = ["Survived", "NoCoverage"];
 const LINES = Array.from({ length: 12 }, (_, index) => index + 1);
 
 /** A mutant as Stryker's report holds it, with its place in the shuffled report. */
@@ -97,7 +97,7 @@ function reportOf(
 }
 
 /**
- * Every status the report schema names, weighted toward the three that list a
+ * Every status the report schema names, weighted toward the two that list a
  * finding, since a report holding a non-static `RuntimeError` or `Pending` is
  * refused before anything is listed; and lines written as every line or any
  * subset of them, so some mutants are the branch's own and some are not.
@@ -154,6 +154,9 @@ function shuffled(files: readonly ReportFile[]): ReportFile[] {
       mutants: file.mutants.toSorted((a, b) => a.rank - b.rank),
     }));
 }
+
+/** No changed file holds a `Stryker disable`. */
+const NO_DISABLES: ReadonlyMap<string, readonly Directive[]> = new Map();
 
 function changedIn(files: readonly ReportFile[]): Map<string, Set<number>> {
   return new Map(files.map(({ name, wrote }) => [name, new Set(wrote)]));
@@ -226,9 +229,11 @@ test("the findings are listed in one order whatever order the report holds them 
       tests,
       (files, bound, run) => {
         const changed = changedIn(files);
-        const listed = verdict(text(files), changed, bound, run, "log");
+        const listed = verdict(text(files), changed, NO_DISABLES, bound, run, "log");
 
-        expect(verdict(text(shuffled(files)), changed, bound, run, "log")).toEqual(listed);
+        expect(verdict(text(shuffled(files)), changed, NO_DISABLES, bound, run, "log")).toEqual(
+          listed,
+        );
         expect(listed.problems.slice(0, -1).filter(({ file }) => file === undefined)).toEqual([]);
       },
     ),
@@ -245,7 +250,7 @@ test("the findings are listed in one order whatever order the report holds them 
 test("the findings are listed by file, first line, last line, mutator, replacement and status", () => {
   check(
     property(listedReport, tests, (files, run) => {
-      const listed = verdict(text(files), changedIn(files), undefined, run, "log");
+      const listed = verdict(text(files), changedIn(files), NO_DISABLES, undefined, run, "log");
 
       const expected = files
         .flatMap(({ name, mutants }) => mutants.map((mutant) => ({ name, ...mutant })))
@@ -303,10 +308,14 @@ const AT_LOAD = { static: true };
 /** The verdict on a walked run's report of `FILE`. */
 function judged(
   mutants: readonly Mutant[],
-  { bound, changed = CHANGED }: { bound?: number; changed?: typeof CHANGED } = {},
+  {
+    bound,
+    changed = CHANGED,
+    disables = NO_DISABLES,
+  }: { bound?: number; changed?: typeof CHANGED; disables?: typeof NO_DISABLES } = {},
 ): Verdict {
   const report = text([{ name: FILE, rank: 0, mutants, wrote: [] }]);
-  return verdict(report, changed, bound, { kind: "walked" }, "what Stryker wrote");
+  return verdict(report, changed, disables, bound, { kind: "walked" }, "what Stryker wrote");
 }
 
 /** The value of each row of the summary's table, by the row's name. */
@@ -319,7 +328,6 @@ function measured({ table = "" }: Verdict): Record<string, string> {
 const SAID = "`a - b` (ArithmeticOperator)";
 const SURVIVED = `write the case that fails on ${SAID} at line 5: this branch wrote that line and the suite passes either way`;
 const UNREACHED = `write the test that reaches line 6: this branch wrote it and nothing runs it, so ${SAID} in its place goes unnoticed`;
-const DISABLED = `write the test for line 5 or drop the \`Stryker disable\` above it: this branch wrote that line, and a disabled ${SAID} counts as one nothing caught rather than leaving the score`;
 
 describe("the verdict on a report", () => {
   test.each<[string, Mutant[], string, string[], Record<string, string>]>([
@@ -345,15 +353,6 @@ describe("the verdict on a report", () => {
       "mutation score 50.0%",
       [],
       { Undetected: "1", "Undetected on this branch's own lines": "0" },
-    ],
-    // `Ignored` leaves both sides of the ratio, so a branch that disabled its
-    // own untested line scored higher than one that only wrote it.
-    [
-      "counts a disabled mutant on the branch's own line as one nothing caught",
-      [on(1, "Killed"), on(5, "Ignored")],
-      "mutation score 50.0%",
-      [DISABLED],
-      { Undetected: "1" },
     ],
     [
       "leaves out what was disabled elsewhere, and what would not compile",
@@ -409,6 +408,39 @@ describe("the verdict on a report", () => {
 
     expect(said.problems).toEqual(messages.map((message) => ({ message })));
     expect(measured(said)["Floor"]).toBe(`${(bound * 100).toFixed(1)}%`);
+  });
+
+  // A mistake that harms nobody owes no test, so a branch may take its own lines
+  // out of the run, and only its review can say whether the reason holds. Kills a
+  // lane that fails the branch for it, and one that passes without a word: a
+  // rule about money left untested would then reach nobody who could refuse it.
+  test.each<[string, Mutant[], string]>([
+    [
+      "beside a score",
+      [on(1, "Killed"), on(5, "Ignored"), on(6, "Ignored")],
+      "mutation score 100.0% over 1 changed domain file, 2 mutants on this branch's own lines taken out by a `Stryker disable`",
+    ],
+    [
+      "with no score to publish",
+      [on(5, "Ignored"), on(6, "Ignored")],
+      "no mutant in 1 changed domain file counted toward a score: 0 not graded, 2 outside the ratio",
+    ],
+  ])("passes what the branch disabled on its own lines, and shows why, %s", (_, mutants, note) => {
+    const said = judged(mutants, {
+      bound: 1,
+      disables: new Map([
+        [FILE, [{ line: 4, reason: "nobody loses by a wrong `label`" }]],
+        ["src/domain/other.ts", [{ line: 1, reason: "another file's" }]],
+      ]),
+    });
+
+    expect({ note: said.note, problems: said.problems }).toEqual({ note, problems: [] });
+    expect(said.table).toEqual(
+      containing(
+        `2 mutants on this branch's own lines left the run by a \`Stryker disable\`.\nRead whether each reason says that nobody loses anything by the mistake:\n\n- \`${FILE}:4\` \`\` nobody loses by a wrong \`label\` \`\`\n`,
+      ),
+    );
+    expect(said.table).not.toEqual(containing("another file's"));
   });
 
   // The count is the change, not the report: Stryker lists only files it found
@@ -497,7 +529,7 @@ describe("the verdict on a report", () => {
     ],
   ])("a report %s is refused rather than scored", (_, report, says) => {
     expect(() =>
-      verdict(JSON.stringify(report), CHANGED, undefined, { kind: "walked" }, "log"),
+      verdict(JSON.stringify(report), CHANGED, NO_DISABLES, undefined, { kind: "walked" }, "log"),
     ).toThrow(says);
   });
 });

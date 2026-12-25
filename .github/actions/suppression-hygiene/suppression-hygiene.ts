@@ -1,6 +1,14 @@
 import { basename } from "node:path";
 
-import { directivesIn, KEEP_CLONE, type Problem, REASON, repoFiles, SOURCE } from "../_lib/gate.ts";
+import {
+  directivesIn,
+  DISABLE_MUTANTS,
+  KEEP_CLONE,
+  type Problem,
+  REASON,
+  repoFiles,
+  SOURCE,
+} from "../_lib/gate.ts";
 
 /**
  * Every directive that silences a check, whoever reads it. Both lint spellings,
@@ -17,7 +25,7 @@ import { directivesIn, KEEP_CLONE, type Problem, REASON, repoFiles, SOURCE } fro
  * one, and the reason it is asking for was owed at the `disable` above it.
  */
 const DIRECTIVE = new RegExp(
-  String.raw`(?:\/\/|\/\*)\s*(?:(?:oxlint|eslint)-disable(?:-next-line|-line)?|Stryker disable|${KEEP_CLONE})\b`,
+  String.raw`(?:\/\/|\/\*)\s*(?:(?:oxlint|eslint)-disable(?:-next-line|-line)?|${DISABLE_MUTANTS}|${KEEP_CLONE})\b`,
 );
 
 /**

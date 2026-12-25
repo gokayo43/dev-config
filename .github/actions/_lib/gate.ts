@@ -345,6 +345,12 @@ export const SOURCE = ["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"];
 export const KEEP_CLONE = "duplicate-code-allow";
 
 /**
+ * The comment that takes mutants out of the mutation lane's run, which
+ * suppression-hygiene holds to its reason and the lane's summary repeats.
+ */
+export const DISABLE_MUTANTS = "Stryker disable";
+
+/**
  * One entry per line — not space-separated, because an entry contains spaces: a
  * quoted SQL identifier, the method and path of a route, and the reason each of
  * them carries.

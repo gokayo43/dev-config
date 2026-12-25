@@ -7,7 +7,15 @@ import { must } from "../../../narrowing.ts";
 import manifest from "../../../package.json" with { type: "json" };
 
 import { branchChange } from "../_lib/change-set.ts";
-import { type Event, plural, type Problem, type Verdict } from "../_lib/gate.ts";
+import {
+  type Directive,
+  directivesIn,
+  DISABLE_MUTANTS,
+  type Event,
+  plural,
+  type Problem,
+  type Verdict,
+} from "../_lib/gate.ts";
 import { onPath, ran } from "./child.ts";
 import { domainOf } from "./domain.ts";
 import { lacking, machineAt } from "./machine.ts";
@@ -436,10 +444,29 @@ export async function mutationLane({
       };
     }
 
-    return verdict(await Bun.file(report).text(), changed, bound, run, wrote);
+    const disables = await disablesIn(root, changed.keys());
+    return verdict(await Bun.file(report).text(), changed, disables, bound, run, wrote);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+}
+
+const DISABLES = new RegExp(String.raw`(?:\/\/|\/\*)\s*${DISABLE_MUTANTS}\b`);
+
+/**
+ * Every `Stryker disable` of these files, with its reason. Read from the source,
+ * because Stryker takes a reason only after a colon: of one written after ` -- `,
+ * as every suppression here writes it, the report says "Ignored using a comment".
+ */
+async function disablesIn(
+  root: string,
+  files: Iterable<string>,
+): Promise<Map<string, Directive[]>> {
+  const found = new Map<string, Directive[]>();
+  for (const file of files) {
+    found.set(file, directivesIn(await Bun.file(join(root, file)).text(), DISABLES));
+  }
+  return found;
 }
 
 /** What the lane says of a Stryker run that exited without a report, whose cause is only in its log. */
