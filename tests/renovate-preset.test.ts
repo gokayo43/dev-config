@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { MINIMUM_RELEASE_AGE } from "../.github/actions/repo-contract/repo-contract.ts";
-import { isList, record } from "../.github/actions/_lib/gate.ts";
+import { isList, record, repoFiles } from "../.github/actions/_lib/gate.ts";
 
 const PRESET = record(await Bun.file(new URL("../default.json", import.meta.url)).json());
 
@@ -176,4 +176,31 @@ test("a peer range and an engines range are never pinned to one version", () => 
   expect(PRESET["rangeStrategy"]).toBe("pin");
   expect(last?.["matchDepTypes"]).toEqual(["engines", "peerDependencies"]);
   expect(last?.["rangeStrategy"]).toBe("auto");
+});
+
+// A pin the preset's pattern misses stays at its version, and nothing says so.
+// Renovate reads each pattern as an expression between slashes. The likeliest
+// wrong implementations are a pattern that reads one of the two spellings, the
+// YAML key or the shell assignment, and a pin in a file the preset leaves out.
+test("Renovate moves every binary this repo pins by checksum", async () => {
+  const [manager] = (isList(PRESET["customManagers"]) ? PRESET["customManagers"] : []).map(record);
+  const written = (field: string): string[] =>
+    (isList(manager?.[field]) ? manager[field] : []).map(String);
+  const files = written("managerFilePatterns").map((file) => new RegExp(file.slice(1, -1), "u"));
+  const root = new URL("../", import.meta.url).pathname;
+
+  const pinned: string[] = [];
+  const moved: string[] = [];
+  for (const file of await repoFiles(root, [":(exclude)*.md"])) {
+    const text = await Bun.file(`${root}${file}`).text();
+    pinned.push(...[...text.matchAll(/_SHA256[:=] ?([0-9a-f]{64})/gu)].map(([, sha = ""]) => sha));
+    if (!files.some((pattern) => pattern.test(file))) continue;
+    for (const pattern of written("matchStrings")) {
+      for (const { groups } of text.matchAll(new RegExp(pattern, "gu"))) {
+        moved.push(String(groups?.["currentDigest"]));
+      }
+    }
+  }
+  expect(pinned).not.toEqual([]);
+  expect(moved).toEqual(pinned);
 });

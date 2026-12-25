@@ -20,6 +20,8 @@ import { readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { basePort, type Boot, inBlock } from "../dev-server-derive.ts";
+import { retire } from "../dev-server-holdings.ts";
+import { bootId } from "../file-lock.ts";
 import {
   answers,
   BRANCHES,
@@ -155,6 +157,30 @@ describe("up", () => {
     expect(stolen.stdout.trim()).toBe(started.stdout.trim());
   });
 
+  test("holds this worktree until it has answered, so a `down` run meanwhile stops a finished boot", async () => {
+    // The other half: what holds the lock here is a real `up`, waiting on a dev
+    // script that serves once it is told to. The wrong implementation lets go of
+    // the lock as soon as it has it, and `down` takes the server away from under
+    // the `up` still waiting for it.
+    await using scratch = await scratchRepo({
+      dev: `await Bun.write("starting", "");
+while (!(await Bun.file("go").exists())) await Bun.sleep(20);
+${SERVES}`,
+    });
+    const starting = scratch.devServer(scratch.root, "up");
+    expect(await settles(() => existsSync(join(scratch.root, "starting")))).toBe(true);
+    const stopping = scratch.devServer(scratch.root, "down");
+    const waited = await stays(async () => (await scratch.recordOrNull("main")) !== null);
+    await Bun.write(join(scratch.root, "go"), "");
+
+    const [started, stopped] = await Promise.all([starting, stopping]);
+
+    expect(waited).toBe(true);
+    expect(started.code).toBe(0);
+    expect(stopped.stderr).toContain("stopped");
+    expect(await scratch.recordOrNull("main")).toBeNull();
+  });
+
   test("says a dev script exited rather than waiting out the clock for it", async () => {
     // Readiness that only watches the port and the deadline reports "did not
     // answer" after the full timeout for a script that died on its first line —
@@ -170,29 +196,6 @@ describe("up", () => {
     expect(failed.stderr).toContain("nothing of this boot is left running");
     expect(failed.stderr).toContain("boom: the dev script could not start");
     expect(await scratch.recordOrNull("main")).toBeNull();
-  });
-
-  test("two `up`s racing in one worktree run one after the other and leave one server", async () => {
-    // The end-to-end shape of it: two people, or an agent and a person, running
-    // `up` at once. Measured before the lock, five concurrent pairs each left
-    // two servers on two ports with one record between them. The window is
-    // narrow enough now that this case cannot be relied on to open it — the
-    // case above is the deterministic one — so what this pins is the outcome.
-    // Every `up` boots afresh, so the second stops the first's server and
-    // starts its own on the same port: had the first still held the port, the
-    // second would have refused it as claimed by somebody else.
-    await using scratch = await scratchRepo({ dev: SERVES });
-
-    const [first, second] = await scratch.devServerRace(scratch.root, "up");
-
-    expect(first.code).toBe(0);
-    expect(second.code).toBe(0);
-    expect(first.stdout.trim()).toBe(second.stdout.trim());
-    const server = await scratch.record("main");
-    const log = await readFile(scratch.paths("main").log, "utf8");
-    expect(log.match(/=== dev-server up /g)).toHaveLength(2);
-    expect(await running(await scratch.pid("main"))).toBe(true);
-    expect(await answers(server.port)).toBe(true);
   });
 
   test("writes down everything another command needs to find the process again", async () => {
@@ -403,37 +406,27 @@ describe("what a record is allowed to make this tool do", () => {
     killBehindItsBack(real);
   });
 
-  test("refuses a pid or a port no derivation of this tool could have produced", async () => {
-    // `0` is the caller's own process group and `1` is every process the user
-    // may signal; a decoder that only asked "is it a number" would hand either
-    // to `kill`. A port outside the derived range did not come from here at all.
+  test("shows a record of the wrong shape as junk, and why", async () => {
+    // What the shape is, `dev-server-derive.test.ts` holds. The wrong
+    // implementation here is a reader of its own that lists the record as a boot.
     await using scratch = await scratchRepo({ dev: SERVES });
-    const template = {
-      format: 1,
-      worktree: scratch.root,
-      branch: "main",
-      port: 30_000,
-      startedAt: new Date().toISOString(),
-      database: false,
-      child: { pid: 2, bootId: "b", startTicks: 1 },
-    };
-    for (const broken of [
-      { child: { pid: 0, bootId: "b", startTicks: 1 } },
-      { child: { pid: 1, bootId: "b", startTicks: 1 } },
-      { child: { pid: -1, bootId: "b", startTicks: 1 } },
-      { child: { pid: 1.5, bootId: "b", startTicks: 1 } },
-      { port: 80 },
-      { port: 32_768 },
-      { database: "yes" },
-    ]) {
-      await scratch.putRecord("main", JSON.stringify({ ...template, ...broken }, null, 2));
+    await scratch.putRecord(
+      "main",
+      JSON.stringify({
+        format: 1,
+        worktree: scratch.root,
+        branch: "main",
+        port: 30_000,
+        startedAt: new Date().toISOString(),
+        database: false,
+        child: { pid: 0, bootId: "b", startTicks: 1 },
+      }),
+    );
 
-      const listed = await scratch.devServer(scratch.root, "status");
+    const listed = await scratch.devServer(scratch.root, "status");
 
-      expect(listed.stdout).toContain("junk");
-      expect(listed.stdout).toContain("not the shape");
-    }
-    expect(await running(process.pid)).toBe(true);
+    expect(listed.stdout).toContain("junk");
+    expect(listed.stdout).toContain("not the shape");
   });
 
   test("does not let one unreadable record take every command down", async () => {
@@ -621,18 +614,18 @@ console.log("é".repeat(5000)); process.exit(3);
     expect(await scratch.recordOrNull("main")).toBeNull();
   });
 
-  test("down kills a server that outlives SIGTERM, and forgets it only once it is gone", async () => {
+  test("a server that outlives SIGTERM is killed, and forgotten only once it is gone", async () => {
     // The wrong implementation stops at SIGTERM and forgets the record while
-    // the server goes on serving on the port.
+    // the server goes on serving on the port. `retire` is what `down` stops a
+    // boot with, called here with less grace than the ten seconds it gives.
     await using scratch = await scratchRepo({ dev: IGNORES_SIGTERM });
     expect((await scratch.devServer(scratch.root, "up")).code).toBe(0);
     const server = await scratch.record("main");
     const pid = await scratch.pid("main");
 
-    const stopped = await scratch.devServer(scratch.root, "down");
+    expect(await retire(scratch.paths("main"), server, null, await bootId(), 300)).toBe(true);
 
-    expect(stopped.code).toBe(0);
-    expect(stopped.stderr).toContain("stopped");
+    expect(await readFile(scratch.paths("main").log, "utf8")).toContain("fixture ignored SIGTERM");
     expect(await runningIn(pid)).toEqual([]);
     expect(await answers(server.port)).toBe(false);
     expect(await scratch.recordOrNull("main")).toBeNull();

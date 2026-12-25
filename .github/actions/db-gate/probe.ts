@@ -40,6 +40,8 @@ export interface Probe {
   readonly url: string;
   /** How long the command gets before it is killed. */
   readonly seconds: number;
+  /** How long its output gets to arrive once the group has been killed; five seconds unless a case names less. */
+  readonly graceMs?: number;
 }
 
 /**
@@ -163,9 +165,6 @@ function capped(said: readonly Problem[]): Problem[] {
 const OVERRAN = Symbol("the bound fired");
 const TOO_LATE = Symbol("the output did not arrive before the grace ran out");
 
-/** How long the output gets to arrive once the group has been killed. */
-const SALVAGE_MS = 5_000;
-
 function after(ms: number): Promise<typeof TOO_LATE> {
   return new Promise((resolve) => {
     // Unref'd, so that a grace nobody is waiting on any more cannot be the
@@ -190,7 +189,13 @@ function killGroup(pid: number): void {
   }
 }
 
-export async function probeGate({ root, command, url, seconds }: Probe): Promise<Verdict> {
+export async function probeGate({
+  root,
+  command,
+  url,
+  seconds,
+  graceMs = 5_000,
+}: Probe): Promise<Verdict> {
   // Half of a pair is a caller who asked for something and would not get it —
   // the same refusal `backfillGate` makes, and the reason this step runs when
   // *either* input is set rather than only when the command is. A bound with
@@ -268,7 +273,7 @@ export async function probeGate({ root, command, url, seconds }: Probe): Promise
       // at once — and a survivor that escaped the group by making a session of
       // its own must not turn a report into a hang a second time. What the
       // grace does not collect is lost, which the annotation says.
-      const salvaged = await Promise.race([collected, after(SALVAGE_MS)]);
+      const salvaged = await Promise.race([collected, after(graceMs)]);
       if (salvaged !== TOO_LATE) [out, err] = salvaged;
     } else {
       [out, err, status] = finished;

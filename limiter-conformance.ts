@@ -34,7 +34,9 @@
  *   unrelated callers arrived in.
  * - **Legal transitions**: a bucket refills toward its cap with time and loses
  *   exactly one token per admitted attempt. It never exceeds its cap and never
- *   drops below zero.
+ *   drops below zero. The refill is not graded: a token comes back after a
+ *   window divided by a cap, seconds on a house tier, and no caller here can
+ *   move the limiter's clock, so a limiter that never refills passes.
  * - **Never representable**: more admitted attempts against one key, inside one
  *   refill window, than the cap. That is what a concurrent read-then-write
  *   produces — every racer reads a full bucket — and it is why the house

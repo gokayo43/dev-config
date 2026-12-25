@@ -6,14 +6,14 @@
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readdir, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { SQL } from "bun";
 import type { RowDataPacket } from "mysql2/promise";
 import { createConnection } from "mysql2/promise";
 
 import { must, only, rejectionOf } from "../narrowing.ts";
-import { type Inputs, nameFor } from "../prepared-data.ts";
+import { built, type Inputs, nameFor } from "../prepared-data.ts";
 import type { RunContainerInput } from "../run-container.ts";
 import { startRunContainer } from "../run-container.ts";
 import { standIn } from "./docker-stand-in.ts";
@@ -116,6 +116,11 @@ describe("the name of a copy", () => {
       "a new file in a folder",
       () => ({}),
       async (one) => await writeFile(join(one, "migrations/a/2.sql"), ""),
+    ],
+    [
+      "what a file in a folder is called",
+      () => ({}),
+      async (one) => await rename(join(one, "migrations/a/1.sql"), join(one, "migrations/a/2.sql")),
     ],
     // Some servers skip a config file that everyone can write.
     [
@@ -330,6 +335,18 @@ describe("a run on prepared data", () => {
       expect(await containers(my.mine)).toEqual([]);
     },
   );
+
+  // Without a container, whose start would share the short deadline. Kills a wait
+  // for `build` that only the server's end cuts short.
+  test("gives up on a `build` that never settles once its deadline has passed", async () => {
+    const never = new Promise<never>(() => {});
+    const why = await built(
+      { build: async () => await never },
+      { deadlineMs: 20 },
+      { socket: "", exited: never },
+    );
+    expect(why).toBe("was not built within 20 ms");
+  });
 
   // The built module, which is what Node loads. The first process is only told
   // that its stdin has closed, and the second one is killed. Kills a call only Bun
