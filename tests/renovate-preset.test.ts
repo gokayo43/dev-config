@@ -31,49 +31,107 @@ test("the preset waits no less than any bunfig it serves", () => {
   );
 });
 
-const NON_MAJOR = new Set(["patch", "minor", "pin", "digest"]);
-
-/** Whether a rule can match a patch, minor, pin or digest update. */
-function reachesNonMajor(rule: ReturnType<typeof record>): boolean {
-  const types = rule["matchUpdateTypes"];
-  return !isList(types) || types.some((type) => NON_MAJOR.has(String(type)));
-}
-
-// Renovate gives a grouped branch automerge only when every update in it has it
-// (`config.upgrades.every((upgrade) => upgrade.automerge)`), so one update that
-// may not merge itself, left in a group whose others may, stops the whole group
-// merging itself. The wrong implementation is a rule that switches self-merge
-// off for some package, such as the dev-config pins, and leaves it in
-// "non-major dependencies".
-test("an update that may not merge itself never rides in a group that does", () => {
-  const rules = (isList(PRESET["packageRules"]) ? PRESET["packageRules"] : []).map(record);
-  const held = rules.filter((rule) => rule["automerge"] === false && reachesNonMajor(rule));
-  const merging = new Set(
-    rules.filter((rule) => rule["automerge"] !== false).map((rule) => rule["groupName"]),
-  );
-  expect(held.length).toBeGreaterThan(0);
-  expect(
-    held
-      .filter((rule) => typeof rule["groupName"] !== "string" || merging.has(rule["groupName"]))
-      .map((rule) => String(rule["description"])),
-  ).toEqual([]);
-});
-
 const MANIFEST = record(await Bun.file(new URL("../package.json", import.meta.url)).json());
 
-/** What `rules` decide for the package `name`, the last matching rule winning, as in Renovate. */
-function decided(rules: unknown, name: string): ReturnType<typeof record> {
-  const holding = (isList(rules) ? rules : [])
-    .map(record)
-    .filter(
-      (rule) =>
-        isList(rule["matchPackageNames"]) &&
-        rule["matchPackageNames"].some((pattern) => new Bun.Glob(String(pattern)).match(name)),
-    );
+/** An update as a rule's matchers see it. */
+interface Update {
+  readonly name?: string;
+  readonly type?: string;
+}
+
+/** Whether Renovate's `pattern`, a glob or a `/regex/`, matches `value`. */
+function matches(pattern: string, value: string): boolean {
+  return pattern.startsWith("/")
+    ? new RegExp(pattern.slice(1, -1), "u").test(value)
+    : new Bun.Glob(pattern).match(value);
+}
+
+/** What `rules` decide for `update`, the last matching rule winning, as in Renovate. */
+function decided(rules: unknown, { name, type }: Update): ReturnType<typeof record> {
+  const facts: Record<string, string | undefined> = {
+    matchPackageNames: name,
+    matchUpdateTypes: type,
+  };
+  const holding = (isList(rules) ? rules : []).map(record).filter((rule) =>
+    Object.entries(rule)
+      .filter(([key]) => key.startsWith("match"))
+      .every(([key, patterns]) => {
+        const fact = facts[key];
+        return (
+          fact !== undefined &&
+          isList(patterns) &&
+          patterns.some((pattern) => matches(String(pattern), fact))
+        );
+      }),
+  );
   return Object.fromEntries(holding.flatMap((rule) => Object.entries(rule)));
 }
 
 const OWN = record(await Bun.file(new URL("../renovate.json", import.meta.url)).json());
+
+/** The prefix of a branch that waits for a person: `renovate/by-hand/<topic>`. */
+const BY_HAND = "by-hand/";
+
+/** Every object in `config`, itself included, however deep. */
+function objects(config: unknown): ReturnType<typeof record>[] {
+  if (isList(config)) return config.flatMap(objects);
+  if (typeof config !== "object" || config === null) return [];
+  return [record(config), ...Object.values(config).flatMap(objects)];
+}
+
+// A repo's CI skips the branches with the prefix, and Renovate reads a skipped
+// check as green, so a branch that merged itself under the prefix would land
+// untested. Renovate merges the two settings alike, the last place to set one
+// winning, so a pair that is set together everywhere is decided together for
+// every update. The likeliest wrong implementations are a rule that turns
+// self-merge on for a package an earlier rule marked, and a rule whose
+// automerge is switched while its prefix stays.
+test.each([
+  ["default.json", PRESET],
+  ["renovate.json", OWN],
+])("%s never sets automerge without the branch prefix that goes with it", (_file, config) => {
+  const prefixFor = new Map<unknown, unknown>([
+    [true, ""],
+    [false, BY_HAND],
+  ]);
+  const deciding = objects(config).filter(
+    (place) => "automerge" in place || "additionalBranchPrefix" in place,
+  );
+  expect(deciding.length).toBeGreaterThan(0);
+  expect(
+    deciding.filter(
+      (place) => place["additionalBranchPrefix"] !== prefixFor.get(place["automerge"]),
+    ),
+  ).toEqual([]);
+});
+
+// The likeliest wrong implementation leaves a kind out of every rule. It then
+// waits for a person because that is Renovate's default, unmarked, and each
+// push to it runs a test that its landing runs again.
+test.each<[Update, boolean]>([
+  [{ name: "zod", type: "patch" }, true],
+  [{ name: "zod", type: "minor" }, true],
+  [{ name: "zod", type: "pin" }, true],
+  [{ name: "actions/checkout", type: "digest" }, true],
+  [{ name: "better-auth", type: "minor" }, true],
+  [{ name: "oxlint", type: "minor" }, true],
+  [{ name: "zod", type: "major" }, false],
+  [{ name: "zod", type: "replacement" }, false],
+  [{ name: "zod", type: "rollback" }, false],
+  [{ name: "actions/checkout", type: "pinDigest" }, false],
+  [{ type: "lockFileMaintenance" }, false],
+  [{ name: "gokayo43/dev-config", type: "minor" }, false],
+  [{ name: "gokayo43/dev-config-db", type: "digest" }, false],
+  [{ name: "expo-camera", type: "patch" }, false],
+  [{ name: "@expo/vector-icons", type: "patch" }, false],
+  [{ name: "react-native", type: "minor" }, false],
+  [{ name: "oxfmt", type: "minor" }, false],
+])("%o merges itself: %p", (update, automerge) => {
+  expect(decided(PRESET["packageRules"], update)).toMatchObject({
+    automerge,
+    additionalBranchPrefix: automerge ? "" : BY_HAND,
+  });
+});
 
 // The format check fails on any formatter release that writes a file another
 // way, until someone runs the formatter on the PR's branch and commits what it
@@ -85,8 +143,8 @@ const OWN = record(await Bun.file(new URL("../renovate.json", import.meta.url)).
 test.each(Object.keys(record(MANIFEST["optionalDependencies"])))(
   "%s moves in this repo alone, in a PR that never merges itself",
   (name) => {
-    expect(decided(PRESET["packageRules"], name)["enabled"]).toBe(false);
-    expect(decided(OWN["packageRules"], name)).toMatchObject({
+    expect(decided(PRESET["packageRules"], { name })["enabled"]).toBe(false);
+    expect(decided(OWN["packageRules"], { name })).toMatchObject({
       enabled: true,
       groupName: "bun-tools",
       automerge: false,
@@ -99,7 +157,7 @@ test.each(Object.keys(record(MANIFEST["optionalDependencies"])))(
 // likeliest wrong implementation drops the rule with the tool, and a release
 // that formats another way then stops the week's group.
 test("oxfmt still moves in a PR of its own for a repo that has not moved to bun-tools", () => {
-  expect(decided(PRESET["packageRules"], "oxfmt")).toMatchObject({
+  expect(decided(PRESET["packageRules"], { name: "oxfmt" })).toMatchObject({
     groupName: "oxfmt",
     automerge: false,
   });
