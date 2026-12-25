@@ -116,6 +116,7 @@ const DIFFERENT = [
   ["buffers of text", { label: Buffer.from("abc") }, { label: Buffer.from("ab") }, "At label:"],
   ["kinds, a list and a byte array", { label: [1, 2, 3] }, { label: BYTES }, "At label:"],
   ["byte arrays, one received twice", { a: BYTES, b: BYTES }, { a: BYTES, b: NONE }, "At b:"],
+  ["kinds of byte array", { of: new Uint8Array([1]) }, { of: new Uint16Array([1]) }, "At of:"],
   ["`ArrayBuffer`s", { of: BYTES.buffer }, { of: new Uint8Array([1, 2, 4]).buffer }, "At of:"],
   [
     "`SharedArrayBuffer`s",
@@ -289,14 +290,21 @@ describe("toMatchObject under the preload", () => {
     expect({ of: new Float64Array([Number.NaN]) }).toMatchObject({ of: new Float64Array([NaN]) });
     expect({ label: Buffer.from("a") }).toMatchObject({ label: new Uint8Array([97]) });
     expect({ label: BYTES.subarray(1) }).toMatchObject({ label: new Uint8Array([2, 3]) });
+    const sent = new ArrayBuffer(1);
+    const view = new DataView(sent);
+    structuredClone(sent, { transfer: [sent] });
+    expect({ sent, view }).toMatchObject({ sent, view });
   });
 
-  // `.not` leaves Bun's own out, which itself takes ten seconds for these. Kills a walk that lists the keys of bytes.
-  test("3 MB of expected bytes cost no more than reading them", () => {
-    const started = performance.now();
-    const held = (at: Date) => ({ content: Buffer.alloc(3_000_000), at });
-    expect(held(DAY)).not.toMatchObject(held(NEXT));
-    expect(performance.now() - started).toBeLessThan(1000);
+  // Listing the keys of 3 MB takes ten seconds. `.not` leaves Bun's own out, which does it too.
+  test("expected bytes are read and their keys are not listed", () => {
+    let walked = 0;
+    const content = Object.defineProperty(new Uint8Array([1]), "field", {
+      enumerable: true,
+      get: () => (walked += 1),
+    });
+    expect({ content, at: DAY }).not.toMatchObject({ content, at: NEXT });
+    expect(walked).toBe(0);
   });
 
   // Kills a walk that remembers only the values around the one it is at.
@@ -450,6 +458,8 @@ const cases = {
   "a difference under not": () => expect(plain).not.toMatchObject({ a: 2 }),
   "a number": () => expect(1).toMatchObject({}),
   "a number under not": () => expect(1).not.toMatchObject({}),
+  "null for bytes under not": () => expect(null).not.toMatchObject(new Uint8Array([1])),
+  "text for a pattern under not": () => expect("x").not.toMatchObject(/x/),
   "null under not": () => expect(null).not.toMatchObject({ at: new Date(1) }),
   "null for a pattern under not": () => expect({}).not.toMatchObject(null),
   "an error's other field": () => expect({ e: failed(1) }).toMatchObject({ e: failed(2) }),
@@ -567,7 +577,7 @@ describe("a consuming repo's suite", () => {
         expect(repaired.get(missed)).toContain(where);
         own.delete(missed);
       }
-      expect(own.size).toBe(32);
+      expect(own.size).toBe(34);
       for (const [name, said] of own) expect(repaired.get(name), name).toEndWith(said);
     },
     SPAWNED_CASE_MS,

@@ -49,11 +49,14 @@ const isMatcher = (value: unknown) =>
 
 const tagOf = (value: unknown) => Object.prototype.toString.call(value);
 
-/** What a byte array holds, or what lies in a buffer. */
+/** What a byte array holds, or what lies in a buffer. A buffer handed to another thread is empty here, and refuses a view. */
 function elementsOf(value: unknown): ArrayLike<number | bigint> | undefined {
-  if (types.isAnyArrayBuffer(value)) return new Uint8Array(value);
+  if (types.isAnyArrayBuffer(value)) return value.byteLength === 0 ? [] : new Uint8Array(value);
   if (types.isDataView(value)) {
-    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    const { buffer } = value;
+    return buffer.byteLength === 0
+      ? []
+      : new Uint8Array(buffer, value.byteOffset, value.byteLength);
   }
   return types.isTypedArray(value) ? value : undefined;
 }
@@ -172,9 +175,11 @@ function differenceHere({ received, expected, passedOver }: Place, walk: Walk) {
   if (isMatcher(expected)) {
     return passedOver && !walk.matches(received, expected) ? unlike(received, expected) : undefined;
   }
+  // Bun's own refuses a received value that is no object, also under `.not`.
+  if (!passedOver && !holdsFields(received)) return undefined;
   const same = sameContents(received, expected);
   if (same !== undefined) return same ? undefined : unlike(received, expected);
-  if (isMisread(expected) && (passedOver || holdsFields(received))) {
+  if (isMisread(expected)) {
     return failureOf(() => {
       expect(received).toEqual(expected);
     });

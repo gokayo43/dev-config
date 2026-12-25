@@ -58,11 +58,12 @@ names the field, as in `At lines[1].at:`.
 - `toEqual` tells errors apart by their name, not their class, so an error of a
   subclass that sets no `name` still matches one of its parent.
 - Two invalid dates differ, as they do under `toEqual`.
-- Bytes match bytes of the same kind, length and contents. A `Buffer` matches an
-  expected `Uint8Array`, and not the other way round, as with Bun's own. A
-  regular expression matches one of the same source and flags.
-- A field added to a typed array is not compared, nor remembered for a later
-  place, since each byte is a field too and listing those takes seconds.
+- Bytes match bytes of the same kind, length and contents, where a `Buffer` is of
+  the kind `Uint8Array`, and a regular expression matches one of the same source
+  and flags. Inside a map, set or error `toEqual` compares them, which refuses
+  two float arrays that hold `NaN`.
+- What Bun's own misses in a field added to a typed array, such as another date,
+  still passes. Each byte is a field too, and listing those takes seconds.
 - Its checks count towards `expect.assertions(n)`. A call counts as two where
   Bun's own counts as one, plus one for each date, error, map or set it compares,
   so `toMatchObject({ at: day })` counts as three. A `.not` that a difference of
