@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { dirname, join } from "node:path";
-import { readFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { lstatSync, readFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { constants as constants$1 } from "node:os";
 // bun-tools.ts
@@ -38,6 +38,7 @@ const PASSED_ON = [
 	"SIGUSR2"
 ];
 const WRONG_ARGUMENTS = 2;
+const SHARED_PACKAGE = 125;
 const CANNOT_RUN = 126;
 const NOT_INSTALLED = 127;
 /** Says `message` as this command's own and ends with `status`. */
@@ -83,11 +84,53 @@ function versionIn(manifest) {
 	if (!isObject(held) || !("version" in held) || typeof held.version !== "string") throw new Error(`${manifest} names no version`);
 	return held.version;
 }
+/** What keeps `fmt` from writing. */
+const READS = /* @__PURE__ */ new Set([
+	"-c",
+	"--check",
+	"-l",
+	"--list-different"
+]);
+/** Whether the command was asked to change files, which `fmt` does unless told otherwise. */
+function writes(command, args) {
+	if (command === "lint") return args.some((arg) => arg.startsWith("--fix"));
+	return command === "fmt" && !args.some((arg) => READS.has(arg) || arg.startsWith("--stdin-filepath"));
+}
+/**
+* The manifests below the working directory that git does not ignore, which are
+* those the tools go into, and that have a second name on the disk. An installer
+* hard-links a package to its store and so to every other install of it, and a
+* tool that writes one writes them all. The tools skip a folder of packages by
+* the name `node_modules` alone. Outside a repository none is known.
+*/
+function sharedManifests() {
+	const asked = spawnSync("git", [
+		"ls-files",
+		"-z",
+		"--cached",
+		"--others",
+		"--exclude-standard",
+		"--",
+		":(glob)**/package.json"
+	], {
+		encoding: "utf8",
+		maxBuffer: 1e400
+	});
+	if (asked.status !== 0) return [];
+	return asked.stdout.split("\0").filter((path) => {
+		const held = path === "" ? void 0 : lstatSync(path, { throwIfNoEntry: false });
+		return held?.isFile() === true && held.nlink > 1;
+	});
+}
 const [command = "", ...args] = process.argv.slice(2);
 const flags = COMMANDS.get(command);
 if (flags === void 0) {
 	const names = [...COMMANDS.keys()];
 	stop(`runs ${names.join(", ")} and nothing else\n\nusage: bun-tools <${names.join("|")}> [arguments]`, WRONG_ARGUMENTS);
+}
+if (writes(command, args)) {
+	const shared = sharedManifests();
+	if (shared.length > 0) stop(`nothing was written: ${String(shared.length)} installed package(s) here share their files with other installs, which a write would change too, the first at ${String(shared[0])}. Move that folder out of the repository, or have git ignore it.`, SHARED_PACKAGE);
 }
 const manifest = manifestOf(packageHere());
 const program = join(dirname(manifest), "bin", process.platform === "win32" ? "bun.exe" : "bun");

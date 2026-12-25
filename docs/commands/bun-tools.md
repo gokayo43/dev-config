@@ -48,13 +48,30 @@ stdin, the working directory and the exit status are the tool's own. `bun-tools`
 hands SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGALRM, SIGUSR1 and SIGUSR2 to the tool
 and waits for it to end. SIGKILL reaches no program, so after one the tool runs
 on by itself. A tool that a signal ends gives 128 and that signal's number.
-Three statuses are `bun-tools`' own:
+Four statuses are `bun-tools`' own:
 
 | Status | When                                                         |
 | ------ | ------------------------------------------------------------ |
 | 2      | the first argument is not `lint`, `fmt` or `check`           |
+| 125    | an installed package stands where a write would reach it     |
 | 126    | Bun's program is installed and does not start                |
 | 127    | the package that holds Bun for this machine is not installed |
+
+## What it does not write into
+
+bun hard-links the packages it installs to its own store, so one file on the
+disk is that package in every checkout on the machine. `lint` and `fmt` skip a
+folder named `node_modules` and what git ignores, and go into a set-aside
+`node_modules.old` like any other folder.
+
+Before a run that writes, which is `fmt` without `--check` or `-l` and `lint`
+with a `--fix` flag, `bun-tools` therefore asks git for every `package.json`
+below the working directory that is not ignored. Where one of them has a second
+hard link, it writes nothing, names the file and ends with 125. Move the folder
+out of the repository or add it to `.gitignore`.
+
+It does not see a package outside a git repository, a path above the working
+directory, or the packages `--with-node-modules` asks for.
 
 ## Where it differs from oxlint
 

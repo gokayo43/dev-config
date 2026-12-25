@@ -4,7 +4,7 @@
  * how the program ends.
  */
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, link, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { readConfig, record } from "../.github/actions/_lib/gate.ts";
@@ -127,6 +127,77 @@ test.each([
   }
   const ran = await run([BUN, COMMAND, "fmt", "--stdin-filepath", "a.ts"], repo.root, WIDE);
   expect(ran.out.trimEnd().split("\n")).toHaveLength(lines);
+});
+
+/* On 25 December 2026 a format run went into an install set aside as
+   `node_modules.old` and rewrote 43,121 files of bun's store, and with them
+   every other install on the machine. */
+describe("a package linked to an installer's store", () => {
+  const UGLY = "var   a = 'x'\nexport { a }\n";
+  const TIDY = 'var a = "x";\nexport { a };\n';
+
+  /** A repository whose own source is ugly, with one package linked below `folder`. */
+  async function holding(folder: string) {
+    await using making = new AsyncDisposableStack();
+    const store = making.use(await outside()).root;
+    const { root } = making.use(
+      await materialise({
+        ".gitignore": "/node_modules\n",
+        ".oxlintrc.json": '{ "rules": { "no-var": "error" } }',
+        "package.json": "{}\n",
+        "src/own.js": UGLY,
+      }),
+    );
+    await mkdir(join(root, folder, "held"), { recursive: true });
+    for (const [name, contents] of [
+      ["package.json", '{ "name":   "held" }'],
+      ["index.js", UGLY],
+    ] as const) {
+      await Bun.write(join(store, name), contents);
+      await link(join(store, name), join(root, folder, "held", name));
+    }
+    const read = async (path: string) => await Bun.file(path).text();
+    return owning(making, {
+      root,
+      own: async () => await read(join(root, "src/own.js")),
+      stored: async () => await read(join(store, "index.js")),
+    });
+  }
+
+  test.each([[["fmt"]], [["fmt", "src"]], [["lint", "--fix"]]])(
+    "%j writes nothing while git does not ignore it",
+    async (asked) => {
+      await using repo = await holding("node_modules.old");
+      const ran = await run([BUN, COMMAND, ...asked], repo.root);
+      expect(ran).toMatchObject({ status: 125, out: "" });
+      expect(ran.said).toContain("node_modules.old/held/package.json");
+      expect([await repo.own(), await repo.stored()]).toEqual([UGLY, UGLY]);
+    },
+  );
+
+  test("fmt writes the rest while git ignores it", async () => {
+    await using repo = await holding("node_modules");
+    expect((await run([BUN, COMMAND, "fmt"], repo.root)).status).toBe(0);
+    expect([await repo.own(), await repo.stored()]).toEqual([TIDY, UGLY]);
+  });
+
+  test.each([["--check"], ["-c"], ["--list-different"], ["-l"]])(
+    "fmt %s, which writes nothing, reads it",
+    async (flag) => {
+      await using repo = await holding("node_modules.old");
+      const ran = await run([BUN, COMMAND, "fmt", flag], repo.root);
+      expect(ran.status).toBe(1);
+      expect(ran.out + ran.said).toContain("node_modules.old/held/index.js");
+      expect(await repo.stored()).toBe(UGLY);
+    },
+  );
+});
+
+test("fmt writes where there is no repository", async () => {
+  await using folder = await outside();
+  await Bun.write(join(folder.root, "a.js"), "const   a = 'x'\n");
+  expect((await run([BUN, COMMAND, "fmt"], folder.root)).status).toBe(0);
+  expect(await Bun.file(join(folder.root, "a.js")).text()).toBe('const a = "x";\n');
 });
 
 test.each([["run"], ["install"], ["--version"], [""]])("refuses %p", async (asked) => {
