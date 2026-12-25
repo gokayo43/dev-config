@@ -63,9 +63,10 @@ async function docker(args, program) {
 }
 /**
 * What is said when a later pull may go well: the registry refuses an address that asks too often, and GitHub's machines
-* share theirs with strangers, or it could not be reached. An image that is not there is said in other words.
+* share theirs with strangers, or it could not be reached. Docker 29 leaves the code `toomanyrequests` out and repeats
+* the registry's own words. An image that is not there is said in other words.
 */
-const PASSES = /toomanyrequests|rate exceeded|too many requests|\b50[0234]\b|timeout|timed out|connection re(?:set|fused)|\bEOF\b/i;
+const PASSES = /toomanyrequests|(?:rate|limit) exceeded|pull rate limit|too many requests|no such host|network is unreachable|\b50[0234]\b|timeout|timed out|connection re(?:set|fused)|\bEOF\b/i;
 /** Milliseconds before each further pull, some two minutes in all. */
 const PAUSES = [
 	3e3,
@@ -74,36 +75,65 @@ const PAUSES = [
 	4e4,
 	6e4
 ];
-async function pull(image, pauses) {
-	try {
+/** An official image of Docker Hub by its digest, under any of the names {@link placesOf} answers. */
+const OFFICIAL = /^(?:(?:docker\.io|public\.ecr\.aws\/docker|mirror\.gcr\.io)\/library\/)?([a-z0-9._-]+(?::[\w.-]+)?@sha256:[0-9a-f]{64})$/;
+/**
+* The names `image` may be pulled by, the caller's own first. Amazon and Google keep copies of Docker Hub's official
+* images, and a digest names the same bytes at each. By a tag alone a copy may be behind, so such an image has one name.
+*/
+function placesOf(image) {
+	const name = OFFICIAL.exec(image)?.[1];
+	if (name === void 0) return [image];
+	const all = [
+		"docker.io",
+		"public.ecr.aws/docker",
+		"mirror.gcr.io"
+	].map((place) => `${place}/library/${name}`);
+	const own = image === name ? all[0] : image;
+	return [image, ...all.filter((place) => place !== own)];
+}
+/** Pulls an image from the first of `places` that gives it, and answers which; only the first can say that there is none. */
+async function pull(places, pauses) {
+	let refusal;
+	for (const [index, place] of places.entries()) try {
 		await docker([
 			"pull",
 			"--quiet",
-			image
+			place
 		]);
+		return place;
 	} catch (error) {
-		const [pause, ...later] = pauses;
-		if (pause === void 0 || !(error instanceof Error) || !PASSES.test(error.message)) throw error;
-		const wait = pause * (.5 + Math.random());
-		process.stderr.write(`${error.message}\nPulling it again in ${Math.round(wait / 1e3)} s\n`);
-		await setTimeout$1(wait);
-		await pull(image, later);
+		if (!(error instanceof Error)) throw error;
+		if (index === 0) {
+			if (!PASSES.test(error.message)) throw error;
+			refusal = error;
+		}
+		const next = places[index + 1];
+		process.stderr.write(`${place}: ${error.message}\n${next === void 0 ? "" : `Pulling ${next}\n`}`);
 	}
+	const [pause, ...later] = pauses;
+	if (pause === void 0) throw refusal;
+	const wait = pause * (.5 + Math.random());
+	process.stderr.write(`Pulling it again in ${Math.round(wait / 1e3)} s\n`);
+	await setTimeout$1(wait);
+	return await pull(places, later);
 }
 /** What `docker image inspect` answers in `format`, the image pulled first where this machine does not have it. */
 async function inspectedImage(image, format, pauses = PAUSES) {
-	const inspect = [
+	const inspect = (name) => [
 		"image",
 		"inspect",
 		"--format",
 		format,
-		image
+		name
 	];
-	const held = await dockerAnswer(inspect);
-	if (held.code === 0) return held.stdout;
+	const places = placesOf(image);
+	for (const place of places) {
+		const held = await dockerAnswer(inspect(place));
+		if (held.code === 0) return held.stdout;
+	}
 	process.stderr.write(`Pulling ${image}, which this machine does not have yet\n`);
-	await pull(image, pauses);
-	return await docker(inspect);
+	return await docker(inspect(await pull(places, pauses)));
 }
 // run-folder.ts
 /**

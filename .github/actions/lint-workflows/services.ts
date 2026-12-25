@@ -112,8 +112,8 @@ export function volumesFromInspect(output: string): string[] {
 
 /**
  * The runner's own Docker, which is the one that will create the service. An
- * image it does not hold yet is pulled, which is the pull the job running the
- * service would otherwise make on the same runner.
+ * image it does not hold yet is pulled, from another registry that holds the
+ * same digest where its own refuses. The job that runs the service asks only its own.
  */
 export const dockerVolumes: VolumesOf = async (image) =>
   volumesFromInspect(await inspectedImage(image, "{{json .Config.Volumes}}"));
