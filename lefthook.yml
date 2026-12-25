@@ -28,4 +28,4 @@ pre-commit:
       # It scans the index, not the working tree: a key that reaches a
       # commit is already burned, and a working-tree scan would fail over files
       # that were never going anywhere.
-      run: ./staged-secrets.sh
+      run: ./secret-scan.sh

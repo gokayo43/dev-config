@@ -2238,14 +2238,27 @@ pre-commit:
       run: bunx --no-install staged-secrets
 ```
 
-[`staged-secrets`](staged-secrets.sh) is `gitleaks git --staged --redact
---no-banner .` with the git settings that can blind it held at their defaults.
-gitleaks reads what `git diff` prints, and where a machine or a checkout sets
-`color.ui = always`, it finds nothing to scan and passes. An attribute that
-hides a file's lines from a diff does the same, so the command reads no
-`.gitattributes` either, and scans a file the repo marks `-diff`. One file is
-out of its reach, `.git/info/attributes`. A repository on Node writes `npx
---no-install staged-secrets`.
+A repository on Node writes `npx --no-install staged-secrets`. The repo contract
+takes those two lines as they stand, with no `skip`, `glob` or other condition.
+
+[`staged-secrets`](secret-scan.sh) is `gitleaks git --staged --redact
+--no-banner .` with an answer that can be relied on. gitleaks reads what `git
+diff` prints, and by itself it passes a key where git colours its output, where
+an attribute hides a file's lines, and where git writes anything at all to
+stderr, such as the warning that `core.fsyncObjectFiles` is deprecated. The
+command holds the settings that change what git prints, and ends with 2 and the
+reason where the scan did not finish or read nothing of the lines that were
+added. The cure is then to remove the setting it names. It needs git 2.41 or
+newer.
+
+It reads a file with a NUL byte in it, and one the repository's own
+`.gitattributes` marks `-diff`. A `.git/info/attributes` that sets how files are
+diffed stops it, since git has no way to leave that file unread. It finds
+nothing in UTF-16 text, in a compressed or encrypted file, or in a file gitleaks'
+own rules skip by its path, such as an image, a PDF or npm's and pnpm's lock
+files. Whatever
+`.gitleaksignore`, a `.gitleaks.toml` or a `gitleaks:allow` comment lets through
+stays let through.
 
 `--staged` scans the index rather than the working tree, which is the whole
 point: every one of these repos keeps a real `.env` gitignored in its working
@@ -2649,6 +2662,12 @@ even though pushing it had already burned the key. A full-history scan costs
 about a second on repos this size. Since the checkout belongs to the caller and
 the scan does not, the action asks git whether the clone is shallow and fails
 with that instruction rather than scanning one commit and reporting nothing.
+
+The action scans through the script behind [`staged-secrets`](#secret-scanning),
+so a warning from git or a `.gitattributes` that marks files `-diff` fails the
+step or changes nothing, where gitleaks alone would report no leaks. What a
+merge commit adds beyond its parents is not read, since `git log` shows no diff
+for a merge. The commit hook reads it.
 
 `working-directory` defaults to the checkout, which is the whole story for a
 repo gating itself. A caller that generates a tree and then gates it — the

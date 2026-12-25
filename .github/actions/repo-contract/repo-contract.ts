@@ -387,6 +387,40 @@ const LOCAL_CONFIGS = ["", ".", ".config/"].flatMap((dir) =>
 
 const READ_ALONE = "the gate reads lefthook.yml alone, so the hooks have to be in it";
 
+/** The scan of the index as a hook may call it: installed under bun, under npm, and in the repo that ships it. */
+const STAGED_SCANS = new Set([
+  "bunx --no-install staged-secrets",
+  "npx --no-install staged-secrets",
+  "./secret-scan.sh",
+]);
+
+/** The keys of a hook, a group or a command under which lefthook may pass over it, or run it in another environment. */
+const CONDITIONS = [
+  "skip",
+  "only",
+  "glob",
+  "files",
+  "file_types",
+  "exclude",
+  "exclude_tags",
+  "root",
+  "env",
+];
+
+function scansIndex(node: ConfigObject): boolean {
+  if (CONDITIONS.some((key) => key in node)) return false;
+  const { run, jobs, commands } = node;
+  const held = [
+    ...(isList(jobs) ? jobs : []),
+    ...Object.values(record(commands)),
+    ...("group" in node ? [node["group"]] : []),
+  ];
+  return (
+    (typeof run === "string" && STAGED_SCANS.has(run.trim())) ||
+    held.some((each) => scansIndex(record(each)))
+  );
+}
+
 async function checkLefthook(root: string): Promise<Problem[]> {
   const lefthook = await readConfig(root, "lefthook.yml", "YAML");
   if (lefthook.contents === undefined) return [...lefthook.problems];
@@ -394,11 +428,11 @@ async function checkLefthook(root: string): Promise<Problem[]> {
   const hooks = lefthook.contents;
   const problems: Problem[] = [];
 
-  if (!hookRuns(hooks, "pre-commit").some((run) => run.includes("staged-secrets"))) {
+  if (!scansIndex(record(hooks["pre-commit"]))) {
     problems.push({
       file: "lefthook.yml",
       message:
-        "pre-commit must scan the index with `bunx --no-install staged-secrets` — a key that reaches a commit is already burned, and `gitleaks git --staged` alone reads nothing where git is set to colour its output",
+        "pre-commit must scan the index with a command whose `run` is `bunx --no-install staged-secrets` (`npx` on Node) and nothing more, under no `skip`, `only`, `glob` or other condition — a key that reaches a commit is already burned, and `gitleaks git --staged` alone passes where git warns or colours its output",
     });
   }
 
