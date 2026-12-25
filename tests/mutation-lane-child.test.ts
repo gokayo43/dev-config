@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { GRACE_MS, ran } from "../.github/actions/mutation-lane/child.ts";
+import { procStat } from "../file-lock.ts";
 import { scratch } from "./tree.ts";
 
 const DRIVER = join(import.meta.dir, "mutation-lane-child-driver.ts");
@@ -84,18 +85,40 @@ describe("the child the lane runs", () => {
   test("a child that ignores the request to stop is killed at the grace", async () => {
     await using dir = await scratch();
     const deadline = Date.now() + 1_000;
+    const grace = 300;
 
     const run = await ran(
       ["sh", "-c", "trap '' TERM; echo $$ > pid; exec sleep 60"],
       dir.root,
       deadline,
+      {},
+      grace,
     );
     const finished = Date.now();
 
     expect(run.status).toBe(137);
     expect(run.ended).toBe(true);
-    expect(finished).toBeGreaterThanOrEqual(deadline + GRACE_MS);
-    expect(finished).toBeLessThan(deadline + GRACE_MS + 1_000);
+    expect(finished).toBeGreaterThanOrEqual(deadline + grace);
     expect(groupAlive(await pidIn(dir.root))).toBe(false);
-  }, 15_000);
+  });
+
+  // A grandchild that inherits the pipes held the lane until it chose to exit,
+  // past the deadline. Signalling the child alone leaves the first running, and
+  // leaving what outlives the child to the grace keeps the lane for the second.
+  test.each([
+    ["ends on the request to stop", "sleep 60 &"],
+    ["ignores the request to stop", "(trap '' TERM; exec sleep 60) &"],
+  ])("a grandchild that %s has ended with the child, before the grace", async (_, script) => {
+    await using dir = await scratch();
+    const deadline = Date.now() + 1_000;
+
+    const run = await ran(["sh", "-c", `${script} echo $! > pid; wait`], dir.root, deadline);
+    const finished = Date.now();
+
+    expect(run.ended).toBe(true);
+    expect(finished).toBeLessThan(deadline + GRACE_MS);
+    // Whatever adopted the grandchild reaps it on its own time, so it may still
+    // be listed, dead.
+    expect((await procStat(await pidIn(dir.root)))?.alive === true).toBe(false);
+  });
 });

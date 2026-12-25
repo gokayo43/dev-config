@@ -1,14 +1,14 @@
 import { symlink } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { Verdict } from "../.github/actions/_lib/gate.ts";
+import { plainly, type Verdict } from "../.github/actions/_lib/gate.ts";
 import {
   type Input,
   mutationLane,
   RUN_DEADLINE_MS,
   UNFINISHED,
 } from "../.github/actions/mutation-lane/mutation-lane.ts";
-import { type Fixture, git, history, owning, type Tree } from "./tree.ts";
+import { type Fixture, history, owning, type Tree } from "./tree.ts";
 
 /**
  * Stryker resolves its runner plugin, and `bun test` its own imports, out of
@@ -104,8 +104,6 @@ interface Run {
   readonly tests?: string;
   /** Whether the fixture has the install a repo running this lane declares. */
   readonly installed?: boolean;
-  /** Settings written into the checkout's own config, the way a developer's `~/.gitconfig` would arrive. */
-  readonly configured?: readonly (readonly [string, string])[];
   /** What the repo passes as `mutation-case-timeout`. */
   readonly caseTimeout?: string;
   /** How long the whole lane may run, in milliseconds. */
@@ -133,13 +131,60 @@ export async function lane(trees: readonly Tree[], run: Run = {}): Promise<Verdi
 /** The same run, with the checkout it worked in — for a case about what it left there. */
 export async function laneIn(
   trees: readonly Tree[],
-  { installed = true, configured = [], ...given }: Run = {},
+  { installed = true, ...given }: Run = {},
 ): Promise<{ verdict: Verdict } & Fixture> {
   await using making = new AsyncDisposableStack();
   const { root } = making.use(await history(...trees));
   if (installed) await symlink(NODE_MODULES, join(root, "node_modules"));
-  for (const [name, value] of configured) await git(root, ["config", "--local", name, value]);
   return owning(making, { verdict: await mutationLane(laneInput(root, given)), root });
+}
+
+/** The action's own program, which reads its inputs from the environment `action.yml` sets. */
+const ENTRY = join(import.meta.dir, "../.github/actions/mutation-lane/mutation-lane.main.ts");
+
+/** What a run of the action's own program wrote, line by line, and how it ended. */
+interface Started {
+  readonly said: readonly string[];
+  readonly warned: string;
+  readonly status: number;
+}
+
+/**
+ * The lane as the action starts it: in `root`, in a process of its own, with
+ * every input empty but those given. For a case about what a process inherits,
+ * its umask, its PATH and its temp dir, which set here would be set for every
+ * other case of this run too.
+ */
+export async function started(
+  root: string,
+  environment: Readonly<Record<string, string>> = {},
+  umask = "022",
+): Promise<Started> {
+  const run = Bun.spawn(
+    ["sh", "-c", `umask ${umask} && exec "$0" --no-env-file "$1"`, process.execPath, ENTRY],
+    {
+      cwd: root,
+      env: {
+        ...plainly(process.env),
+        INPUT_WORKING_DIRECTORY: ".",
+        INPUT_BASE_REF: "",
+        INPUT_BEFORE: "",
+        INPUT_MUTATION_FLOOR: "",
+        INPUT_MUTATION_TESTS: "",
+        INPUT_MUTATION_CASE_TIMEOUT: "",
+        INPUT_STEP_SUMMARY: "",
+        ...environment,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const [out, warned, status] = await Promise.all([
+    new Response(run.stdout).text(),
+    new Response(run.stderr).text(),
+    run.exited,
+  ]);
+  return { said: out.trimEnd().split("\n"), warned, status };
 }
 
 /**

@@ -25,10 +25,31 @@ import { dirname, join } from "node:path";
 
 import { byCodeUnit, isObject, plural, type Problem } from "../_lib/gate.ts";
 
+/** What a package of the run declares in `engines.node`. */
 interface Declared {
   readonly name: string;
   readonly version: string;
   readonly node: string;
+}
+
+/** The machine as a run that exited without a report met it. */
+export interface Machine {
+  /** The `node` on `PATH` and what it answered when asked its version, or `null` where there is none. */
+  readonly node: {
+    readonly path: string;
+    readonly version: string;
+    readonly status: number;
+  } | null;
+  /** Every declaration among the packages the run loads. */
+  readonly declared: readonly Declared[];
+  /** The run's temp dir and every directory above it, from the temp dir up. */
+  readonly directories: readonly {
+    readonly path: string;
+    readonly uid: number;
+    readonly mode: number;
+  }[];
+  /** The user the run belongs to. */
+  readonly uid: number;
 }
 
 /**
@@ -88,34 +109,24 @@ async function versionOf(node: string): Promise<{ version: string; status: numbe
   return { version: out.trim(), status };
 }
 
-/**
- * Why the machine's `node` cannot run Stryker for the repo at `root`, or nothing
- * when it can. `node` is the binary the run would start, as `Bun.which` finds it
- * on `PATH`, and `null` where there is none.
- */
-async function nodeProblem(
-  root: string,
-  packages: readonly string[],
-  node: string | null,
-): Promise<Problem | undefined> {
+/** Why the machine's `node` cannot run Stryker, or nothing when it can. */
+function nodeProblem({ node, declared: declarations }: Machine): Problem | undefined {
   if (node === null) {
     return {
       message:
         "install Node.js on this machine: Stryker runs under the `node` on PATH, not under Bun, and there is none",
     };
   }
-  const { version, status } = await versionOf(node);
+  const { path, version, status } = node;
   if (status !== 0) {
     return {
-      message: `install a Node.js on this machine that runs: Stryker runs under the \`node\` on PATH, ${node}, and asked its version it exited ${status}`,
+      message: `install a Node.js on this machine that runs: Stryker runs under the \`node\` on PATH, ${path}, and asked its version it exited ${status}`,
     };
   }
-  const refused = (await declared(root, packages)).filter(
-    ({ node: range }) => !Bun.semver.satisfies(version, range),
-  );
+  const refused = declarations.filter(({ node: range }) => !Bun.semver.satisfies(version, range));
   if (refused.length === 0) return undefined;
   return {
-    message: `install a Node.js on this machine that every package the mutation run loads accepts: Stryker runs under the \`node\` on PATH, ${node}, which is ${version}, and ${byRange(refused)}`,
+    message: `install a Node.js on this machine that every package the mutation run loads accepts: Stryker runs under the \`node\` on PATH, ${path}, which is ${version}, and ${byRange(refused)}`,
   };
 }
 
@@ -133,38 +144,29 @@ function octal(mode: number): string {
  * without the sticky bit. Its check stops at the first such directory; this
  * names them all, so one fix on the machine is the whole fix.
  */
-async function tempProblems(temp: string): Promise<Problem[]> {
-  const { uid } = userInfo();
-  const problems: Problem[] = [];
-  for (let folder = await realpath(temp); ; folder = dirname(folder)) {
-    const found = await stat(folder);
-    const shared = (found.mode & 0o022) !== 0 && (found.mode & 0o1000) === 0;
-    if (found.uid !== uid && found.uid !== 0) {
-      problems.push({
-        message: `point TMPDIR at a directory only this user (uid ${uid}) and root own, all the way up: the mutation run's temp dir is under ${folder}, which uid ${found.uid} owns and could replace, and Stryker's Bun runner refuses to run a script from below it`,
-      });
-    } else if (shared) {
-      problems.push({
-        message: `take group and other write off ${folder} (\`chmod go-w\`), or give it the sticky bit (\`chmod +t\`): it is mode ${octal(found.mode)}, the mutation run's temp dir is under it, and Stryker's Bun runner refuses to run a script from below a directory another user could replace an entry of`,
-      });
+function tempProblems({ directories, uid }: Machine): Problem[] {
+  return directories.flatMap(({ path, uid: owner, mode }) => {
+    if (owner !== uid && owner !== 0) {
+      return {
+        message: `point TMPDIR at a directory only this user (uid ${uid}) and root own, all the way up: the mutation run's temp dir is under ${path}, which uid ${owner} owns and could replace, and Stryker's Bun runner refuses to run a script from below it`,
+      };
     }
-    if (folder === dirname(folder)) return problems;
-  }
+    if ((mode & 0o022) !== 0 && (mode & 0o1000) === 0) {
+      return {
+        message: `take group and other write off ${path} (\`chmod go-w\`), or give it the sticky bit (\`chmod +t\`): it is mode ${octal(mode)}, the mutation run's temp dir is under it, and Stryker's Bun runner refuses to run a script from below a directory another user could replace an entry of`,
+      };
+    }
+    return [];
+  });
 }
 
 /**
- * What this machine lacks of what Stryker needs for the repo at `root` with
- * `temp` as its temp dir, each named as a likely cause of a run's exit: none of
- * these is something the repo can change.
+ * What `machine` lacks of what Stryker needs, each named as a likely cause of a
+ * run's exit: none of these is something the repo can change.
  */
-export async function machineProblems(
-  root: string,
-  packages: readonly string[],
-  node: string | null,
-  temp: string,
-): Promise<Problem[]> {
-  const runtime = await nodeProblem(root, packages, node);
-  return [...(runtime === undefined ? [] : [runtime]), ...(await tempProblems(temp))].map(
+export function lacking(machine: Machine): Problem[] {
+  const runtime = nodeProblem(machine);
+  return [...(runtime === undefined ? [] : [runtime]), ...tempProblems(machine)].map(
     ({ message }) => ({
       message: `${message}. This is what this machine lacks, and a likely cause of the run's exit, not a certain one`,
     }),
@@ -189,4 +191,29 @@ function byRange(refused: readonly Declared[]): string {
       return `${first}${more} \`${range}\``;
     })
     .join("; ");
+}
+
+/**
+ * This machine, for a run of `packages` in the repo at `root` with `temp` as its
+ * temp dir. `node` is the binary the run would start, as `Bun.which` finds it on
+ * `PATH`, and `null` where there is none.
+ */
+export async function machineAt(
+  root: string,
+  packages: readonly string[],
+  node: string | null,
+  temp: string,
+): Promise<Machine> {
+  const directories: { path: string; uid: number; mode: number }[] = [];
+  for (let path = await realpath(temp); ; path = dirname(path)) {
+    const { uid, mode } = await stat(path);
+    directories.push({ path, uid, mode });
+    if (path === dirname(path)) break;
+  }
+  return {
+    node: node === null ? null : { path: node, ...(await versionOf(node)) },
+    declared: await declared(root, packages),
+    directories,
+    uid: userInfo().uid,
+  };
 }
