@@ -44,6 +44,13 @@ function html(body: string): string {
 const LATE = 400;
 
 /**
+ * How long after it starts the page that never loads overflows, in ms: past the
+ * 500ms a loaded document goes quiet in, and long before the 5s a document that
+ * never loads is waited out.
+ */
+const NEVER_QUIET = 1_000;
+
+/**
  * How long after its own `load` event the late page lays its overflow out, in ms
  * — the delay the gap was reported at (dev-config#113's review): past every
  * frame a flush could wait for, and inside the window a document goes quiet in.
@@ -76,15 +83,14 @@ const LATE_SHIFT = 300;
 
 /**
  * How long after the user acts on a page it has been shown the slow pages
- * move, in ms: past the 500ms in which a shift is still theirs, with room for
- * the runner's own delay in telling the page an action has returned.
+ * move, in ms: past the 500ms in which a shift is still theirs.
  */
 export const LONG_AFTER = 900;
 
 /**
- * How long after it has loaded and painted the late form's field arrives, in
- * ms: long after its banner has moved the content, so an action waiting for
- * the field is waiting while the page moves.
+ * How long after a late field's clock starts it arrives, in ms: after the
+ * page has moved its content, so an action waiting for the field is waiting
+ * while the page moves.
  */
 const LATE_FIELD = 1_200;
 
@@ -102,6 +108,9 @@ const LATE_CONTROLS = `for (const [tag, id] of [["input", "field"], ["select", "
 
 /** A script that adds a `BLOCK`-high element above the content. */
 const PUSH = `const b = document.createElement("div"); b.id = "banner"; b.style.height = "${BLOCK}px"; document.body.prepend(b);`;
+
+/** A script that adds an element reaching past the right edge. */
+const WIDEN = `const d = document.createElement("div"); d.style.cssText = "width:${TOO_WIDE}px;height:10px"; document.body.append(d);`;
 
 /**
  * A promise that settles once the document has painted its content. Content
@@ -150,21 +159,15 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
       // allowlist name a third-party embed rather than the page carrying it.
       "/embedded": { type: "text/html", body: html(`<script src="/embed.js"></script>`) },
       "/embed.js": { type: "text/javascript", body: `console.error("the embed is unhappy")` },
-      // Overflow that appears after the document has loaded and without a
-      // navigation: an SPA route change, or anything that renders on the client.
-      "/late": {
-        type: "text/html",
-        body: html(
-          `<script>setTimeout(() => { const d = document.createElement("div"); d.style.cssText = "width:${TOO_WIDE}px;height:10px"; document.body.append(d); }, 50)</script>`,
-        ),
-      },
-      // Overflow laid out on a timer started by the page's own `load` event.
-      // Nothing has measured it when `goto` resolves, so a spec that navigates
-      // on that instant destroys the document before the layout it would fail on.
+      // Overflow laid out on a timer started by the page's own `load` event, on
+      // the visit its address names with `on`: a call that comes back to the page
+      // finds it clean, or finds it breaking for the first time. Nothing has
+      // measured it when `goto` resolves, so a spec that leaves on that instant
+      // destroys the document before the layout it would fail on.
       "/after-load": {
         type: "text/html",
         body: html(
-          `<script>addEventListener("load", () => setTimeout(() => { const d = document.createElement("div"); d.style.cssText = "width:${TOO_WIDE}px;height:10px"; document.body.append(d); }, ${AFTER_LOAD}))</script>`,
+          `<script>const visit = Number(sessionStorage.getItem(location.search)) + 1; sessionStorage.setItem(location.search, visit); if (visit === Number(new URLSearchParams(location.search).get("on"))) addEventListener("load", () => setTimeout(() => { ${WIDEN} }, ${AFTER_LOAD}))</script>`,
         ),
       },
       // Our own console error, wearing the vendor's name. `sourceURL` is a
@@ -205,8 +208,22 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
           `<div id="wide" style="width:${TOO_WIDE}px;height:10px"></div><script>document.getElementById("wide").className = String.fromCharCode(27) + "[31m" + String.fromCharCode(10) + "::error title=x::y";</script>`,
         ),
       },
-      // Overflow that arrives with the bytes of a subresource.
-      "/late-image": { type: "text/html", body: html(`<img id="slow" src="/slow.svg" alt="">`) },
+      // A page whose `load` never comes, since its image never answers, and which
+      // overflows once a page that had loaded would have gone quiet.
+      "/never-loads": {
+        type: "text/html",
+        body: html(
+          `<img src="/never" alt=""><script>setTimeout(() => { ${WIDEN} }, ${NEVER_QUIET})</script>`,
+        ),
+      },
+      // Overflow that arrives with the bytes of an image asked for after `load`,
+      // when nothing in the document changes and no `load` of its own is to come.
+      "/late-image": {
+        type: "text/html",
+        body: html(
+          `<img id="slow" alt=""><script>addEventListener("load", () => { document.getElementById("slow").src = "/slow.svg"; })</script>`,
+        ),
+      },
       // A popup onto a page that breaks nothing, so a run that records it is
       // graded on its videos and not on a violation.
       "/opens-clean": {
@@ -257,12 +274,6 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
           `<script>console.error("the popup is unhappy"); setTimeout(() => window.close(), ${BEFORE_QUIET})</script>`,
         ),
       },
-      // Two page names, one a prefix of the other: what an unanchored pattern
-      // cannot tell apart.
-      "/cleanish": {
-        type: "text/html",
-        body: html(`<script>console.error("the almost-clean page is unhappy")</script>`),
-      },
       // Each popup has its error written into it by its opener before Playwright
       // has finished reporting the popup, which is the moment a listener on the
       // page is too late for (dev-config#144).
@@ -296,14 +307,6 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
           `<button id="open">open</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("open").addEventListener("click", async () => { await asked("GET"); ${PUSH} });</script>`,
         ),
       },
-      // The list read again after the save is what the save changed. What the
-      // page reads after that is its own.
-      "/read-on": {
-        type: "text/html",
-        body: html(
-          `<button id="save">save</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("save").addEventListener("click", async () => { await asked("POST"); await asked("GET"); await asked("GET"); ${PUSH} });</script>`,
-        ),
-      },
       // The page writes on its own, a visit it counts say, behind an input event
       // of its own, and is answered long before the field the test waits for.
       "/writes-by-itself": {
@@ -319,19 +322,18 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
           `<button id="save">save</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("save").addEventListener("click", async () => { await asked("POST", "/leads-on"); await asked("GET"); ${PUSH} });</script>`,
         ),
       },
-      // The page goes on writing by itself after the save, as one that says it is
-      // still open does, and moves long after the save was answered.
-      "/writes-on": {
-        type: "text/html",
-        body: html(
-          `<button id="save">save</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("save").addEventListener("click", async () => { await asked("POST", "/at-once"); setInterval(() => asked("POST", "/at-once"), 300); setTimeout(() => { ${PUSH} }, ${LONG_AFTER * 2}); });</script>`,
-        ),
-      },
       // The save was answered at once, and long before the page moves.
       "/saved-at-once": {
         type: "text/html",
         body: html(
           `<button id="save">save</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("save").addEventListener("click", async () => { await asked("POST", "/at-once"); setTimeout(() => { ${PUSH} }, ${LONG_AFTER}); });</script>`,
+        ),
+      },
+      // The save fails, and long after it did the page moves.
+      "/save-fails": {
+        type: "text/html",
+        body: html(
+          `<button id="save">save</button>${CONTENT}<script>${ASKS_LATE} document.getElementById("save").addEventListener("click", async () => { await asked("POST").catch(() => {}); setTimeout(() => { ${PUSH} }, ${LONG_AFTER * 2}); });</script>`,
         ),
       },
       // A page that says of a shift what no document of the sweep's says.
@@ -356,13 +358,6 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
           `<style>button, input, select, textarea { display: block }</style><div id="panel"></div><button id="open">open</button><input id="field" aria-label="field"><select id="pick" aria-label="pick"><option>a</option><option>b</option></select><input id="file" type="file" aria-label="file"><textarea id="grow" aria-label="grow" rows="1"></textarea>${CONTENT}<script>const line = (text) => { const d = document.createElement("p"); d.textContent = text; document.getElementById("panel").append(d); }; document.getElementById("open").addEventListener("click", () => line("opened")); document.getElementById("field").addEventListener("input", () => line("filled")); document.getElementById("pick").addEventListener("change", () => line("picked")); document.getElementById("file").addEventListener("change", () => line("attached")); document.getElementById("grow").addEventListener("input", (e) => { e.target.style.height = e.target.scrollHeight + "px"; });</script>`,
         ),
       },
-      // The line a filled field asks for arrives after the action's half-second.
-      "/slow-fill": {
-        type: "text/html",
-        body: html(
-          `<input id="field" aria-label="field">${CONTENT}<script>const shown = ${SHOWN}; document.getElementById("field").addEventListener("input", () => shown.then(() => setTimeout(() => { ${PUSH} }, ${LONG_AFTER})))</script>`,
-        ),
-      },
       // The page dispatches the event a filled field would, with nobody acting.
       "/self-input": {
         type: "text/html",
@@ -378,13 +373,15 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
           `<script>window.__invariantSweep = () => {};</script><div id="wide" style="width:${TOO_WIDE}px;height:10px"></div>`,
         ),
       },
-      // A field there from the start, a banner that moves the content well
-      // after a fill of that field has returned, and a second field arriving
-      // after the banner.
+      // A field there from the start, and once the spec calls `later`, a banner
+      // that moves the content past the half-second of whatever has returned by
+      // then, and a second field after the banner. The spec calls rather than the
+      // page's own clock, because on a starved machine the word that an action
+      // has returned came more than 400ms late.
       "/late-form": {
         type: "text/html",
         body: html(
-          `<input id="now" aria-label="now">${CONTENT}<script>${SHOWN}.then(() => { setTimeout(() => { ${PUSH} }, ${LONG_AFTER}); setTimeout(() => { ${LATE_CONTROLS} }, ${LATE_FIELD}); })</script>`,
+          `<input id="now" aria-label="now">${CONTENT}<script>const shown = ${SHOWN}; const later = () => shown.then(() => { setTimeout(() => { ${PUSH} }, ${LONG_AFTER}); setTimeout(() => { ${LATE_CONTROLS} }, ${LATE_FIELD}); });</script>`,
         ),
       },
       // The page dispatches an `input` event of its own and moves its content,
@@ -489,8 +486,13 @@ export function serving(): Serving {
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    async fetch(request) {
+    async fetch(request, listening) {
       const path = new URL(request.url).pathname;
+      if (path === "/never") {
+        // Bun ends a request nothing has answered after 10s, which is an answer.
+        listening.timeout(request, 0);
+        return await new Promise<Response>(() => {});
+      }
       if (path === "/sandboxed") {
         // A policy that sandboxes the document without allowing scripts.
         return new Response(html(`<p>nothing runs here</p>`), {
@@ -562,13 +564,12 @@ export function serving(): Serving {
 
 /** How one spec came out, as the reporter said it. */
 export interface Outcome {
+  /** Whether the case passed, whichever of the two its spec expected. */
   readonly ok: boolean;
   /** Everything the run wrote about why it failed, joined — what a diagnostic is asserted against. */
   readonly said: string;
   /** What each departure the case measured asked the page's timer to sleep, in ms, in the order it left: what a drain cost, as the drain asked for it. */
   readonly asked: readonly number[];
-  /** Whether each run of the case passed, one entry per repetition the run asked for. */
-  readonly verdicts: readonly boolean[];
   /** Every video the case left under the run's output directory. */
   readonly videos: readonly Video[];
 }
@@ -667,11 +668,6 @@ function askedBy(spec: ConfigObject): number[] {
     .map((annotation) => Number(annotation["description"]));
 }
 
-/** Whether each repetition of one spec came out as expected, which is how the reporter says it passed. */
-function verdictsOf(spec: ConfigObject): boolean[] {
-  return listAt(spec, "tests").map((each) => each["status"] === "expected");
-}
-
 /** The options a config's `use` block or a spec's `test.use` may set. */
 export type Use = Partial<PlaywrightTestOptions & PlaywrightWorkerOptions & InvariantSweep>;
 
@@ -682,15 +678,14 @@ export type Use = Partial<PlaywrightTestOptions & PlaywrightWorkerOptions & Inva
  */
 const ARRIVES_WITHIN = 15_000;
 
-/** The fixture's config, with whatever a case adds to its `use` block, run `repeatEach` times. */
-function configWith(use: Use, repeatEach: number): string {
+/** The fixture's config, with whatever a case adds to its `use` block. */
+function configWith(use: Use): string {
   return `import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: ".",
   testMatch: "*.spec.ts",
   workers: 4,
-  repeatEach: ${repeatEach},
   expect: { timeout: ${ARRIVES_WITHIN} },
   use: {
     baseURL: process.env.SWEEP_ORIGIN,
@@ -702,13 +697,12 @@ export default defineConfig({
 }
 
 /**
- * What a run sets beyond the specs: variables for its environment, options for
- * the config's `use`, and how many times each spec runs.
+ * What a run sets beyond the specs: variables for its environment and options
+ * for the config's `use`.
  */
-interface Run {
+export interface Run {
   readonly env?: Readonly<Record<string, string>>;
   readonly use?: Use;
-  readonly repeatEach?: number;
 }
 
 /**
@@ -816,7 +810,7 @@ export async function sweeping(
   run: Run = {},
 ): Promise<Map<string, Outcome>> {
   await using repo = await materialise({
-    "playwright.config.ts": configWith(run.use ?? {}, run.repeatEach ?? 1),
+    "playwright.config.ts": configWith(run.use ?? {}),
     ...specs,
   });
   await install(repo.root);
@@ -832,10 +826,9 @@ export async function sweeping(
   for (const spec of collected) {
     const title = spec["title"];
     outcomes.set(typeof title === "string" ? title : "", {
-      ok: spec["ok"] === true,
+      ok: resultsOf(spec).every((result) => result["status"] === "passed"),
       said: saidBy(spec),
       asked: askedBy(spec),
-      verdicts: verdictsOf(spec),
       videos: await videosOf(spec, output),
     });
   }

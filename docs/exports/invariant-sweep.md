@@ -211,8 +211,9 @@ green, and would never see the late content above either.
 What does not come and go is the verdict on a page whose shift does not: on
 this sweep's own fixtures, a shift during load, a shift after it, a shift the
 user caused, a shift under `fill`, a shift 900ms after `fill`, an allowlisted
-shift and a page that never shifts each give the same verdict on 20 runs, on a
-quiet renderer and on a renderer Chromium slows sixfold.
+shift and a page that never shifts each give the same verdict on every run, on a
+quiet renderer and on a renderer Chromium slows sixfold. The nightly runs each
+20 times on both, and a landing three times on the slowed one.
 
 ## What a page is allowed to say about itself
 

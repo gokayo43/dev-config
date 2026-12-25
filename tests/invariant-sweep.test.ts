@@ -9,7 +9,8 @@
  * the end, would pass the first two and a sweep that measured on `load` would
  * pass the third — and all three would keep claiming the same sentence.
  *
- * Recording is a subject of its own too, with runs of its own, because the
+ * What the sweep decides once it holds the facts needs no browser and is graded
+ * in `sweep-verdict.test.ts`. Recording has a run of its own here, because the
  * switch is read from the environment a whole Playwright process starts with.
  *
  * The last block is a different subject, run on its own: the two exports a spec
@@ -17,12 +18,15 @@
  * runner Playwright actually brings. Every case above imports the sweep by path,
  * which is the one way a consumer never has it.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 
+import { plainly } from "../.github/actions/_lib/gate.ts";
+import { nightly } from "./nightly.ts";
 import {
   ASKED,
   LONG_AFTER,
   type Outcome,
+  type Run,
   serving,
   sweeping,
   type Use,
@@ -31,21 +35,67 @@ import {
 
 const SWEEP = JSON.stringify(`${import.meta.dir}/../invariant-sweep.ts`);
 
+/** One spec, and how it has to come out. */
+interface Case {
+  readonly title: string;
+  /** What the spec does with its page and its context. */
+  readonly body: string;
+  /** The options the spec's file sets with `test.use`. */
+  readonly use?: Use;
+  /** What the failure has to say, for a case the sweep has to fail; a case without it has to pass. */
+  readonly breaks?: readonly string[];
+  /** What a machine's speed could move the verdict of, for a case that runs again and again (`REPEATED`). */
+  readonly unsteady?: string;
+}
+
 /**
- * One spec: the fixture's `test` under the options the file sets with
- * `test.use`, if any, doing whatever the body does. `expect` comes from
- * Playwright's own package rather than through this one, which is the import
- * pair a consuming repo writes.
+ * The spec file of a case. `expect` comes from Playwright's own package rather
+ * than through this one, which is the import pair a consuming repo writes.
+ *
+ * A case the sweep has to fail is declared with `test.fail`: Playwright ends the
+ * worker, and its browser with it, after every test that fails unannounced.
  */
-function spec(title: string, body: string, options?: Use): string {
-  const use = options === undefined ? "" : `test.use(${JSON.stringify(options)});\n`;
+function spec({ title, body, use, breaks }: Case): string {
   return `import { expect } from "@playwright/test";
 import { test } from ${SWEEP};
 
-${use}test(${JSON.stringify(title)}, async ({ page, context }) => {
+${use === undefined ? "" : `test.use(${JSON.stringify(use)});\n`}${breaks === undefined ? "test" : "test.fail"}(${JSON.stringify(title)}, async ({ page, context }) => {
 ${body}
 });
 `;
+}
+
+/** Cases as the files one run is handed, a file to each, since `test.use` is a file's. */
+function files(cases: readonly Case[]): Record<string, string> {
+  return Object.fromEntries(
+    cases.map((each, index) => [`case-${String(index)}.spec.ts`, spec(each)]),
+  );
+}
+
+/**
+ * One Playwright run over `specs`, made before the cases of the `describe` this
+ * is called in, so that a run that fails fails that block alone. The answer
+ * reads one spec's outcome by its title.
+ */
+function ran(specs: Readonly<Record<string, string>>, run?: Run): (title: string) => Outcome {
+  let outcomes = new Map<string, Outcome>();
+  beforeAll(async () => {
+    const server = serving();
+    try {
+      outcomes = await sweeping(server.origin, specs, run);
+    } finally {
+      await server.stop();
+    }
+  }, 300_000);
+  return (title) => {
+    const found = outcomes.get(title);
+    if (found === undefined) {
+      throw new Error(
+        `the Playwright run reported nothing for ${title}; it reported ${[...outcomes.keys()].join(", ")}`,
+      );
+    }
+    return found;
+  };
 }
 
 /**
@@ -81,19 +131,12 @@ const MEASURED = `  await page.addInitScript(() => {
   };
 `;
 
-/** How many times each steady case runs, on a quiet renderer and again on a slowed one. */
-const RUNS = 20;
-
 /** How many times slower the slowed renderer runs, through Chromium's own CPU throttling: DevTools' 6x preset. */
 const SLOWDOWN = 6;
 
-/** The bodies a case and a steady run both drive, so the two never drift apart. */
+/** The bodies more than one case drives. */
 const BODY = {
-  imageShift: `  await page.goto("/image-shift");`,
   lateShift: `  await page.goto("/late-shift");\n  await expect(page.locator("#banner")).toBeAttached();`,
-  acted: `  await page.goto("/acted");\n  await page.click("#open");\n  await page.locator("#grow").pressSequentially("a\\nb\\nc");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
-  filled: `  await page.goto("/acted");\n  await page.fill("#field", "x");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
-  slowFill: `  await page.goto("/slow-fill");\n  await page.fill("#field", "x");\n  await expect(page.locator("#banner")).toBeAttached();`,
   embedShift: `  await page.goto("/shifting-embed");\n  await expect(page.locator("#widget")).toHaveCSS("height", "80px");`,
   saved: `  await page.goto("/saved");\n  await page.click("#fetch");\n  await expect(page.locator("#banner")).toBeAttached();`,
   clean: `  await page.goto("/clean");\n  await expect(page.locator("p")).toHaveText("nothing wrong here");`,
@@ -133,335 +176,454 @@ const NAMED = [
   ],
 ] as const;
 
-/** A case whose shift lands past the half-second a marked action excuses. */
-const SLOW_FILL = `a shift ${LONG_AFTER}ms after fill fails`;
+/** What a spec on the slowed renderer does before the rest of its body. */
+const SLOWED = `  const cdp = await context.newCDPSession(page);\n  await cdp.send("Emulation.setCPUThrottlingRate", { rate: ${SLOWDOWN} });\n`;
 
-/** Every case's spec; the reporter's outcome for each is found by its title. */
-const CASES = [
-  spec("a page that breaks nothing passes", BODY.clean),
-  spec("a console error fails the test that visited it", `  await page.goto("/console");`),
-  spec("a page that throws fails the test that visited it", `  await page.goto("/throws");`),
-  spec("a page wider than its viewport fails", `  await page.goto("/overflow");`),
-  // Overflow that appears after `load`, with no navigation of any kind: what a
-  // client-rendered route change looks like from the outside.
-  spec(
-    "overflow that appears after the page loaded fails",
-    `  await page.goto("/late");\n  await page.waitForTimeout(300);`,
-  ),
+const ONCE: readonly Case[] = [
+  // Its allowlist names a page the test never opens, which costs it nothing.
+  {
+    title: "a page that breaks nothing passes",
+    body: BODY.clean,
+    use: EMBED_ALLOWED,
+    unsteady: "a slow load could move something nobody moved",
+  },
+  {
+    title: "a console error fails the test that visited it",
+    body: `  await page.goto("/console");`,
+    breaks: ["console.error", "a request this page depends on failed"],
+  },
+  {
+    title: "a page that throws fails the test that visited it",
+    body: `  await page.goto("/throws");`,
+    breaks: ["pageerror", "reading 'atAll'"],
+  },
+  {
+    title: "a page wider than its viewport fails",
+    body: `  await page.goto("/overflow");`,
+    breaks: ["overflow", "1600px of content in a 800px viewport", "div#wide", "sweepAllowlist"],
+  },
   // Overflow the page lays out on a timer started by its own `load` event, on a
-  // page the spec leaves at once. Nothing has measured it when `goto` resolves,
-  // so what has to hold is that the outgoing document is given its say before
-  // the navigation replaces it — a flush of the frames already scheduled finds
-  // nothing here, because the layout that breaks has not happened yet.
-  spec(
-    "a page that overflows after load and is left at once is swept",
-    `  await page.goto("/after-load");\n  await page.goto("/clean");`,
-  ),
+  // page the spec leaves at once, by each of the calls that replace a document.
+  // Nothing has measured it when the page is left, so what has to hold is that
+  // the outgoing document is given its say first — a flush of the frames
+  // already scheduled finds nothing here, because the layout that breaks has
+  // not happened yet.
+  {
+    title: "a page that overflows after load is swept, whichever call replaces it",
+    body: [
+      `  await page.goto("/after-load?on=1&left=goto");`,
+      `  await page.goto("/after-load?on=1&left=reload");`,
+      `  await page.reload();`,
+      `  await page.goto("/after-load?on=1&left=setContent");`,
+      `  await page.setContent("<p>nothing wrong here</p>");`,
+      `  await page.goto("/after-load?on=1&left=goBack");`,
+      `  await page.goBack();`,
+      `  await page.goto("/after-load?on=2&left=goForward");`,
+      `  await page.goto("/clean");`,
+      `  await page.goBack();`,
+      `  await page.goForward();`,
+    ].join("\n"),
+    breaks: [
+      "overflow",
+      "left=goto",
+      "left=reload",
+      "left=setContent",
+      "left=goBack",
+      "left=goForward",
+    ],
+  },
+  // Its `load` never comes, so nothing says when it has gone quiet. A sweep
+  // that let it go at once misses the overflow, and one that waited for its
+  // `load` runs out the test's timeout and says that instead.
+  {
+    title: "a page that never loads is waited out, and then left",
+    body: `  await page.goto("/never-loads", { waitUntil: "commit" });\n  await page.goto("/clean");`,
+    breaks: ["overflow", "/never-loads"],
+  },
   // A document that is changing without pause has nothing more to say and no
   // gap in which to say so, so leaving it is bounded by the cutoff rather than
   // by a cap. What this asserts is the cost, since the page breaks no invariant
   // either way.
-  spec(
-    "leaving an animated page costs no more than its budget",
-    `${MEASURED}  await page.goto("/animated");\n  await leave("/animated#left");`,
-  ),
+  {
+    title: "leaving an animated page costs no more than its budget",
+    body: `${MEASURED}  await page.goto("/animated");\n  await leave("/animated#left");`,
+  },
   // The second is a fragment: a navigation with no new document behind it.
   // Nothing re-runs in the page, so a drain waiting on anything armed per
   // navigation waits for a word that can no longer be spoken.
-  spec(
-    "a same-document navigation does not stall the next one",
-    `${MEASURED}  await page.goto("/clean");\n  await page.goto("/clean#section");\n  await leave("/clean#next");`,
-  ),
+  {
+    title: "a same-document navigation does not stall the next one",
+    body: `${MEASURED}  await page.goto("/clean");\n  await page.goto("/clean#section");\n  await leave("/clean#next");`,
+  },
   // The popup logs its violation and then goes, while the drain that would have
   // flushed it is still waiting. What it measured has already crossed; the run
   // must report that and not the closure.
-  spec(
-    "a popup that closes itself still reports what it measured",
-    `  await page.goto("/opens-self-closing");\n  const [popup] = await Promise.all([context.waitForEvent("page"), page.click("#open")]);\n  await popup.waitForLoadState();`,
-  ),
+  {
+    title: "a popup that closes itself still reports what it measured",
+    body: `  await page.goto("/opens-self-closing");\n  const [popup] = await Promise.all([context.waitForEvent("page"), page.click("#open")]);\n  await popup.waitForLoadState();`,
+    breaks: ["console.error", "the popup is unhappy"],
+  },
   // A popup its opener wrote into carries the URL of the page every context
   // starts on, and nothing about the sweep reads that URL: it is watched,
   // measured and drained like any other document.
-  spec(
-    "an opener-written blank popup is swept like any other",
-    `  await page.goto("/opens-blank");\n  await Promise.all([context.waitForEvent("page"), page.click("#open")]);`,
-  ),
+  {
+    title: "an opener-written blank popup is swept like any other",
+    body: `  await page.goto("/opens-blank");\n  await Promise.all([context.waitForEvent("page"), page.click("#open")]);`,
+    breaks: ["overflow", "about:blank"],
+  },
   // The page the spec ended on is clean. A sweep that looked once, at the end,
   // reports nothing here.
-  spec(
-    "a page the test navigated away from is still swept",
-    `  await page.goto("/overflow");\n  await page.getByRole("link").click();\n  await expect(page.locator("p")).toBeVisible();`,
-  ),
+  {
+    title: "a page the test navigated away from is still swept",
+    body: `  await page.goto("/overflow");\n  await page.getByRole("link").click();\n  await expect(page.locator("p")).toBeVisible();`,
+    breaks: ["overflow", "/overflow"],
+  },
   // Arrived at by a click, so nothing called `goto` for it.
-  spec(
-    "a page reached by clicking a link is swept",
-    `  await page.goto("/clean");\n  await page.getByRole("link").click();\n  await expect(page.locator("#wide")).toBeAttached();`,
-  ),
+  {
+    title: "a page reached by clicking a link is swept",
+    body: `  await page.goto("/clean");\n  await page.getByRole("link").click();\n  await expect(page.locator("#wide")).toBeAttached();`,
+    breaks: ["overflow", "/overflow"],
+  },
   // The console error comes from /embed.js, so the allowlist names the embed
   // rather than every page that carries it.
-  spec("an allowlisted embed's console error is tolerated", `  await page.goto("/embedded");`, {
-    sweepAllowlist: {
-      "/embed\\.js$": "the embed logs a failed beacon on every load; it is not ours to fix",
+  {
+    title: "an allowlisted embed's console error is tolerated",
+    body: `  await page.goto("/embedded");`,
+    use: {
+      sweepAllowlist: {
+        "/embed\\.js$": "the embed logs a failed beacon on every load; it is not ours to fix",
+      },
     },
-  }),
-  // The keys are written by hand in a config file, so a bad one has to say
-  // which key and which option rather than surfacing as a bare SyntaxError.
-  spec("an allowlist key that is not a pattern says so", `  await page.goto("/clean");`, {
-    sweepAllowlist: { "(unclosed": "a pattern nobody balanced" },
-  }),
+  },
   // A `//# sourceURL=` comment is a claim any script can make about itself, and
   // the console repeats the claim. Honouring it unchecked lets an inline script
   // of *ours* wear a vendor's name and land in the vendor's allowlist bucket.
-  spec("our own error cannot wear a vendor's name", `  await page.goto("/forged-source");`, {
-    sweepAllowlist: { "cdn\\.vendor": "the vendor embed logs a failed beacon on every load" },
-  }),
+  {
+    title: "our own error cannot wear a vendor's name",
+    body: `  await page.goto("/forged-source");`,
+    use: {
+      sweepAllowlist: { "cdn\\.vendor": "the vendor embed logs a failed beacon on every load" },
+    },
+    breaks: ["console.error", "this one is ours"],
+  },
   // A frame from another origin calling the bridge: it can neither invent a
   // violation nor choose which bucket one lands in.
-  spec(
-    "a frame cannot report a violation for the page carrying it",
-    `  await page.goto("/hostile-frame");\n  await page.waitForTimeout(300);`,
-  ),
+  {
+    title: "a frame cannot report a violation for the page carrying it",
+    body: `  await page.goto("/hostile-frame");`,
+    breaks: ["overflow at", "div#wide"],
+  },
   // An embed's own thrown error is the embed's, and the allowlist has to be able
   // to reach it by the embed's address rather than by the page's.
-  spec(
-    "an embed's thrown error is attributed to the embed",
-    `  await page.goto("/frame-throws");\n  await page.waitForTimeout(300);`,
-    { sweepAllowlist: { "throws\\.html$": "the embed throws on load; it is not ours to fix" } },
-  ),
+  {
+    title: "an embed's thrown error is attributed to the embed",
+    body: `  await page.goto("/frame-throws");`,
+    use: {
+      sweepAllowlist: { "throws\\.html$": "the embed throws on load; it is not ours to fix" },
+    },
+  },
   // A page that navigates out from under the flush still gets its verdict.
-  spec(
-    "a page that navigates on a timer still reports what it measured",
-    `  await page.goto("/self-navigating");\n  await page.waitForTimeout(200);`,
-  ),
+  {
+    title: "a page that navigates on a timer still reports what it measured",
+    body: `  await page.goto("/self-navigating");\n  await page.waitForTimeout(200);`,
+    breaks: ["overflow", "in a 800px viewport"],
+  },
   // Opened in a tab of its own: a page fixture never sees it, and a context one
   // does.
-  spec(
-    "a popup is swept like any other page",
-    `  await page.goto("/popup");\n  const [popup] = await Promise.all([context.waitForEvent("page"), page.click("#open")]);\n  await popup.waitForLoadState();`,
-  ),
+  {
+    title: "a popup is swept like any other page",
+    body: `  await page.goto("/popup");\n  const [popup] = await Promise.all([context.waitForEvent("page"), page.click("#open")]);\n  await popup.waitForLoadState();`,
+    breaks: ["console.error", "a request this page depends on failed"],
+  },
   // A real violation whose description is hostile: the page writes the escape
   // codes and the workflow command, and the annotation must carry neither.
-  spec(
-    "a violation's own text cannot carry an escape or a workflow command",
-    `  await page.goto("/noisy-overflow");\n  await page.waitForTimeout(200);`,
-  ),
-  // Overflow that arrives with an image's bytes, without a single change to
-  // the DOM.
-  spec(
-    "overflow that arrives with a subresource is swept",
-    `  await page.goto("/late-image");\n  await page.waitForTimeout(700);`,
-  ),
-  // The keys are regular expressions and nothing anchors them, so a page name
-  // is a prefix of its neighbour's. Pinned in both directions, because the
-  // alternative — anchoring a key that happens to contain no metacharacter —
-  // would anchor exactly the keys that are not URLs, every real one having a dot.
-  spec("an unanchored key reaches the page next door", `  await page.goto("/cleanish");`, {
-    sweepAllowlist: { "/clean": "the clean page's own embed" },
-  }),
-  spec("an anchored key stops at the page it names", `  await page.goto("/cleanish");`, {
-    sweepAllowlist: { "/clean$": "the clean page's own embed" },
-  }),
-  // ...and an allowlist that names something else does not quietly cover it.
-  spec("an allowlist that matches nothing tolerates nothing", `  await page.goto("/embedded");`, {
-    sweepAllowlist: { "/analytics\\.js$": "a pattern for an embed this page does not carry" },
-  }),
+  {
+    title: "a violation's own text cannot carry an escape or a workflow command",
+    body: `  await page.goto("/noisy-overflow");`,
+    breaks: ["overflow at", "div#wide"],
+  },
+  // Overflow that arrives with an image's bytes, after `load` and without a
+  // single change to the DOM.
+  {
+    title: "overflow that arrives with a subresource is swept",
+    body: `  await page.goto("/late-image");\n  await expect(page.locator("#slow")).toHaveJSProperty("naturalWidth", 1600);`,
+    breaks: ["overflow", "img#slow"],
+  },
   // Every popup's error is written before Playwright has reported the popup, so
   // a sweep listening on each page as it arrives hears some of them and not
   // others (dev-config#144). One case, many popups: each is a fresh chance for
   // that race to drop one.
-  spec(
-    "an error a popup logs before it is reported is swept",
-    `  await page.goto("/opens-written-errors");\n  await page.click("#open");\n  await expect.poll(() => context.pages().length).toBe(${WRITTEN + 1});`,
-  ),
+  {
+    title: "an error a popup logs before it is reported is swept",
+    body: `  await page.goto("/opens-written-errors");\n  await page.click("#open");\n  await expect.poll(() => context.pages().length).toBe(${WRITTEN + 1});`,
+    breaks: ["console.error", "written popup"],
+  },
   // The user's half-second is long over when the page is laid out for the
   // printer, as it is for a test that a busy machine held up.
-  spec(
-    "a shift under page.emulateMedia passes",
-    `  await page.goto("/printed");\n  await page.waitForTimeout(${LONG_AFTER});\n  await page.emulateMedia({ media: "print" });\n  await page.waitForTimeout(100);`,
-  ),
+  {
+    title: "a shift under page.emulateMedia passes",
+    body: `  await page.goto("/printed");\n  await page.waitForTimeout(${LONG_AFTER});\n  await page.emulateMedia({ media: "print" });\n  await page.waitForTimeout(100);`,
+  },
   // An image with no size of its own takes its height before `load`, under
   // the content. A sweep that counted only once the page had gone quiet passes
   // this.
-  spec("a shift while the page loads fails", BODY.imageShift),
-  spec("a shift after the page loaded fails", BODY.lateShift),
+  {
+    title: "a shift while the page loads fails",
+    body: `  await page.goto("/image-shift");`,
+    breaks: ["layout-shift", "/image-shift"],
+    unsteady: "it lands before anything has run in the page",
+  },
+  {
+    title: "a shift after the page loaded fails",
+    body: BODY.lateShift,
+    breaks: ["layout-shift", "/late-shift"],
+    unsteady: "it lands while the drain waits",
+  },
   // Left by a click, so nothing drains the page: what it saw has to have
   // crossed as it happened. A sweep that read the page's shifts once, at the
   // end, reads the clean page this spec ends on.
-  spec(
-    "a page the test left by a link still reports its shift",
-    `${BODY.lateShift}\n  await page.getByRole("link").click();\n  await expect(page.locator("p")).toHaveText("nothing wrong here");`,
-  ),
+  {
+    title: "a page the test left by a link still reports its shift",
+    body: `${BODY.lateShift}\n  await page.getByRole("link").click();\n  await expect(page.locator("p")).toHaveText("nothing wrong here");`,
+    breaks: ["layout-shift", "/late-shift"],
+  },
   // Input the browser counts: a click and keys. A sweep that took every shift
   // without asking whether the user had just acted fails this.
-  spec("a page that moves because the user clicked or typed passes", BODY.acted),
+  {
+    title: "a page that moves because the user clicked or typed passes",
+    body: `  await page.goto("/acted");\n  await page.click("#open");\n  await page.locator("#grow").pressSequentially("a\\nb\\nc");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
+    unsteady: "a slow frame could carry the shift past the half-second it counts as theirs",
+  },
   // Each of these sets the field with nothing the browser counts as input, and
   // each is called on a page, on a locator and on an element handle, in specs
   // of their own: a mark from one would cover the other's shift. A sweep that
   // took the browser's word alone fails every one.
-  spec("a shift under page.fill passes", BODY.filled),
-  spec(
-    "a shift under a locator's fill passes",
-    `  await page.goto("/acted");\n  await page.locator("#field").fill("x");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
-  ),
-  spec(
-    "a shift under an element handle's fill passes",
-    `  await page.goto("/acted");\n  await (await page.locator("#field").elementHandle()).fill("x");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
-  ),
-  spec(
-    "a shift under page.selectOption passes",
-    `  await page.goto("/acted");\n  await page.selectOption("#pick", "b");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
-  ),
-  spec(
-    "a shift under a locator's selectOption passes",
-    `  await page.goto("/acted");\n  await page.locator("#pick").selectOption("b");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
-  ),
-  spec(
-    "a shift under page.setInputFiles passes",
-    `  await page.goto("/acted");\n  await page.setInputFiles("#file", { name: "a.txt", mimeType: "text/plain", buffer: Buffer.from("a") });\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
-  ),
-  spec(
-    "a shift under a locator's setInputFiles passes",
-    `  await page.goto("/acted");\n  await page.locator("#file").setInputFiles({ name: "a.txt", mimeType: "text/plain", buffer: Buffer.from("a") });\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
-  ),
+  {
+    title: "a shift under page.fill passes",
+    body: `  await page.goto("/acted");\n  await page.fill("#field", "x");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
+    unsteady: "a slow frame could carry the shift past the half-second the mark excuses",
+  },
+  {
+    title: "a shift under a locator's fill passes",
+    body: `  await page.goto("/acted");\n  await page.locator("#field").fill("x");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
+  },
+  {
+    title: "a shift under an element handle's fill passes",
+    body: `  await page.goto("/acted");\n  await (await page.locator("#field").elementHandle()).fill("x");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
+  },
+  {
+    title: "a shift under page.selectOption passes",
+    body: `  await page.goto("/acted");\n  await page.selectOption("#pick", "b");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
+  },
+  {
+    title: "a shift under a locator's selectOption passes",
+    body: `  await page.goto("/acted");\n  await page.locator("#pick").selectOption("b");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
+  },
+  {
+    title: "a shift under page.setInputFiles passes",
+    body: `  await page.goto("/acted");\n  await page.setInputFiles("#file", { name: "a.txt", mimeType: "text/plain", buffer: Buffer.from("a") });\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
+  },
+  {
+    title: "a shift under a locator's setInputFiles passes",
+    body: `  await page.goto("/acted");\n  await page.locator("#file").setInputFiles({ name: "a.txt", mimeType: "text/plain", buffer: Buffer.from("a") });\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
+  },
   // A frame's own actions are not marked, as the page says: a frame sits
   // under every page's and locator's action, and a wrapper there renames them.
-  spec(
-    "a shift under a frame's own fill fails",
-    `  await page.goto("/acted");\n  await page.mainFrame().fill("#field", "x");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
-  ),
+  {
+    title: "a shift under a frame's own fill fails",
+    body: `  await page.goto("/acted");\n  await page.mainFrame().fill("#field", "x");\n  await expect(page.locator("#panel p")).toHaveCount(1);`,
+    breaks: ["layout-shift", "/acted"],
+  },
   // The banner moves the content while `fill` is still waiting for its
   // field. A sweep that excused the whole of a marked call passes both.
-  spec(
-    "a shift while page.fill waits for its field fails",
-    `  await page.goto("/late-form");\n  await page.fill("#field", "x");`,
-  ),
-  spec(
-    "a shift while a locator's fill waits for its field fails",
-    `  await page.goto("/late-form");\n  await page.locator("#field").fill("x");`,
-  ),
+  {
+    title: "a shift while page.fill waits for its field fails",
+    body: `  await page.goto("/late-form");\n  await Promise.all([page.fill("#field", "x"), page.evaluate("later()")]);`,
+    breaks: ["layout-shift", "/late-form"],
+  },
+  {
+    title: "a shift while a locator's fill waits for its field fails",
+    body: `  await page.goto("/late-form");\n  await Promise.all([page.locator("#field").fill("x"), page.evaluate("later()")]);`,
+    breaks: ["layout-shift", "/late-form"],
+  },
   // Two fills at once: the one for a field already there returns at once, and
   // the banner lands while the other still waits. A sweep whose actions shared
   // one opening moment passes this.
-  spec(
-    "a shift while one of two fills waits for its field fails",
-    `  await page.goto("/late-form");\n  await Promise.all([page.fill("#field", "x"), page.fill("#now", "y")]);`,
-  ),
+  {
+    title: "a shift while one of two fills waits for its field fails",
+    body: `  await page.goto("/late-form");\n  await Promise.all([\n    page.fill("#field", "x"),\n    page.fill("#now", "y").then(() => page.evaluate("later()")),\n  ]);`,
+    breaks: ["layout-shift", "/late-form"],
+  },
   // The page's own event, on another field, while the fill waits for its own.
   // A sweep that opened the window at the first event of the run passes this.
-  spec(
-    "a page's own input event while page.fill waits excuses nothing",
-    `  await page.goto("/self-input-wait");\n  await page.fill("#field", "x");`,
-  ),
+  {
+    title: "a page's own input event while page.fill waits excuses nothing",
+    body: `  await page.goto("/self-input-wait");\n  await page.fill("#field", "x");`,
+    breaks: ["layout-shift", "/self-input-wait"],
+  },
   // The same through `selectOption`, whose own events are no more trusted than
   // the page's.
-  spec(
-    "a page's own input event while selectOption waits excuses nothing",
-    `  await page.goto("/self-input-wait");\n  await page.selectOption("#pick", "b");`,
-  ),
-  // The line a filled field asked for lands past the action's half-second. A
+  {
+    title: "a page's own input event while selectOption waits excuses nothing",
+    body: `  await page.goto("/self-input-wait");\n  await page.selectOption("#pick", "b");`,
+    breaks: ["layout-shift", "/self-input-wait"],
+  },
+  // The banner lands past the action's half-second. A
   // sweep that excused every shift once a field had been filled passes this.
-  spec(SLOW_FILL, BODY.slowFill),
+  {
+    title: `a shift ${LONG_AFTER}ms after fill fails`,
+    body: `  await page.goto("/late-form");\n  await page.fill("#now", "x");\n  await page.evaluate("later()");\n  await expect(page.locator("#banner")).toBeAttached();`,
+    breaks: ["layout-shift", "/late-form"],
+    unsteady: "a slow mark could stretch its half-second over the shift",
+  },
   // A sweep that looked its reporter up by name on every report passes this.
-  spec("a page that replaces the reporter is still swept", `  await page.goto("/rebinds");`),
+  {
+    title: "a page that replaces the reporter is still swept",
+    body: `  await page.goto("/rebinds");`,
+    breaks: ["overflow", "/rebinds"],
+  },
   // A sweep that took an `input` event as the user acting passes this.
-  spec(
-    "a page that dispatches input itself and then shifts fails",
-    `  await page.goto("/self-input");\n  await expect(page.locator("#banner")).toBeAttached();`,
-  ),
+  {
+    title: "a page that dispatches input itself and then shifts fails",
+    body: `  await page.goto("/self-input");\n  await expect(page.locator("#banner")).toBeAttached();`,
+    breaks: ["layout-shift", "/self-input"],
+  },
   // The click is the user's, and the panel it asked for arrives after their
   // half-second is up. A sweep that stopped counting once the user had acted at
   // all passes this.
-  spec(
-    "a shift that arrives long after the click fails",
-    `  await page.goto("/slow-panel");\n  await page.click("#open");\n  await expect(page.locator("#banner")).toBeAttached();`,
-  ),
+  {
+    title: "a shift that arrives long after the click fails",
+    body: `  await page.goto("/slow-panel");\n  await page.click("#open");\n  await expect(page.locator("#banner")).toBeAttached();`,
+    breaks: ["layout-shift", "/slow-panel"],
+  },
   // Three moved elements whose names fill the page's sentence. A sweep that
   // wrote its advice into that sentence loses it to the cut.
-  spec(
-    "a shift of long-named elements keeps its score and its advice",
-    `  await page.goto("/long-names-shift");\n  await expect(page.locator("#banner")).toBeAttached();`,
-  ),
+  {
+    title: "a shift of long-named elements keeps its score and its advice",
+    body: `  await page.goto("/long-names-shift");\n  await expect(page.locator("#banner")).toBeAttached();`,
+    breaks: ["layout-shift", "…"],
+  },
   // A sweep that knows only the half-second fails these three, and so does one
   // that lets go once the save itself is answered, or at the head of an answer.
-  spec("a page that moves once a save is answered and its list read again passes", BODY.saved),
-  spec(
-    "the same asked for through XMLHttpRequest passes",
-    `  await page.goto("/saved");\n  await page.click("#xhr");\n  await expect(page.locator("#banner")).toBeAttached();`,
-  ),
+  {
+    title: "a page that moves once a save is answered and its list read again passes",
+    body: BODY.saved,
+  },
+  {
+    title: "the same asked for through XMLHttpRequest passes",
+    body: `  await page.goto("/saved");\n  await page.click("#xhr");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  },
   // One that takes only the browser's own input for the user fails this.
-  spec(
-    "the same asked for by page.selectOption passes",
-    `  await page.goto("/saved");\n  await page.selectOption("#pick", "b");\n  await expect(page.locator("#banner")).toBeAttached();`,
-  ),
+  {
+    title: "the same asked for by page.selectOption passes",
+    body: `  await page.goto("/saved");\n  await page.selectOption("#pick", "b");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  },
   // One that times a request by when the browser began to send it fails this.
-  spec(
-    "a save the test holds back, and its answer after that, passes",
-    `  await page.route("/held", async (route) => {\n    await new Promise((done) => setTimeout(done, ${LONG_AFTER}));\n    await route.continue();\n  });\n${BODY.saved}`,
-  ),
+  {
+    title: "a save the test holds back, and its answer after that, passes",
+    body: `  await page.route("/held", async (route) => {\n    await new Promise((done) => setTimeout(done, ${LONG_AFTER}));\n    await route.continue();\n  });\n${BODY.saved}`,
+  },
   // One that takes a save for answered where it is sent on elsewhere fails this.
-  spec(
-    "a page that moves once a save that was sent on elsewhere is answered passes",
-    `  await page.goto("/saved-elsewhere");\n  await page.click("#save");\n  await expect(page.locator("#banner")).toBeAttached();`,
-  ),
+  {
+    title: "a page that moves once a save that was sent on elsewhere is answered passes",
+    body: `  await page.goto("/saved-elsewhere");\n  await page.click("#save");\n  await expect(page.locator("#banner")).toBeAttached();`,
+  },
   // A sweep that took every request for the user's passes this.
-  spec(
-    "a page that moves once a read is answered late fails",
-    `  await page.goto("/read-late");\n  await page.click("#open");\n  await expect(page.locator("#banner")).toBeAttached();`,
-  ),
-  // One that lets a read explain the next read passes this.
-  spec(
-    "a page that reads on after the list was read again, and then moves, fails",
-    `  await page.goto("/read-on");\n  await page.click("#save");\n  await expect(page.locator("#banner")).toBeAttached();`,
-  ),
+  {
+    title: "a page that moves once a read is answered late fails",
+    body: `  await page.goto("/read-late");\n  await page.click("#open");\n  await expect(page.locator("#banner")).toBeAttached();`,
+    breaks: ["layout-shift", "/read-late"],
+  },
   // One that took a page's own events for the user's passes this.
-  spec(
-    "a page that moves on the answer to its own write fails",
-    `  await page.goto("/writes-by-itself");\n  await page.fill("#field", "x");`,
-  ),
-  // One that lets a write explain the next write passes this.
-  spec(
-    "a page that goes on writing after a save, and then moves, fails",
-    `  await page.goto("/writes-on");\n  await page.click("#save");\n  await expect(page.locator("#banner")).toBeAttached();`,
-  ),
+  {
+    title: "a page that moves on the answer to its own write fails",
+    body: `  await page.goto("/writes-by-itself");\n  await page.fill("#field", "x");`,
+    breaks: ["layout-shift", "/writes-by-itself"],
+  },
   // One that excuses all that follows a save passes this, and so does one that
   // takes a save for answered when this process noticed.
-  spec(
-    "a page that moves long after a save fails, however busy the test is",
-    `  await page.goto("/saved-at-once");\n  await page.click("#save");\n  const until = Date.now() + ${LONG_AFTER * 2};\n  while (Date.now() < until);\n  await expect(page.locator("#banner")).toBeAttached();`,
-  ),
+  {
+    title: "a page that moves long after a save fails, however busy the test is",
+    body: `  await page.goto("/saved-at-once");\n  await page.click("#save");\n  const until = Date.now() + ${LONG_AFTER * 2};\n  while (Date.now() < until);\n  await expect(page.locator("#banner")).toBeAttached();`,
+    breaks: ["layout-shift", "/saved-at-once"],
+  },
+  // One that hears only of requests that were answered waits for this one's
+  // answer for good, and excuses the page for as long.
+  {
+    title: "a page that moves long after a save failed fails",
+    body: `  await page.route("/held", (route) => route.abort());\n  await page.goto("/save-fails");\n  await page.click("#save");\n  await expect(page.locator("#banner")).toBeAttached();`,
+    breaks: ["layout-shift", "/save-fails"],
+  },
   // One that reads a report as its own script would write it throws here, and
   // the overflow beside it is never told.
-  spec(
-    "a report only the page would write is told as it is",
-    `  await page.goto("/malformed-report");`,
-  ),
+  {
+    title: "a report only the page would write is told as it is",
+    body: `  await page.goto("/malformed-report");`,
+    breaks: ["overflow", "/malformed-report"],
+  },
   // One whose drain waits on the page's clock never ends.
-  spec(
-    "a page whose clock the test stopped passes",
-    `  await page.clock.install();\n  await page.goto("/clean");\n  await page.clock.pauseAt(Date.now() + 60_000);`,
-  ),
-  spec("an embed that shifts its host fails the host", BODY.embedShift),
-  spec("an allowlisted page's embed may shift it", BODY.embedShift, EMBED_ALLOWED),
-  spec("an entry for a shifting embed covers no other page", BODY.lateShift, EMBED_ALLOWED),
-  spec("an entry no test reaches costs nothing", `  await page.goto("/clean");`, EMBED_ALLOWED),
+  {
+    title: "a page whose clock the test stopped passes",
+    body: `  await page.clock.install();\n  await page.goto("/clean");\n  await page.clock.pauseAt(Date.now() + 60_000);`,
+  },
+  {
+    title: "an embed that shifts its host fails the host",
+    body: BODY.embedShift,
+    breaks: ["layout-shift", "/shifting-embed"],
+  },
+  {
+    title: "an allowlisted page's embed may shift it",
+    body: BODY.embedShift,
+    use: EMBED_ALLOWED,
+    unsteady: "the verdict rests on the entry alone",
+  },
   // Nothing of the sweep's runs in a page without JavaScript, so nothing may
   // wait on it to answer: each of these would wait out the test's timeout.
-  spec(
-    "a page without JavaScript is left alone",
-    `  test.setTimeout(5_000);\n  await page.goto("/acted");\n  await page.fill("#field", "x");\n  await page.goto("/clean");`,
-    { javaScriptEnabled: false },
-  ),
+  {
+    title: "a page without JavaScript is left alone",
+    body: `  test.setTimeout(5_000);\n  await page.goto("/acted");\n  await page.fill("#field", "x");\n  await page.goto("/clean");`,
+    use: { javaScriptEnabled: false },
+  },
   // Scripting is disabled for it, so nothing the sweep's script schedules is
   // ever called back. A sweep that waited on its drain runs out the test's
   // timeout, and one whose script scheduled anything fails it on the error the
   // browser logs for each blocked callback.
-  spec(
-    "a sandboxed page without scripts is left alone",
-    `  test.setTimeout(15_000);\n  await page.goto("/sandboxed");\n  await page.goto("/clean");`,
-  ),
+  {
+    title: "a sandboxed page without scripts is left alone",
+    body: `  test.setTimeout(15_000);\n  await page.goto("/sandboxed");\n  await page.goto("/clean");`,
+  },
   // Each fails at once, so that what the run reports is the name Playwright
   // gave the call.
-  ...NAMED.map(([name, body]) => spec(`a failing ${name} is named ${name}`, body)),
+  ...NAMED.map(([name, body]) => ({
+    title: `a failing ${name} is named ${name}`,
+    body,
+    breaks: [`${name}: `],
+  })),
+];
+
+/**
+ * The runs an unsteady case makes beside its first. Every shift counts, however
+ * early, so the verdict on a page whose shift is fixed has to come out the same
+ * on every run. A page whose shift comes and goes fails on the runs it shifts,
+ * which is the trade the export's page names. A landing repeats a case on the
+ * slowed renderer, where what a repeat can move moves; the nightly makes the
+ * search that finds a verdict wrong one time in twenty.
+ */
+const REPEATED = nightly() ? { slowed: 20, quiet: 19 } : { slowed: 3, quiet: 0 };
+
+const CASES: readonly Case[] = [
+  ...ONCE,
+  ...ONCE.filter(({ unsteady }) => unsteady !== undefined).flatMap((each) => [
+    ...Array.from({ length: REPEATED.slowed }, (_, run) => ({
+      ...each,
+      title: `${each.title}, slowed run ${run + 1}`,
+      body: SLOWED + each.body,
+    })),
+    ...Array.from({ length: REPEATED.quiet }, (_, run) => ({
+      ...each,
+      title: `${each.title}, quiet run ${run + 2}`,
+    })),
+  ]),
 ];
 
 /**
@@ -488,276 +650,39 @@ test("a consumer's spec runs", async ({ page }) => {
 });
 `;
 
-/**
- * The specs a recorded run is graded on: one page, two pages, a page that
- * breaks an invariant, since recording must not cost the sweep, and a file that
- * sets `video` for itself, which Playwright applies after every fixture the
- * package defines.
- */
-const RECORDED = [
-  spec(
-    "one page leaves one video",
-    `  await page.goto("/clean");\n  await expect(page.locator("p")).toHaveText("nothing wrong here");`,
-  ),
-  spec(
-    "a popup leaves a video of its own",
-    `  await page.goto("/opens-clean");\n  const [popup] = await Promise.all([context.waitForEvent("page"), page.click("#open")]);\n  await expect(popup.locator("p")).toHaveText("nothing wrong here");`,
-  ),
-  spec("a console error still fails while recording", `  await page.goto("/console");`),
-  spec(
-    "a spec file's own video setting wins",
-    `  await page.goto("/clean");\n  await expect(page.locator("p")).toHaveText("nothing wrong here");`,
-    { video: "off" },
-  ),
-];
-
-/**
- * The pages whose verdict must not move from run to run, each run as a spec on
- * a quiet renderer and as one on a slowed renderer. A shift while the page
- * loads lands before anything has run in the page, and one after it lands
- * while the drain waits. A shift the user caused, and one under `fill`, are
- * where a slow frame could carry the shift past the half-second it counts as
- * theirs, and a shift long after `fill` is where a slow mark could stretch that
- * half-second over it. An allowlisted shift is where the verdict rests on the
- * entry, and a page that never shifts is where a slow load could move something
- * nobody moved.
- */
-const STEADY = [
-  { title: "a shift while the page loads", body: BODY.imageShift, passes: false },
-  { title: "a shift after the page loaded", body: BODY.lateShift, passes: false },
-  { title: "a shift the user caused", body: BODY.acted, passes: true },
-  { title: "a shift under fill", body: BODY.filled, passes: true },
-  { title: SLOW_FILL, body: BODY.slowFill, passes: false },
-  { title: "an allowlisted shift", body: BODY.embedShift, use: EMBED_ALLOWED, passes: true },
-  { title: "a page that never shifts", body: BODY.clean, passes: true },
-] as const satisfies readonly { title: string; body: string; use?: Use; passes: boolean }[];
-
-/** One page that breaks nothing, for the runs that grade what decides recording rather than what is recorded. */
-const PLAIN = [
-  spec(
-    "a plain page",
-    `  await page.goto("/clean");\n  await expect(page.locator("p")).toHaveText("nothing wrong here");`,
-  ),
-];
-
-/** Specs as the files one run is handed, named by their position so no two collide. */
-function files(prefix: string, specs: readonly string[]): Record<string, string> {
-  return Object.fromEntries(specs.map((written, index) => [`${prefix}-${index}.spec.ts`, written]));
-}
-
 /** The frames a config's `video.size` asks for, which no default comes to. */
 const SIZE = { width: 320, height: 240 } as const;
 
-let outcomes = new Map<string, Outcome>();
-let installed = new Map<string, Outcome>();
-let recorded = new Map<string, Outcome>();
-let sized = new Map<string, Outcome>();
-let configured = new Map<string, Outcome>();
-let blank = new Map<string, Outcome>();
-let steady = new Map<string, Outcome>();
-const refusals = new Map<string, string>();
-let stop = async (): Promise<void> => {};
+/**
+ * The specs of the recorded run: one page, two pages, a page that breaks an
+ * invariant, since recording must not cost the sweep, and a file that sets
+ * `video` for itself, which Playwright applies after every fixture the package
+ * defines.
+ */
+const RECORDED: readonly Case[] = [
+  { title: "one page leaves one video", body: BODY.clean },
+  {
+    title: "a popup leaves a video of its own",
+    body: `  await page.goto("/opens-clean");\n  const [popup] = await Promise.all([context.waitForEvent("page"), page.click("#open")]);\n  await expect(popup.locator("p")).toHaveText("nothing wrong here");`,
+  },
+  {
+    title: "a console error still fails while recording",
+    body: `  await page.goto("/console");`,
+    breaks: ["a request this page depends on failed"],
+  },
+  { title: "a spec file's own video setting wins", body: BODY.clean, use: { video: "off" } },
+];
 
-beforeAll(async () => {
-  const server = serving();
-  stop = server.stop;
-  const on = { E2E_VIDEO: "on" };
-  // The config switches video off outright, which is what a default the config
-  // replaces would lose to: the switch has to win over the config, not over
-  // Playwright's own default.
-  recorded = await sweeping(server.origin, files("recorded", RECORDED), {
-    env: on,
-    use: { video: "off" },
-  });
-  // The config's video in its object form, off, with a size of its own: the
-  // switch turns it on and keeps the size.
-  sized = await sweeping(server.origin, files("sized", PLAIN), {
-    env: on,
-    use: { video: { mode: "off", size: SIZE } },
-  });
-  // No switch, and a config that asks for video itself: what decides is the
-  // config, as it did before the switch existed.
-  configured = await sweeping(server.origin, files("plain", PLAIN), { use: { video: "on" } });
-  // A blank switch is what a CI step exporting an empty input writes, and it is
-  // unset.
-  blank = await sweeping(server.origin, files("plain", PLAIN), { env: { E2E_VIDEO: " " } });
-  for (const value of ["true", "off"]) {
-    refusals.set(
-      value,
-      await sweeping(server.origin, files("plain", PLAIN), { env: { E2E_VIDEO: value } }).then(
-        () => "",
-        (error: Error) => error.message,
-      ),
-    );
-  }
-  outcomes = await sweeping(server.origin, files("case", CASES));
-  installed = await sweeping(server.origin, { "consumer.spec.ts": INSTALLED });
-  steady = await sweeping(
-    server.origin,
-    files(
-      "steady",
-      STEADY.flatMap(({ title, body, ...rest }) => [
-        spec(`${title}, quiet`, body, "use" in rest ? rest.use : undefined),
-        spec(
-          `${title}, slowed`,
-          `  const cdp = await context.newCDPSession(page);\n  await cdp.send("Emulation.setCPUThrottlingRate", { rate: ${SLOWDOWN} });\n${body}`,
-          "use" in rest ? rest.use : undefined,
-        ),
-      ]),
-    ),
-    { repeatEach: RUNS },
-  );
-}, 300_000);
+describe("the sweep, over pages that hold and break its invariants", () => {
+  const outcome = ran(files(CASES));
 
-afterAll(async () => {
-  await stop();
-});
-
-function outcome(title: string, run = outcomes): Outcome {
-  const found = run.get(title);
-  if (found === undefined) {
-    throw new Error(
-      `the Playwright run reported nothing for ${title}; it reported ${[...run.keys()].join(", ")}`,
-    );
-  }
-  return found;
-}
-
-describe("what the sweep lets through", () => {
-  test("a page that breaks nothing passes", () => {
-    expect(outcome("a page that breaks nothing passes").ok).toBe(true);
-  });
-
-  test("an allowlisted embed's console error is tolerated", () => {
-    expect(outcome("an allowlisted embed's console error is tolerated").ok).toBe(true);
-  });
-
-  // Playwright hands a pageerror no frame, so the embed's own throw is placed by
-  // the URL in its stack. This passing is what says the allowlist could reach it
-  // by the embed's address: keyed on the page's, the pattern would not match.
-  // Documented, not fixed: the keys are unanchored regular expressions.
-  test("an unanchored key reaches the page next door", () => {
-    expect(outcome("an unanchored key reaches the page next door").ok).toBe(true);
-  });
-
-  test("an embed's thrown error is attributed to the embed", () => {
-    expect(outcome("an embed's thrown error is attributed to the embed").ok).toBe(true);
-  });
-
-  test.each([
-    "a page that moves because the user clicked or typed passes",
-    "a page that moves once a save is answered and its list read again passes",
-    "the same asked for through XMLHttpRequest passes",
-    "the same asked for by page.selectOption passes",
-    "a save the test holds back, and its answer after that, passes",
-    "a page that moves once a save that was sent on elsewhere is answered passes",
-    "a page whose clock the test stopped passes",
-    "a shift under page.emulateMedia passes",
-    "a shift under page.fill passes",
-    "a shift under a locator's fill passes",
-    "a shift under an element handle's fill passes",
-    "a shift under page.selectOption passes",
-    "a shift under a locator's selectOption passes",
-    "a shift under page.setInputFiles passes",
-    "a shift under a locator's setInputFiles passes",
-    "an allowlisted page's embed may shift it",
-    "an entry no test reaches costs nothing",
-    "a page without JavaScript is left alone",
-    "a sandboxed page without scripts is left alone",
-  ])("%s", (title) => {
+  test.each(CASES.map(({ title, breaks }) => [title, breaks] as const))("%s", (title, breaks) => {
     const { ok, said } = outcome(title);
-    expect(said).toBe("");
-    expect(ok).toBe(true);
-  });
-});
-
-describe("what the sweep catches", () => {
-  test.each([
-    [
-      "a console error fails the test that visited it",
-      "console.error",
-      "a request this page depends on failed",
-    ],
-    ["a page that throws fails the test that visited it", "pageerror", "reading 'atAll'"],
-    ["a page wider than its viewport fails", "overflow", "1600px of content in a 800px viewport"],
-    ["overflow that appears after the page loaded fails", "overflow", "in a 800px viewport"],
-    ["a page the test navigated away from is still swept", "overflow", "/overflow"],
-    ["a page that overflows after load and is left at once is swept", "overflow", "/after-load"],
-    ["an opener-written blank popup is swept like any other", "overflow", "about:blank"],
-    ["a page reached by clicking a link is swept", "overflow", "/overflow"],
-    [
-      "an allowlist that matches nothing tolerates nothing",
-      "console.error",
-      "the embed is unhappy",
-    ],
-    ["our own error cannot wear a vendor's name", "console.error", "this one is ours"],
-    [
-      "an anchored key stops at the page it names",
-      "console.error",
-      "the almost-clean page is unhappy",
-    ],
-    [
-      "a page that navigates on a timer still reports what it measured",
-      "overflow",
-      "in a 800px viewport",
-    ],
-    [
-      "a popup is swept like any other page",
-      "console.error",
-      "a request this page depends on failed",
-    ],
-    ["overflow that arrives with a subresource is swept", "overflow", "img#slow"],
-    ["a shift while the page loads fails", "layout-shift", "/image-shift"],
-    ["a shift after the page loaded fails", "layout-shift", "/late-shift"],
-    [SLOW_FILL, "layout-shift", "/slow-fill"],
-    ["a page that replaces the reporter is still swept", "overflow", "/rebinds"],
-    ["a shift under a frame's own fill fails", "layout-shift", "/acted"],
-    ["a shift while page.fill waits for its field fails", "layout-shift", "/late-form"],
-    ["a shift while a locator's fill waits for its field fails", "layout-shift", "/late-form"],
-    ["a shift while one of two fills waits for its field fails", "layout-shift", "/late-form"],
-    [
-      "a page's own input event while page.fill waits excuses nothing",
-      "layout-shift",
-      "/self-input-wait",
-    ],
-    [
-      "a page's own input event while selectOption waits excuses nothing",
-      "layout-shift",
-      "/self-input-wait",
-    ],
-    ["a page that dispatches input itself and then shifts fails", "layout-shift", "/self-input"],
-    ["a page the test left by a link still reports its shift", "layout-shift", "/late-shift"],
-    ["a shift that arrives long after the click fails", "layout-shift", "/slow-panel"],
-    ["a page that moves once a read is answered late fails", "layout-shift", "/read-late"],
-    [
-      "a page that reads on after the list was read again, and then moves, fails",
-      "layout-shift",
-      "/read-on",
-    ],
-    ["a page that moves on the answer to its own write fails", "layout-shift", "/writes-by-itself"],
-    [
-      "a page that goes on writing after a save, and then moves, fails",
-      "layout-shift",
-      "/writes-on",
-    ],
-    [
-      "a page that moves long after a save fails, however busy the test is",
-      "layout-shift",
-      "/saved-at-once",
-    ],
-    ["a report only the page would write is told as it is", "overflow", "/malformed-report"],
-    ["an embed that shifts its host fails the host", "layout-shift", "/shifting-embed"],
-    ["an entry for a shifting embed covers no other page", "layout-shift", "/late-shift"],
-    [
-      "an allowlist key that is not a pattern says so",
-      'sweepAllowlist key "(unclosed"',
-      "is not a regular expression",
-    ],
-  ])("%s", (title, kind, detail) => {
-    const { ok, said } = outcome(title);
-    expect(ok).toBe(false);
-    expect(said).toContain(kind);
-    expect(said).toContain(detail);
+    expect(ok, said).toBe(breaks === undefined);
+    expect(
+      (breaks ?? []).filter((part) => !said.includes(part)),
+      said,
+    ).toEqual([]);
   });
 
   // A frame from another origin can call the bridge — nothing stops it — so what
@@ -766,10 +691,7 @@ describe("what the sweep catches", () => {
   // wrote into the sentence. The page's own overflow is still reported, which is
   // how a run that dropped everything is told from one that dropped the forgery.
   test("nothing a frame invents reaches the failure", () => {
-    const { ok, said } = outcome("a frame cannot report a violation for the page carrying it");
-    expect(ok).toBe(false);
-    expect(said).toContain("overflow at");
-    expect(said).toContain("div#wide");
+    const { said } = outcome("a frame cannot report a violation for the page carrying it");
     for (const forged of ["forged", "cdn.vendor", "a frame wrote this"]) {
       expect(said).not.toContain(forged);
     }
@@ -781,10 +703,7 @@ describe("what the sweep catches", () => {
   // own. The `::error` text itself remains, mid-sentence, where it is inert —
   // and asserting it away would be asserting something this does not do.
   test("no control character a page wrote reaches the annotation", () => {
-    const { ok, said } = outcome(
-      "a violation's own text cannot carry an escape or a workflow command",
-    );
-    expect(ok).toBe(false);
+    const { said } = outcome("a violation's own text cannot carry an escape or a workflow command");
     // The runner colours its own diff, so the line is stripped of *that* before
     // anything is asserted about what the page managed to write.
     const line =
@@ -812,16 +731,8 @@ describe("what the sweep catches", () => {
   // it measured crossed as it was measured — and the one thing that must not
   // happen is the closure being reported in place of the violation.
   test("a page closing itself does not replace the verdict", () => {
-    const { ok, said } = outcome("a popup that closes itself still reports what it measured");
-    expect(ok).toBe(false);
-    expect(said).toContain("the popup is unhappy");
+    const { said } = outcome("a popup that closes itself still reports what it measured");
     expect(said).not.toContain("Target page, context or browser has been closed");
-  });
-
-  // The diagnostic names the element, because "something is 800px too wide" is
-  // a page nobody can fix and `div#wide` is one somebody can.
-  test("an overflow diagnostic names what is sticking out", () => {
-    expect(outcome("a page wider than its viewport fails").said).toContain("div#wide");
   });
 
   // Each of them exactly once. A sweep that lost one dropped a popup's first
@@ -829,8 +740,7 @@ describe("what the sweep catches", () => {
   // context both, or counting Playwright's replay of what a popup said before it
   // was reported as a second message.
   test("an error a popup logs before it is reported is swept, once", () => {
-    const { ok, said } = outcome("an error a popup logs before it is reported is swept");
-    expect(ok).toBe(false);
+    const { said } = outcome("an error a popup logs before it is reported is swept");
     const heard = Array.from(
       { length: WRITTEN },
       (_, n) => said.split(`written popup ${n} is unhappy`).length - 1,
@@ -851,112 +761,74 @@ describe("what the sweep catches", () => {
   // The page's sentence is cut at a length, and what to do is not the page's to
   // say: it reaches the message whatever the page wrote.
   test("a shift diagnostic keeps its score and its advice past a long description", () => {
-    const { ok, said } = outcome("a shift of long-named elements keeps its score and its advice");
-    expect(ok).toBe(false);
-    expect(said).toContain("…");
+    const { said } = outcome("a shift of long-named elements keeps its score and its advice");
     expect(said).toMatch(/score 0\.\d{4}/);
     expect(said).toContain("reserve the space for whatever arrives late");
   });
 
-  // The name Playwright gives a call is the first thing a consumer reads of a
-  // failing one, and a wrapper is where it can go wrong.
-  test.each(NAMED.map(([name]) => name))("a failing %s keeps its name", (name) => {
-    const { ok, said } = outcome(`a failing ${name} is named ${name}`);
-    expect(ok).toBe(false);
-    expect(said).toContain(`${name}: `);
-  });
-
-  // What to do, not what went wrong: the allowlist is the other half of the fix.
-  test("the diagnostic says what to do about it", () => {
-    expect(outcome("a page wider than its viewport fails").said).toContain("sweepAllowlist");
-  });
-});
-
-// Every shift counts, however early, so the verdict on a page whose shift is
-// fixed has to come out the same on every run. A page whose shift comes and goes
-// fails on the runs it shifts, which is the trade the export's page names.
-describe("the shift verdict, run after run", () => {
-  test.each(STEADY.map(({ title, passes }) => [title, passes] as const))(
-    "%s comes out the same every run, quiet and slowed",
-    (title, passes) => {
-      for (const renderer of ["quiet", "slowed"]) {
-        expect({ renderer, verdicts: outcome(`${title}, ${renderer}`, steady).verdicts }).toEqual({
-          renderer,
-          verdicts: Array.from({ length: RUNS }, () => passes),
-        });
-      }
-    },
-  );
-});
-
-// Draining is a wait, and a wait nobody bounds is a suite nobody runs. Both
-// cases here are about what leaving a page costs, counted as the sleep the drain
-// asked for rather than timed: a drain that waited on a cap, or on a same-document
-// navigation, asks for seconds of it, and a loaded box asks for no more.
-describe("what leaving a page costs", () => {
-  test("an animated page is bounded by its cutoff, not by a cap", () => {
-    const { ok, asked } = outcome("leaving an animated page costs no more than its budget");
-    expect(ok).toBe(true);
+  // Draining is a wait, and a wait nobody bounds is a suite nobody runs. Both
+  // cases here are about what leaving a page costs, counted as the sleep the drain
+  // asked for rather than timed: a drain that waited on a cap, or on a same-document
+  // navigation, asks for seconds of it, and a loaded box asks for no more.
+  test("leaving an animated page is bounded by its cutoff, not by a cap", () => {
+    const { asked } = outcome("leaving an animated page costs no more than its budget");
     expect(asked).toHaveLength(1);
     for (const sleep of asked) expect(sleep).toBeLessThanOrEqual(HORIZON);
   });
 
-  test("and a same-document navigation waits for nothing", () => {
-    const { ok, asked } = outcome("a same-document navigation does not stall the next one");
-    expect(ok).toBe(true);
+  test("leaving after a same-document navigation waits for nothing", () => {
+    const { asked } = outcome("a same-document navigation does not stall the next one");
     expect(asked).toEqual([0]);
+  });
+
+  test("a config that says nothing of video records nothing without the switch", () => {
+    expect(outcome("a page that breaks nothing passes").videos).toEqual([]);
   });
 });
 
 describe("recording a video of every page", () => {
+  // The config switches video off, in the form that carries a size of its own:
+  // the switch has to win over the config, and to keep the rest of it.
+  const outcome = ran(files(RECORDED), {
+    env: { E2E_VIDEO: "on" },
+    use: { video: { mode: "off", size: SIZE } },
+  });
+
   test.each([
     ["one page leaves one video", 1],
     ["a popup leaves a video of its own", 2],
   ])("%s, under a config that switched video off", (title, pages) => {
-    const { ok, videos } = outcome(title, recorded);
+    const { ok, videos } = outcome(title);
     expect(ok).toBe(true);
-    expect(videos).toHaveLength(pages);
+    expect(videos.map(({ width, height }) => ({ width, height }))).toEqual(
+      Array.from({ length: pages }, () => SIZE),
+    );
     for (const { bytes } of videos) expect(bytes).toBeGreaterThan(0);
   });
 
   test("a recorded page is still swept", () => {
-    const { ok, said, videos } = outcome("a console error still fails while recording", recorded);
+    const { ok, said, videos } = outcome("a console error still fails while recording");
     expect(ok).toBe(false);
     expect(said).toContain("a request this page depends on failed");
     expect(videos).toHaveLength(1);
   });
 
-  test("the config's own video size is kept", () => {
-    const { videos } = outcome("a plain page", sized);
-    expect(videos.map(({ width, height }) => ({ width, height }))).toEqual([SIZE]);
-  });
-
   test("a spec file that sets video itself keeps its own setting", () => {
-    const { ok, videos } = outcome("a spec file's own video setting wins", recorded);
+    const { ok, videos } = outcome("a spec file's own video setting wins");
     expect(ok).toBe(true);
     expect(videos).toEqual([]);
   });
 
-  test("without the switch, a config that asks for video records", () => {
-    expect(outcome("a plain page", configured).videos).toHaveLength(1);
-  });
-
-  test("without the switch, a config that says nothing records nothing", () => {
-    expect(outcome("a page that breaks nothing passes").videos).toEqual([]);
-  });
-
-  test("a blank switch is no switch", () => {
-    const { ok, videos } = outcome("a plain page", blank);
-    expect(ok).toBe(true);
-    expect(videos).toEqual([]);
-  });
-
-  // A value read as off is a run that was asked for a recording and left none,
-  // and went green doing it. `off` among them: the switch has one value.
-  test.each(["true", "off"])("E2E_VIDEO=%s refuses the run and names the one value", (value) => {
-    const refused = refusals.get(value) ?? "";
-    expect(refused).toContain(`E2E_VIDEO is "${value}"`);
-    expect(refused).toContain('the one value it takes is "on"');
+  // Read as a page opens, a switch nobody can read would stop each test in turn.
+  test("a switch nobody can read fails the run as the sweep is imported", async () => {
+    const importing = Bun.spawn([process.execPath, "-e", `await import(${SWEEP})`], {
+      env: { ...plainly(Bun.env), E2E_VIDEO: "off" },
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const said = await new Response(importing.stderr).text();
+    expect(await importing.exited).toBe(1);
+    expect(said).toContain('E2E_VIDEO is "off"');
   });
 });
 
@@ -966,9 +838,11 @@ describe("recording a video of every page", () => {
 // cannot load at all (`tsdown.config.ts` has why). What has to hold is that
 // these two do, by the specifiers the repo contract and the base config name.
 describe("the exports a spec imports", () => {
+  const outcome = ran({ "consumer.spec.ts": INSTALLED });
+
   test("load from an installed package under Playwright's own runner", () => {
-    const ran = installed.get("a consumer's spec runs");
-    expect(ran?.said).toBe("");
-    expect(ran?.ok).toBe(true);
+    const { ok, said } = outcome("a consumer's spec runs");
+    expect(said).toBe("");
+    expect(ok).toBe(true);
   });
 });
