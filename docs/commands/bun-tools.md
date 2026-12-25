@@ -48,13 +48,34 @@ stdin, the working directory and the exit status are the tool's own. `bun-tools`
 hands SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGALRM, SIGUSR1 and SIGUSR2 to the tool
 and waits for it to end. SIGKILL reaches no program, so after one the tool runs
 on by itself. A tool that a signal ends gives 128 and that signal's number.
-Three statuses are `bun-tools`' own:
+Four statuses are `bun-tools`' own:
 
 | Status | When                                                         |
 | ------ | ------------------------------------------------------------ |
 | 2      | the first argument is not `lint`, `fmt` or `check`           |
+| 125    | a write would reach a file with a second hard link           |
 | 126    | Bun's program is installed and does not start                |
 | 127    | the package that holds Bun for this machine is not installed |
+
+## What it does not write into
+
+bun hard-links the packages it installs to its own store, so one file on the
+disk is that package in every checkout on the machine. A write into one of them
+changes them all, and an install that was set aside as `node_modules.old` is a
+folder like any other to a formatter.
+
+Before a run that writes, which is `fmt` on files and `lint` with `--fix`,
+`--fix-suggestions` or `--fix-dangerously`, `bun-tools` therefore asks the tool
+for the files it would write (`--list-files`). Where one of them has a second
+hard link, it writes nothing, names the file and ends with 125:
+
+- Move an installed package out of the repository, or name its folder in
+  `.gitignore`.
+- Put a copy in the place of a file of your own that is linked to another
+  checkout.
+
+It also ends with 125 where the list cannot be had, and where the files are not
+to be found from the working directory, as with `fmt --cwd`.
 
 ## Where it differs from oxlint
 
