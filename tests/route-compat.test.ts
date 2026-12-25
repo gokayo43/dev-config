@@ -6,8 +6,9 @@ import { allowlistFrom, type Verdict } from "../.github/actions/_lib/gate.ts";
 import { routeCompat, SNAPSHOT, snapshotOf } from "../.github/actions/db-gate/route-compat.ts";
 import type { Route } from "../route-log.ts";
 
+import { actionStep } from "./action-step.ts";
 import { containing } from "./matchers.ts";
-import { git, history, materialise, type Tree } from "./tree.ts";
+import { git, history, materialise, scratch, type Tree } from "./tree.ts";
 
 /**
  * The floor is a comparison between three things — the app's own route table,
@@ -96,9 +97,15 @@ const SETTLED: Scenario = { at: SERVED, committed: SERVED, served: SERVED };
 
 describe("the snapshot the app keeps honest", () => {
   test("a snapshot that is the app's route table is what a passing run looks like", async () => {
-    const { verdict } = await drive(SETTLED);
+    const { verdict, at, evidence } = await drive(SETTLED);
     expect(verdict.problems).toEqual([]);
     expect(verdict.log).toBeUndefined();
+    expect(verdict.note).toBe(
+      `route compatibility: 3 routes served; of the 3 at ${at}, 3 still served and 0 retired`,
+    );
+    // The gate is the generator, so the content is written whichever way this
+    // floor went: where a later step fails, it is what the app declared.
+    expect(evidence).toBe(snapshotOf(SERVED));
   });
 
   // The whole point of committing it: the file is the thing a diff shows, and a
@@ -182,14 +189,6 @@ describe("the snapshot the app keeps honest", () => {
       evidence: join(repo.root, "evidence.json"),
     });
     expect(verdict.problems).toEqual([]);
-  });
-
-  // The gate is the generator, so the content is written whichever way this floor
-  // went: where it refuses, that is the file to copy, and where a later step
-  // fails it is what the app declared.
-  test("the content is written for the artifact even on a run with nothing to fix", async () => {
-    const { evidence } = await drive(SETTLED);
-    expect(evidence).toBe(snapshotOf(SERVED));
   });
 });
 
@@ -281,14 +280,6 @@ describe("the snapshot's own shape", () => {
 });
 
 describe("the routes the base ref served", () => {
-  test("a route the base ref served and this branch still serves is held", async () => {
-    const { verdict, at } = await drive(SETTLED);
-    expect(verdict.problems).toEqual([]);
-    expect(verdict.note).toBe(
-      `route compatibility: 3 routes served; of the 3 at ${at}, 3 still served and 0 retired`,
-    );
-  });
-
   // The floor itself. Nothing else in the database job notices a route that
   // stopped being registered: the app boots, and the fuzzer is happy because
   // what is gone is not in the table it reads.
@@ -296,20 +287,15 @@ describe("the routes the base ref served", () => {
   // reader of the red has one edit to make and should be able to copy it: an
   // implementation that names the input without showing the line sends them to
   // a docs page to work out a grammar.
-  test("the refusal shows the route-retire line that would sanction it", async () => {
-    const [message = ""] = await problems({
+  test("a route the base ref served and this branch does not is refused", async () => {
+    const refused = await problems({
       at: SERVED,
       committed: [HEALTH, PRESETS],
       served: [HEALTH, PRESETS],
     });
-    expect(message).toContain("route-retire");
-    expect(message).toContain("'POST /presets -- ");
-  });
-
-  test("a route the base ref served and this branch does not is refused", async () => {
-    expect(
-      await problems({ at: SERVED, committed: [HEALTH, PRESETS], served: [HEALTH, PRESETS] }),
-    ).toEqual([containing("POST /presets was served at")]);
+    expect(refused).toEqual([containing("POST /presets was served at")]);
+    expect(refused).toEqual([containing("route-retire")]);
+    expect(refused).toEqual([containing("'POST /presets -- ")]);
   });
 
   test("a route this branch adds is free", async () => {
@@ -492,17 +478,12 @@ describe("retiring a route deliberately", () => {
     );
   });
 
-  // One line written twice is one exemption. Grading the entries as written
+  // An entry whose route is still served retires nothing, and is refused. One
+  // line written twice is one exemption. Grading the entries as written
   // hands the reader two identical annotations for one edit, which is the shape
   // of a gate people learn to skim.
   test("the same entry written twice earns one diagnostic, not two", async () => {
     expect(await problems({ ...SETTLED, retire: `${RETIRED}\n${RETIRED}` })).toEqual([
-      containing("route-retire retires POST /presets, which this app still serves"),
-    ]);
-  });
-
-  test("an entry that retires nothing, because the route is still served, is refused", async () => {
-    expect(await problems({ ...SETTLED, retire: RETIRED })).toEqual([
       containing("route-retire retires POST /presets, which this app still serves"),
     ]);
   });
@@ -570,4 +551,37 @@ describe("retiring a route deliberately", () => {
   test("a repo passing no route-retire at all is not told anything about it", async () => {
     expect(await problems({ ...SETTLED, lifecycle: "dev" })).toEqual([]);
   });
+});
+
+// The action's step, over its own environment. The wrong implementation is an
+// entry point or a step that swaps two of these, which are all strings: every
+// case above calls the rule past them.
+test("the step hands the gate the route table, the retired routes, the push and the evidence path", async () => {
+  const manifest = JSON.stringify({ name: "fixture", lifecycle: "live" });
+  const tree = (routes: readonly Route[]): Tree => ({
+    "package.json": manifest,
+    [SNAPSHOT]: snapshotOf(routes),
+  });
+  const now = [HEALTH, PRESETS];
+  // Pushed over the first commit, not the parent, which is what is read without it.
+  await using repo = await history(tree(SERVED), tree([HEALTH]), tree(now));
+  const [before = ""] = repo.revs;
+  await using runner = await scratch();
+  await Bun.write(join(runner.root, "route-log.json"), JSON.stringify({ routeTable: now }));
+  const { status, stdout } = await actionStep(
+    "db-gate",
+    "route-compat.main.ts",
+    {
+      "runner.temp": runner.root,
+      "inputs.route-retire": RETIRED,
+      "github.base_ref": "",
+      "github.event.before": before,
+    },
+    repo.root,
+  );
+  expect(stdout).toBe(
+    `::notice::route compatibility: 2 routes served; of the 3 at ${before.slice(0, 7)}, 2 still served and 1 retired\n`,
+  );
+  expect(status).toBe(0);
+  expect(await Bun.file(join(runner.root, SNAPSHOT)).text()).toBe(snapshotOf(now));
 });

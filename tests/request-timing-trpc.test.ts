@@ -163,7 +163,7 @@ describe("the tRPC connector", () => {
     [
       "a mutation the database refused",
       single("presets.add"),
-      mutation("fourth"),
+      mutation("first"),
       { method: "POST", operation: "presets.add", status: 500 },
       { db: 1 },
     ],

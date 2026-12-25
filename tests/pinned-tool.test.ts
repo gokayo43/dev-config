@@ -69,6 +69,11 @@ async function loaded(
   return { status, ran: out };
 }
 
+/** What the tool the loader put in `dir` prints. */
+async function saidBy(dir: string): Promise<string> {
+  return await new Response(Bun.spawn([join(dir, "tool")], { stdout: "pipe" }).stdout).text();
+}
+
 describe("a pinned tool that did not arrive verified", () => {
   // Security 1 and failure 1: sourced under `&&` or without errexit, the loader
   // used to stop on a failure only where the caller's shell had errexit on, so
@@ -136,8 +141,30 @@ describe("a pinned tool that did not arrive verified", () => {
       await standInCurl(folder.root, pinned, 22),
     );
     expect(reused).toEqual({ status: 0, ran: "loaded\n" });
-    const tool = Bun.spawn([join(dir, "tool")], { stdout: "pipe" });
-    expect(await new Response(tool.stdout).text()).toBe("the pinned tool\n");
+    expect(await saidBy(dir)).toBe("the pinned tool\n");
+  });
+
+  // A cache folder outlives the pin that filled it. The likeliest wrong loader
+  // asks whether there is a receipt and not what it says, and keeps running the
+  // release before the one Renovate just moved the pin to.
+  test("a tool kept under another pin is fetched again and replaced", async () => {
+    await using folder = await scratch();
+    const dir = join(folder.root, "tools");
+    await mkdir(dir);
+    for (const [status, release] of ["the last release", "this release"].entries()) {
+      const served = await archive(folder.root, `release-${status}`, release);
+      const sha256 = sha256Of(await Bun.file(served).arrayBuffer());
+      const bin = join(folder.root, `bin-${status}`);
+      await mkdir(bin);
+      const { status: loader } = await loaded(
+        "and-list",
+        dir,
+        sha256,
+        await standInCurl(bin, served, 0),
+      );
+      expect(loader).toBe(0);
+      expect(await saidBy(dir)).toBe(`${release}\n`);
+    }
   });
 });
 

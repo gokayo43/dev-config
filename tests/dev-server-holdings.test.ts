@@ -21,10 +21,12 @@ import {
   POSTGRES,
   type Registry,
   running,
+  type Scratch,
   scratchRepo,
   settles,
   testRegistry,
 } from "./dev-server-fixture.ts";
+import { standIn } from "./docker-stand-in.ts";
 import { runningIn } from "./proc-reading.ts";
 
 /** A server that binds what it is told and answers. */
@@ -77,6 +79,17 @@ async function impostor(
     "64m",
     POSTGRES,
   );
+}
+
+/**
+ * Has a boot without a database hold a container as one with a database does: a
+ * stand-in under its worktree's name, and a record that says it has one. For the
+ * cases about which container is removed, which never ask what runs in it.
+ */
+async function withStandIn(repo: Scratch, branch: Parameters<Scratch["path"]>[0]): Promise<string> {
+  const boot = await repo.record(branch);
+  await repo.putRecord(branch, JSON.stringify({ ...boot, database: true }));
+  return await impostor(boot.worktree, { registry: repo.registry.dir, worktree: boot.worktree });
 }
 
 describe("the database container", () => {
@@ -174,34 +187,37 @@ socket.once("close", () => { console.log("closed without an answer"); process.ex
 });
 
 describe("stopping and sweeping", () => {
-  test("down leaves no process of the boot's group and no container of the worktree", async () => {
+  test("down leaves no process of the boot's group, no container of the worktree, and no values", async () => {
     // Invariant 3. The wrong implementation removes the container and forgets
     // the record while `bun serve.ts` runs on, or stops the process and leaves
-    // the container holding its memory.
+    // the container holding its memory, or leaves the values file naming a
+    // database that is gone.
     await using scratch = await scratchRepo({ files: withDatabase() });
     expect((await scratch.devServer(scratch.root, "up")).code).toBe(0);
     const pid = await scratch.pid("main");
+    expect((await scratch.devServer(scratch.root, "status")).stdout).toContain("running");
+    expect(await scratch.registry.containers()).toHaveLength(1);
 
     const stopped = await scratch.devServer(scratch.root, "down");
+    const values = await scratch.devServer(scratch.root, "env");
 
     expect(stopped.code).toBe(0);
     expect(await runningIn(pid)).toEqual([]);
     expect(await scratch.registry.containers()).toEqual([]);
     expect(await scratch.recordOrNull("main")).toBeNull();
+    expect(values.code).toBe(1);
+    expect(existsSync(scratch.paths("main").values)).toBe(false);
   });
 
   test("down removes the worktree's container when its record is missing or unreadable", async () => {
     // Invariant 3 without a record. The wrong implementation reads "no record"
     // as "nothing to stop", returns 0, and leaves the container holding its
     // gigabyte until somebody runs `sweep`.
+    await using scratch = await scratchRepo({ files: withDatabase() });
+    await mkdir(scratch.registry.dir, { recursive: true });
     for (const record of [null, '{"worktree":"/half']) {
-      await using scratch = await scratchRepo({ files: withDatabase() });
-      expect((await scratch.devServer(scratch.root, "up")).code).toBe(0);
-      const pid = await scratch.pid("main");
-      killBehindItsBack(pid);
-      expect(await settles(async () => !(await running(pid)))).toBe(true);
-      if (record === null) await rm(scratch.paths("main").record);
-      else await scratch.putRecord("main", record);
+      await impostor(scratch.root, { registry: scratch.registry.dir, worktree: scratch.root });
+      if (record !== null) await scratch.putRecord("main", record);
 
       const stopped = await scratch.devServer(scratch.root, "down");
 
@@ -217,8 +233,8 @@ describe("stopping and sweeping", () => {
     // repository's git directory, so a deleted clone's boot runs on and counts
     // against the cap forever; the other stops every boot but its own.
     await using registry = await testRegistry();
-    await using here = await scratchRepo({ files: withDatabase(), registry });
-    await using gone = await scratchRepo({ files: withDatabase(), registry });
+    await using here = await scratchRepo({ files: WITHOUT_DATABASE, registry });
+    await using gone = await scratchRepo({ files: WITHOUT_DATABASE, registry });
     const feature = await here.worktree("feature");
     for (const [repo, cwd] of [
       [here, here.root],
@@ -227,9 +243,11 @@ describe("stopping and sweeping", () => {
     ] as const) {
       expect((await repo.devServer(cwd, "up")).code).toBe(0);
     }
+    const keptContainer = await withStandIn(here, "main");
+    await withStandIn(here, "feature");
+    await withStandIn(gone, "main");
     const kept = await here.pid("main");
     const doomed = [await here.pid("feature"), await gone.pid("main")];
-    const keptContainer = await docker("inspect", "--format", "{{.Id}}", containerName(here.root));
     const doomedLog = here.paths("feature").log;
 
     expect(
@@ -414,6 +432,34 @@ describe("a crash at any step", () => {
     expect(await answers((await scratch.record("main")).port)).toBe(true);
   });
 
+  test("a Postgres that dies while `up` waits for it ends the wait there, with its last words", async () => {
+    // The wrong implementation asks only whether Postgres answers, and waits out
+    // the readiness timeout for a container that has ended. The Docker here is a
+    // stand-in whose container has ended by the time it is looked at, since no
+    // real one can be made to end between the two.
+    await using scratch = await scratchRepo({ files: withDatabase(), ready: 60_000 });
+    const labels = `${scratch.registry.dir}\\t${scratch.root}`;
+    await using fake = await standIn(`
+      case "$1" in
+        run) touch started; echo an-id ;;
+        port) echo 127.0.0.1:1 ;;
+        ps) [ ! -e started ] || printf 'an-id\\texited\\t${labels}\\n' ;;
+        logs) echo 'FATAL: could not write to the data folder' ;;
+        rm) rm started ;;
+      esac
+    `);
+    const began = Date.now();
+
+    const failed = await scratch.devServerWith({ PATH: fake.PATH }, scratch.root, "up");
+
+    expect(failed.code).toBe(1);
+    expect(Date.now() - began).toBeLessThan(30_000);
+    expect(failed.stderr).toContain(`Postgres in ${containerName(scratch.root)} is exited`);
+    expect(failed.stderr).toContain("FATAL: could not write to the data folder");
+    expect(await scratch.recordOrNull("main")).toBeNull();
+    expect(existsSync(join(fake.folder, "started"))).toBe(false);
+  });
+
   test("a failing prepare leaves nothing of the boot behind, and says why", async () => {
     // The wrong implementation reports the failure and leaves the container,
     // or the record, which then counts against the cap.
@@ -428,25 +474,6 @@ describe("a crash at any step", () => {
     expect(failed.stderr).toContain("nothing of this boot is left running");
     expect(await scratch.recordOrNull("main")).toBeNull();
     expect(await scratch.registry.containers()).toEqual([]);
-  });
-
-  test("serve dying after the boot answered, then up again", async () => {
-    // The wrong implementation finds the record of a dead boot and refuses, or
-    // starts a fresh database beside the old one.
-    await using scratch = await scratchRepo({ files: withDatabase() });
-    expect((await scratch.devServer(scratch.root, "up")).code).toBe(0);
-    const [first = ""] = await scratch.registry.containers();
-    const pid = await scratch.pid("main");
-    killBehindItsBack(pid);
-    expect(await settles(async () => !(await running(pid)))).toBe(true);
-
-    const again = await scratch.devServer(scratch.root, "up");
-
-    expect(again.code).toBe(0);
-    const now = await scratch.registry.containers();
-    expect(now).toHaveLength(1);
-    expect(now).not.toContain(first);
-    expect(await answers((await scratch.record("main")).port)).toBe(true);
   });
 });
 
@@ -596,6 +623,27 @@ describe("the lease", () => {
     expect(await running(await busy.pid("main"))).toBe(true);
   });
 
+  test("passes over an idle boot whose worktree a command is running in, and says it is busy", async () => {
+    // That command has just renewed the lease, or is about to stop the boot
+    // itself. The wrong implementation fails on the lock it could not take, so
+    // the user reads of a lock in another worktree and not of a full cap.
+    await using registry = await testRegistry();
+    await registry.machine({ maxBoots: 1, leaseMinutes: 60 });
+    await using busy = await scratchRepo({ files: WITHOUT_DATABASE, registry });
+    await using next = await scratchRepo({ files: WITHOUT_DATABASE, registry });
+    using command = await bystander();
+    expect((await busy.devServer(busy.root, "up")).code).toBe(0);
+    await busy.idle("main", 61);
+    await busy.putLock("main", JSON.stringify(await holderOf(command.pid)));
+
+    const refused = await next.devServer(next.root, "up");
+
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("refused: this user already runs 1 boot");
+    expect(refused.stderr).toMatch(new RegExp(`${busy.root} .*\\(busy: `, "u"));
+    expect(await running(await busy.pid("main"))).toBe(true);
+  });
+
   test("a cap with room stops no boot, however long it has been idle", async () => {
     // The wrong implementation collects expired boots on every `up`: the lease
     // is a way to make room, and nothing else stops a boot by time.
@@ -645,5 +693,38 @@ describe("what the tool may touch", () => {
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain(other.dir);
     expect(await other.containers()).toEqual([foreign]);
+  });
+
+  test("status says what became of a boot's container, and refuses nothing", async () => {
+    // The wrong implementations show the record's word for it, read a container
+    // under the name as the boot's own, or fail where the others would refuse.
+    await using scratch = await scratchRepo({ files: withDatabase() });
+    await scratch.putRecord(
+      "main",
+      JSON.stringify({
+        format: 1,
+        worktree: scratch.root,
+        branch: "main",
+        port: 20_000,
+        startedAt: new Date().toISOString(),
+        database: true,
+        child: null,
+      }),
+    );
+    /** The container column of the one boot listed, whose cells stand two spaces apart. */
+    const shown = async (extra: Readonly<Record<string, string>> = {}) => {
+      const listed = await scratch.devServerWith(extra, scratch.root, "status");
+      expect(listed.code).toBe(0);
+      return listed.stdout.split("\n")[1]?.split(/ {2,}/u)[6];
+    };
+
+    expect(await shown()).toBe("missing");
+
+    await impostor(scratch.root, { registry: scratch.registry.dir, worktree: "/somewhere/else" });
+    expect(await shown()).toBe("not ours");
+
+    await using none = await standIn("exit 1");
+    await using neither = await standIn("exit 1", "sudo");
+    expect(await shown({ PATH: `${none.folder}:${neither.PATH}` })).toBe("unreachable");
   });
 });

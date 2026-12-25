@@ -1,17 +1,20 @@
 /**
  * The derivation as plain functions: what a worktree's boot is called, which
- * block of ports it gets, and which port in it. Nothing here needs a machine.
+ * block of ports it gets, which port in it, and what a record read back is.
+ * Nothing here needs a machine.
  */
 import { describe, expect, test } from "bun:test";
 
 import {
   basePort,
+  type Boot,
   containerName,
   freePort,
   inBlock,
   PORT_CEILING,
   PORT_FLOOR,
   PORTS_PER_WORKTREE,
+  recordFrom,
   recordStem,
   worktreeSlug,
 } from "../dev-server-derive.ts";
@@ -138,5 +141,45 @@ describe("the derivation", () => {
       refusal = error instanceof Error ? error.message : String(error);
     }
     expect(refusal).toContain("20000-20009");
+  });
+});
+
+describe("a record read back", () => {
+  const RECORD: Boot = {
+    format: 1,
+    worktree: "/w/one",
+    branch: "main",
+    port: PORT_FLOOR,
+    startedAt: "2026-01-01T00:00:00.000Z",
+    database: false,
+    child: { pid: 2, bootId: "b", startTicks: 1 },
+  };
+
+  test("is a boot, with a child or without one, at the first port and at the last", () => {
+    for (const boot of [
+      RECORD,
+      { ...RECORD, child: null },
+      { ...RECORD, port: PORT_CEILING - 1 },
+    ]) {
+      expect(recordFrom(boot)).toEqual({ kind: "boot", boot });
+    }
+  });
+
+  // A record is the input to a `kill`: `0` is the caller's own process group and
+  // `1` is every process the user may signal. Kills a decoder that only asks
+  // "is it a number", and one that takes a port this tool never derives.
+  test.each([
+    ["a child that is the caller's own group", { child: { ...RECORD.child, pid: 0 } }],
+    ["a child that is every process", { child: { ...RECORD.child, pid: 1 } }],
+    ["a negative pid", { child: { ...RECORD.child, pid: -1 } }],
+    ["a pid that is no whole number", { child: { ...RECORD.child, pid: 1.5 } }],
+    ["a port below the range", { port: PORT_FLOOR - 1 }],
+    ["a port past the range", { port: PORT_CEILING }],
+    ["a database that is no yes or no", { database: "yes" }],
+  ])("is junk with %s", (_what, broken) => {
+    expect(recordFrom({ ...RECORD, ...broken })).toEqual({
+      kind: "junk",
+      why: "not the shape a dev-server record has",
+    });
   });
 });

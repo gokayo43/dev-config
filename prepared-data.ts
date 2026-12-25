@@ -87,10 +87,10 @@ export async function nameFor({ id, command, env, files, data, from }: Inputs): 
 }
 
 /** Runs `build` on a server that is ready. Answers why it gave up, or nothing once the state is there. */
-async function built(
-  { build }: PreparedData,
-  { deadlineMs }: Container,
-  { socket, exited }: Ready,
+export async function built(
+  { build }: Pick<PreparedData, "build">,
+  { deadlineMs }: Pick<Container, "deadlineMs">,
+  { socket, exited }: Pick<Ready, "socket" | "exited">,
 ): Promise<string | undefined> {
   using limit = timeLimit(deadlineMs);
   return await Promise.race([

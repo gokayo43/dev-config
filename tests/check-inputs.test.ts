@@ -51,20 +51,6 @@ const VALIDATION = await (async (): Promise<string> => {
   return script;
 })();
 
-/**
- * The inputs that step refuses by emptiness, named by the calls themselves,
- * each with what it needs: the database job for a `needs_postgres` call, the
- * mutation lane for a `needs_lane` one. The helpers are what make the set
- * readable from here — a hand-written `if` block per input was a set only a
- * person could enumerate, and enumerating it here is the second copy that goes
- * stale.
- */
-const GUARDED = [...VALIDATION.matchAll(/^\s*needs_(postgres|lane) (\S+) /gmu)].map(
-  ([, helper, name]) =>
-    [name ?? "", helper === "postgres" ? "database: postgres" : "mutation-lane: true"] as const,
-);
-const REFUSED_WHEN_EMPTY = GUARDED.map(([name]) => name);
-
 /** A repository with a turbo, which is what `affected: true` needs beside it. */
 const MONOREPO: Tree = { "turbo.json": '{ "tasks": {} }\n' };
 
@@ -98,25 +84,113 @@ const NOTHING_SET = {
   TEST_NETWORK: "",
 };
 
-/** The rows of README's input table, by the input each names. */
-const DOCUMENTED = ((): Map<string, string> => {
-  const rows = new Map<string, string>();
-  for (const line of PAGE.split("\n")) {
-    const named = /^\| `([a-z-]+)`\s+\|/u.exec(line);
-    if (named?.[1] !== undefined) rows.set(named[1], line);
-  }
-  return rows;
-})();
+/** The step's variable for an input. */
+const variableOf = (input: string): string => input.toUpperCase().replaceAll("-", "_");
+
+/** An input as a caller sets it who means it: a boolean by the word, and any other by a value of its own. */
+const asking = (input: string, value = "what the caller meant by it") => ({
+  [variableOf(input)]: record(INPUTS[input])["type"] === "boolean" ? "true" : value,
+});
+
+/** What meets each need, written as `database: postgres` or `probe-command`. */
+const met = (needs: readonly string[]): Record<string, string> =>
+  Object.fromEntries(
+    needs.flatMap((need) => {
+      const [input = "", value] = need.split(": ");
+      return Object.entries(asking(input, value));
+    }),
+  );
+
+/**
+ * Every input the README's table says needs another one, each with what its row
+ * says it needs. The page is the oracle: a list read off the step would lose an
+ * input with the guard that names it.
+ */
+const NEEDS = PAGE.split("\n")
+  .flatMap((line) => {
+    const input = /^\| `([a-z-]+)`\s+\|/u.exec(line)?.[1] ?? "";
+    return input in INPUTS
+      ? Array.from(line.matchAll(/Needs `([^`]+)`/gu), ([, need = ""]) => [input, need] as const)
+      : [];
+  })
+  .filter(([, need]) => need !== "turbo.json");
+
+const needsOf = (input: string): string[] =>
+  NEEDS.flatMap(([each, need]) => (each === input ? [need] : []));
 
 describe("the inputs that need another input", () => {
-  // The paragraph under that table used to enumerate these by hand, and had
-  // already gone stale — `fuzz-seed` was refused by the step and absent from the
-  // list. The row is where the fact belongs, since that is what a caller reads
-  // before passing an input, and this is what keeps the next one from being
-  // missing from it.
-  test.each(GUARDED)("%s says it needs %s in its own row of the README", (input, needs) => {
-    expect(DOCUMENTED.get(input) ?? `${input}: no row`).toContain(`Needs \`${needs}\``);
+  // Every case here sets the step's variables itself. The wrong implementation
+  // is one that reads another input's value, whose guard then never fires.
+  test("each reach the step in the variable of their own name", () => {
+    const guard = only(STEPS.map(record).filter((step) => scriptOf(step) === VALIDATION));
+    const handed = Object.entries(record(guard["env"])).map(([variable, value]) => [
+      variable,
+      String(value).replace(/inputs\['([a-z-]+)'\]/u, "inputs.$1"),
+    ]);
+    expect(Object.fromEntries(handed)).toEqual(
+      Object.fromEntries(
+        Object.keys(INPUTS)
+          .filter((input) => variableOf(input) in NOTHING_SET)
+          .map((input) => [variableOf(input), `\${{ inputs.${input} }}`]),
+      ),
+    );
   });
+
+  // The rows below take the page's word for which inputs these are, so an input
+  // the step guards and the page is silent on would be graded by none of them.
+  test("are the ones the step guards, no more and no fewer", () => {
+    const helpers = Array.from(
+      VALIDATION.matchAll(/^\s*needs_(postgres|lane) (\S+) /gmu),
+      ([, helper, input = ""]) =>
+        `${input} ${helper === "postgres" ? "database: postgres" : "mutation-lane: true"}`,
+    );
+    const written = Array.from(
+      VALIDATION.matchAll(/refuse "([a-z-]+)(?:: true)? needs (([a-z-]+)(?:: [a-z]+)?)/gu),
+      ([, input = "", need = "", other = ""]) => (other in INPUTS ? [`${input} ${need}`] : []),
+    );
+    expect([...helpers, ...written.flat()].toSorted()).toEqual(
+      NEEDS.map((pair) => pair.join(" ")).toSorted(),
+    );
+  });
+
+  // The step reads "the caller passed this" as "the value is non-empty", and a
+  // workflow cannot tell an unset input from one set to its default, since
+  // `github.event.inputs` is not populated for `workflow_call`. So a string here
+  // with any other default is one the guard refuses for every caller or none.
+  test.each([...new Set(NEEDS.map(([input]) => input))])("%s defaults to unset", (input) => {
+    const { type, default: unset } = record(INPUTS[input]);
+    expect(unset).toBe(type === "boolean" ? false : "");
+  });
+
+  // Every other need is met, so the refusal is this rule's own. The wrong
+  // implementations are the guard left out, one that asks only where the
+  // database job does not run, and a call that hands the helper its two
+  // arguments the other way round, which refuses nothing.
+  test.each(NEEDS)("%s is refused without %s", async (input, need) => {
+    const others = needsOf(input).filter((each) => each !== need);
+    const { status, output } = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      ...met(others),
+      ...asking(input),
+    });
+    expect(output).toMatch(new RegExp(`^::error::${input}(: true)? needs ${need}\\b`, "mu"));
+    expect(status).not.toBe(0);
+  });
+
+  // ...and its other half: a guard that refused the input whatever stood beside
+  // it would pass the row above and refuse every caller that meant it.
+  test.each([...new Set(NEEDS.map(([input]) => input))])(
+    "%s beside all it needs passes",
+    async (input) => {
+      const { status, output } = await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        ...met(needsOf(input)),
+        ...asking(input),
+      });
+      expect(output).toBe("");
+      expect(status).toBe(0);
+    },
+  );
 });
 
 describe("what a caller may pass, and what the jobs do with it", () => {
@@ -153,99 +227,6 @@ describe("what a caller may pass, and what the jobs do with it", () => {
     expect(status).not.toBe(0);
   });
 
-  // Two inputs ride on another input rather than on the job, so each is asked a
-  // second question here. Both are the same failure the step exists to prevent
-  // from the other side: the job is running, the input was passed, and nothing
-  // would have read it.
-  test("fixtures without the replay they are written into are refused", async () => {
-    const { status, output } = await ran(VALIDATION, MONOREPO, {
-      ...NOTHING_SET,
-      DATABASE: "postgres",
-      SEMANTIC_FIXTURES: "fixtures",
-    });
-    expect(output).toContain("::error::semantic-fixtures needs upgrade-gate: true");
-    expect(status).not.toBe(0);
-  });
-
-  // The rule the two goldens below are instances of, held over the whole set
-  // rather than over the pair that broke it. Read off the step instead of
-  // listed here: a list is a second statement of the set, and the copy that
-  // goes stale is the one nobody runs. Another input added to that guard is
-  // covered by this the moment it is written.
-  test("the suite found the inputs both guards refuse by emptiness", () => {
-    expect(GUARDED.map(([, needs]) => needs)).toContain("database: postgres");
-    expect(GUARDED.map(([, needs]) => needs)).toContain("mutation-lane: true");
-  });
-
-  // `needs_postgres` reads "the caller passed this" as "the value is non-empty",
-  // and a workflow cannot tell an unset input from one set to its default —
-  // `github.event.inputs` is not populated for `workflow_call`. So an input in
-  // that set carrying any other default is one the guard can never see: it
-  // would refuse every caller or none, and it refuses none. That is exactly
-  // what `start-command` and `health-url` did.
-  test.each(REFUSED_WHEN_EMPTY)("%s is declared with an empty default", (name) => {
-    expect(INPUTS[name]).toBeDefined();
-    expect(record(INPUTS[name])["default"]).toBe("");
-  });
-
-  // ...and the refusal itself over that same set, rather than over the pair of
-  // goldens below. The helper takes the input's name and its value as separate
-  // arguments, so a call that transposes them, or names an input the step does
-  // not read, refuses nothing while reading as wired — and the input added last
-  // is the one nobody has a golden for.
-  test.each(GUARDED)("%s is refused without %s", async (name, needs) => {
-    const { status, output } = await ran(VALIDATION, MONOREPO, {
-      ...NOTHING_SET,
-      [name.toUpperCase().replaceAll("-", "_")]: "what the caller meant by it",
-    });
-    expect(output).toContain(`::error::${name} needs ${needs}`);
-    expect(status).not.toBe(0);
-  });
-
-  // ...and its other half: a guard that refused the input whatever stood beside
-  // it would pass the row above and refuse every caller that meant it. Two of
-  // them ride on a second input as well, which the step checks in a rule of its
-  // own after the guards.
-  const ALSO_RIDES_ON: Record<string, Record<string, string>> = {
-    "semantic-fixtures": { UPGRADE_GATE: "true" },
-    "probe-timeout": { PROBE_COMMAND: "bun run scripts/probe.ts" },
-  };
-  test.each(GUARDED)("%s beside %s passes", async (name, needs) => {
-    const { status } = await ran(VALIDATION, MONOREPO, {
-      ...NOTHING_SET,
-      ...(needs === "database: postgres" ? { DATABASE: "postgres" } : { MUTATION_LANE: "true" }),
-      ...ALSO_RIDES_ON[name],
-      [name.toUpperCase().replaceAll("-", "_")]: "what the caller meant by it",
-    });
-    expect(status).toBe(0);
-  });
-
-  // The one input in the set graded on its value rather than on its emptiness,
-  // because it is the one boolean: `-n` is true of `false`, so an emptiness
-  // reading would refuse every caller that names it at all.
-  test("the boolean of the set is graded on the word, not on emptiness", () => {
-    expect(record(INPUTS["upgrade-gate"])["type"]).toBe("boolean");
-    expect(VALIDATION).toContain('[ "$UPGRADE_GATE" = true ]');
-    expect(REFUSED_WHEN_EMPTY).not.toContain("upgrade-gate");
-  });
-
-  // These two carried YAML defaults, so "the caller passed this" — which every
-  // check in that step spells as "the value is non-empty" — was true of every
-  // caller and so of none: the step would have refused all of them or none, and
-  // it refused none. A repo passing them with `database: none` went green with
-  // both read by nothing, which is the class the rest of the step kills.
-  test("the two inputs that used to carry a default are refused too", async () => {
-    const { status, output } = await ran(VALIDATION, MONOREPO, {
-      ...NOTHING_SET,
-      START_COMMAND: "bun run serve",
-      HEALTH_URL: "http://localhost:8080/health",
-    });
-
-    expect(output).toContain("::error::start-command needs database: postgres");
-    expect(output).toContain("::error::health-url needs database: postgres");
-    expect(status).not.toBe(0);
-  });
-
   // A golden, because nothing here evaluates a GitHub expression, and what an
   // empty input has to keep meaning is the value it meant before. The wrong
   // implementation is the one that took the defaults off the inputs to let the
@@ -256,51 +237,6 @@ describe("what a caller may pass, and what the jobs do with it", () => {
     expect(DB_GATE["health-url"]).toBe(
       "${{ inputs.health-url || format('http://localhost:{0}/api/health', env.PORT) }}",
     );
-  });
-
-  // Wrong implementation: no guard, so a caller that names a cache and never
-  // asked for the build is green with nothing cached and nothing said.
-  test("a build cache with no build under it is refused, and passes beside one", async () => {
-    const without = await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, BUILD_CACHE: ".next/cache" });
-    expect(without.output).toContain("::error::build-cache needs build: true");
-    expect(without.status).not.toBe(0);
-
-    expect(
-      await ran(VALIDATION, MONOREPO, {
-        ...NOTHING_SET,
-        BUILD: "true",
-        BUILD_CACHE: ".next/cache",
-      }),
-    ).toMatchObject({ status: 0 });
-  });
-
-  // Wrong implementation: no guard, so a caller naming the tests that grade its
-  // domain and never turning the lane on is green with nothing mutated.
-  test("named tests with no mutation lane to run them are refused, and pass beside one", async () => {
-    const tests = "src/domain/**/*.test.ts";
-    const without = await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, MUTATION_TESTS: tests });
-    expect(without.output).toContain(
-      "::error::mutation-tests needs mutation-lane: true — the tests it names are run by that step",
-    );
-    expect(without.status).not.toBe(0);
-
-    expect(
-      await ran(VALIDATION, MONOREPO, {
-        ...NOTHING_SET,
-        MUTATION_LANE: "true",
-        MUTATION_TESTS: tests,
-      }),
-    ).toMatchObject({ status: 0 });
-  });
-
-  test("a bound with no command under it is refused", async () => {
-    const { status, output } = await ran(VALIDATION, MONOREPO, {
-      ...NOTHING_SET,
-      DATABASE: "postgres",
-      PROBE_TIMEOUT: "300",
-    });
-    expect(output).toContain("::error::probe-timeout needs probe-command");
-    expect(status).not.toBe(0);
   });
 
   // A golden for the same reason as the defaults above: nothing here evaluates
@@ -406,23 +342,6 @@ describe("what a caller may pass, and what the jobs do with it", () => {
       expect(status).not.toBe(0);
     },
   );
-
-  // The clean tree for both: each input beside the one it rides on, with the
-  // job that runs them asked for.
-  test("each of them beside the input it rides on passes", async () => {
-    expect(
-      await ran(VALIDATION, MONOREPO, {
-        ...NOTHING_SET,
-        DATABASE: "postgres",
-        UPGRADE_GATE: "true",
-        SEMANTIC_FIXTURES: "fixtures",
-        START_COMMAND: "bun run serve",
-        HEALTH_URL: "http://localhost:8080/health",
-        PROBE_COMMAND: "bun run scripts/probe.ts",
-        PROBE_TIMEOUT: "300",
-      }),
-    ).toMatchObject({ status: 0 });
-  });
 });
 
 describe("the static job's bound", () => {
@@ -554,8 +473,7 @@ describe("the runner a caller names, and its machine setup", () => {
 
   /**
    * The inputs for a machine the caller provisions, each with the variable
-   * the guard reads it from, named by the helper's calls themselves, as
-   * `GUARDED` is. `true` is a value that says the caller set either: a command
+   * the guard reads it from, named by the helper's calls themselves. `true` is a value that says the caller set either: a command
    * for `setup-command`, the word for the boolean `seal-setup`.
    */
   const OWN_RUNNER = [
@@ -610,16 +528,6 @@ describe("the runner a caller names, and its machine setup", () => {
     expect(
       await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, RUNNER: "ubicloud-standard-4" }),
     ).toMatchObject({ status: 0 });
-  });
-
-  test("the guard step is handed every input the runner rules read", () => {
-    const guard = only(STEPS.map(record).filter((step) => scriptOf(step) === VALIDATION));
-    expect(record(guard["env"])).toMatchObject({
-      RUNNER: "${{ inputs.runner }}",
-      SETUP_COMMAND: "${{ inputs['setup-command'] }}",
-      SEAL_SETUP: "${{ inputs['seal-setup'] }}",
-      TEST_NETWORK: "${{ inputs['test-network'] }}",
-    });
   });
 
   /**

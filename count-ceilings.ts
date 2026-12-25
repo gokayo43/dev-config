@@ -78,9 +78,29 @@ export interface Where {
 }
 
 /** The variable that turns a run into the command. */
-export const MODE = "COUNT_BUDGET";
+const ASKED = "COUNT_BUDGET";
 
-export const command = (where: Where): string => `${MODE}=write bunx playwright test ${where.spec}`;
+const command = (where: Where): string => `${ASKED}=write bunx playwright test ${where.spec}`;
+
+/** What a run does with a test's ceilings: holds the counts to them, or is the command that writes them. */
+export type Mode = "check" | "write";
+
+/** The mode an environment asks for, and a throw where it asks for one it may not have. */
+export function modeIn(env: Readonly<Record<string, string | undefined>>): Mode {
+  const asked = (env[ASKED] ?? "").trim();
+  if (asked === "") return "check";
+  if (asked !== "write") {
+    throw new Error(
+      `${ASKED} is ${JSON.stringify(asked)}, and the one value it takes is "write", which writes and lowers each test's ceilings instead of checking them; unset it, or leave it blank, to check`,
+    );
+  }
+  if ((env["CI"] ?? "") !== "") {
+    throw new Error(
+      `${ASKED}=write is refused under CI: the command lowers a file a person commits, a CI workspace throws it away, and a write skips the two checks CI is there for, a count below its ceiling and a file measured on another browser build. Run it on your own machine and commit the file.`,
+    );
+  }
+  return "write";
+}
 
 /**
  * A JSON object out of a ceilings file, before anything is known about its keys.
@@ -404,6 +424,28 @@ export function lowered(
   return { entry: { browser, phases, seal: sealOf(phases) }, changes };
 }
 
+/** What a run owes a test: the problems it fails with, and the entry the command keeps for it. */
+export interface Verdict {
+  readonly problems: readonly (Change | HandEdited)[];
+  readonly kept?: Entry;
+}
+
+export function verdict(
+  stored: Sealed | HandEdited | undefined,
+  measured: Measured,
+  browser: string,
+  mode: Mode,
+): Verdict {
+  if (stored?.kind === "hand edited") return { problems: [stored] };
+  const { entry, changes } = lowered(stored, measured, browser);
+  if (mode === "write") {
+    return { problems: changes.filter(({ kind }) => kind === "above"), kept: entry };
+  }
+  // Counts measured on another browser build say nothing about this one.
+  const rebuilt = changes.filter(({ kind }) => kind === "browser");
+  return { problems: rebuilt.length > 0 ? rebuilt : changes };
+}
+
 function raiseOf(
   phase: string,
   count: Count,
@@ -417,11 +459,14 @@ function raiseOf(
   return `«${phase}» ${count}: measured ${measured}, ceiling ${ceilingOf(ceiling)}. The page does more of this work than its ceiling allows: find the change that added it. If the extra work is meant, raise the ceiling by hand in ${where.ceilings} to ${raise}, then run ${command(where)} so the command keeps it.`;
 }
 
-/** What a person reads about one change. */
-export function described(change: Change, where: Where): string {
+/** What a person reads about one problem. */
+export function described(change: Change | HandEdited, where: Where): string {
   const run = `run ${command(where)} and commit ${where.ceilings}`;
   let said: string;
   switch (change.kind) {
+    case "hand edited":
+      said = `count budget refused «${where.key}»: its ceilings in ${where.ceilings} were edited by hand, because their seal no longer matches the ceilings the command accepted. The command lowers a ceiling; a person raises one only as { "ceiling": <new>, "was": <the ceiling the command accepted>, "reason": "<why the page does more>" }, and then runs ${command(where)} to seal it. Put the numbers back as git has them and make the change in that form.`;
+      break;
     case "new":
       said = `no ceilings for this test in ${where.ceilings}: ${run}.`;
       break;

@@ -160,8 +160,8 @@ async function journalsIn(url: string): Promise<Set<number>[]> {
  * A lineage whose journal has no entries at all is not asked about: there is
  * nothing of it on a database at that ref, so nothing was stranded.
  */
-function unaccountedFor(
-  asked: readonly { readonly dir: string; readonly clocks: number[] }[],
+export function unaccountedFor(
+  asked: readonly { readonly dir: string; readonly clocks: readonly number[] }[],
   journals: readonly Set<number>[],
 ): string[] {
   const claimed = new Set<number>();

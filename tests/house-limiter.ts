@@ -34,6 +34,10 @@ export const FLAWS = [
   "reads-then-writes",
   "fails-open",
   "keys-on-the-path",
+  "meters-one-path",
+  "exempts-a-caller-the-socket-names",
+  "exempts-an-empty-forwarded-header",
+  "hangs-without-its-redis",
 ] as const;
 
 export type Flaw = (typeof FLAWS)[number];
@@ -120,6 +124,13 @@ function clientKey(headers: Headers, socketIp: string | null, flaw: Flaw | undef
   if (flaw === "exempts-an-unkeyed-caller") {
     return firstNamed(cf, firstHop(forwarded), socketIp) ?? "";
   }
+  if (flaw === "exempts-a-caller-the-socket-names") {
+    // Traffic that did not come through a proxy, read as the box's own.
+    return firstNamed(cf, firstHop(forwarded)) ?? (socketIp === null ? "unkeyed" : "");
+  }
+  if (flaw === "exempts-an-empty-forwarded-header") {
+    return firstNamed(cf) ?? firstHop(forwarded) ?? socketIp ?? "unkeyed";
+  }
   return firstNamed(cf, firstHop(forwarded), socketIp) ?? "unkeyed";
 }
 
@@ -166,10 +177,14 @@ export function houseLimiter(redisUrl: string, flaw?: Flaw): Limiter {
   const client = new RedisClient(redisUrl, { autoReconnect: false, maxRetries: 0 });
   /** Only the in-process variant reads this; a real limiter keeps nothing here. */
   const inProcess = new Map<string, Bucket>();
+  /** Only the variant that meters one path reads this: the first path it is asked about. */
+  let metered: string | undefined;
 
   return async ({ headers, path, socketIp }) => {
+    metered ??= path;
     if (flaw === "admits-everything") return ADMITTED;
     if (flaw === "refuses-everything") return REFUSED;
+    if (flaw === "meters-one-path" && path !== metered) return ADMITTED;
 
     // The hole the two exempting flaws open. The chain ends in a sentinel, so a
     // correct key is never empty and this never fires for the house build.
@@ -215,6 +230,9 @@ export function houseLimiter(redisUrl: string, flaw?: Flaw): Limiter {
       ]);
       return { allowed: numberAt(answer, 0) === 1 };
     } catch {
+      // The other thing a client's own reconnect budget does: an answer that
+      // comes long after the caller has given up, here never.
+      if (flaw === "hangs-without-its-redis") return await new Promise<never>(() => {});
       // The one decision this whole conformance suite exists over. Open, an
       // attacker turns the limiter off by taking the Redis down, at the one
       // moment it is load-bearing.

@@ -122,6 +122,10 @@ const CAUGHT_BY = {
   "fails-open": "a limiter whose Redis is gone refuses",
   "reads-then-writes": "attempts racing on one key never over-admit",
   "keys-on-the-path": "one caller's budget is not one per URL",
+  "meters-one-path": "and the second path is metered too",
+  "exempts-a-caller-the-socket-names": "a caller the socket can name is metered",
+  "exempts-an-empty-forwarded-header": "an empty forwarded header is a value, not an exemption",
+  "hangs-without-its-redis": "a limiter whose Redis is gone refuses",
 } satisfies Readonly<Record<Flaw, string>>;
 
 describe("the limiter conformance suite", () => {

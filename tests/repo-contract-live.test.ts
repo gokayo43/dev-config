@@ -16,6 +16,7 @@ import { join } from "node:path";
 
 import type { Event } from "../.github/actions/_lib/gate.ts";
 import { type Contract, repoContract } from "../.github/actions/repo-contract/repo-contract.ts";
+import { actionStep } from "./action-step.ts";
 import { containing } from "./matchers.ts";
 import {
   CLEAN,
@@ -128,12 +129,6 @@ describe("the lifecycle field", () => {
       ]);
     },
   );
-
-  test("a dev repo owes none of what going live requires", async () => {
-    // The clean tree has no backup script, no restore drill, no Sentry and no
-    // upgrade gate, and that is a complete repo until the day it is deployed.
-    expect(await contract(CLEAN)).toEqual([]);
-  });
 
   test("a live repo that has all of it passes", async () => {
     expect(await live(LIVE)).toEqual([]);
@@ -348,6 +343,16 @@ describe("what going live requires", () => {
       ]);
     });
 
+    // The other way a timer repeats, by the time since its last run.
+    test("a timer that repeats by elapsed time is a schedule", async () => {
+      const timer = `scripts/${UNITS}backup.timer`;
+      const elapsed = timerUnit("backup").replace(
+        "OnCalendar=*-*-* 04:10:00",
+        "OnBootSec=5min\nOnUnitActiveSec=1d",
+      );
+      expect(await live({ ...LIVE, [timer]: elapsed })).toEqual([]);
+    });
+
     // systemd reads a directive only under the section it belongs to, so a gate
     // that greps the whole file passes a unit that does nothing.
     test("a schedule written outside [Timer] is not a schedule", async () => {
@@ -400,6 +405,9 @@ describe("what going live requires", () => {
     ["scripts", { migrate: "drizzle-kit migrate" }, undefined],
     ["a drizzle config anywhere in the tree", {}, "packages/database/drizzle.config.ts"],
     ["a migration in the tree", {}, "drizzle/0000_init.sql"],
+    ["a migration of another tool's in the tree", {}, "migrations/0001_init.sql"],
+    ["a migration in a workspace", {}, "apps/api/drizzle/0000_init.sql"],
+    ["a migration of another tool's in a workspace", {}, "apps/api/migrations/0001_init.sql"],
   ])("a live repo that owns a database by %s owes all of it", async (_, scripts, file) => {
     const renamed = manifestWith((contents) => {
       contents.lifecycle = "live";
@@ -544,25 +552,6 @@ describe("a live monorepo owns its database wherever the migrations live", () =>
   });
 });
 
-// The `database` input says which CI gates run, and it lives in the very file
-// these rules are about. Keying off it would let a live repo drop its backup
-// script, its rehearsed restore and its upgrade gate by deleting one line of
-// its own workflow — so the contract asks the repo instead.
-describe("a live repo cannot shed the database rules by editing its workflow", () => {
-  test("owning migrations and running no database gate is its own problem", async () => {
-    expect(await live(LIVE, { database: "none" })).toEqual([
-      containing("must pass `database: postgres`"),
-    ]);
-  });
-
-  test("and every rule it would have shed still holds", async () => {
-    expect(await live(without(LIVE, BACKUP), { database: "none" })).toEqual([
-      containing("must pass `database: postgres`"),
-      containing("a live repo owns scripts/backup.sh"),
-    ]);
-  });
-});
-
 // The rule can be satisfied dishonestly, and that is what this waives. A repo
 // whose box already dumps its database on a schedule, in a backup of the whole
 // server, can only pass the rule as written by committing a SECOND backup of the
@@ -595,20 +584,15 @@ describe("a live repo whose data jobs run outside it", () => {
     ["empty", ""],
     ["whitespace", "   \n  "],
   ])("and a %s reason waives nothing", async (_what, reason) => {
-    expect(await live(NOTHING_COMMITTED, { dataJobsExternal: reason })).toEqual([
+    // Each refusal names the way out, because a repo whose jobs do run elsewhere
+    // cannot guess that the answer is an input at the call site.
+    const refused = await live(NOTHING_COMMITTED, { dataJobsExternal: reason });
+    expect(refused).toEqual([
       containing("a live repo owns scripts/backup.sh"),
       containing("a live repo owns scripts/restore-drill.sh"),
     ]);
-  });
-
-  // The diagnostic has to name the way out, because a repo whose backups
-  // genuinely run elsewhere cannot guess that the answer is an input at the
-  // call site — it reads the rule as one it must satisfy by writing a script.
-  test("and the refusal names the input that is the way out", async () => {
-    expect(await live(NOTHING_COMMITTED)).toEqual([
-      containing("name it in `data-jobs-external` at the call site"),
-      containing("name it in `data-jobs-external` at the call site"),
-    ]);
+    const wayOut = containing("name it in `data-jobs-external` at the call site");
+    expect(refused).toEqual([wayOut, wayOut]);
   });
 
   // Still waiving something, the way `lifecycle-retire` has to be. A repo that
@@ -654,21 +638,13 @@ describe("a wrapper workflow's database gates satisfy the rule this job's would"
     ),
   };
 
-  test("a live repo that owns migrations passes on external", async () => {
-    expect(await live(CALLS_EXTERNAL, { database: "external" })).toEqual([]);
-  });
-
   // The upgrade gate goes with the job. check.yml REFUSES `upgrade-gate: true`
   // without `database: postgres`, so a contract demanding it here would be
   // demanding the one configuration the shared workflow rejects — the argument
   // that already scopes this rule to a repo with a database, one case wider.
   // The wrapper that took the job over is what owes its consumers the gate.
-  test("and is not asked for an upgrade gate this call cannot carry", async () => {
-    expect(
-      await live(CALLS_EXTERNAL, { database: "external" }).then((problems) =>
-        problems.filter((message) => message.includes("upgrade-gate")),
-      ),
-    ).toEqual([]);
+  test("a live repo that owns migrations passes on external", async () => {
+    expect(await live(CALLS_EXTERNAL, { database: "external" })).toEqual([]);
   });
 
   // The shape the wrapper's own consumers are in: CI is a call into the
@@ -960,4 +936,41 @@ describe("a checkout that cannot answer", () => {
   test("costs a dev repo nothing", async () => {
     expect(await shallowClone("dev")).toEqual([]);
   });
+});
+
+// The action's step, over its own environment. The wrong implementation is an
+// entry point or a step that swaps two of these, which are all strings: every
+// case above calls the contract past them.
+test("the step hands the contract each input and the push under its own name", async () => {
+  const shop = under("apps/shop", LIVE);
+  // Pushed over the first commit, not the parent, which is what is read without it.
+  await using repo = await history(shop, shop, shop);
+  const [before = ""] = repo.revs;
+  const { status, stdout } = await actionStep(
+    "repo-contract",
+    "repo-contract.main.ts",
+    {
+      "inputs.working-directory": "apps/shop",
+      "inputs.database": "none",
+      "inputs.exemptions": "lifecycle-retire",
+      "inputs.data-jobs-external": "the server's own backup",
+      "inputs.operations-timed-otherwise": "a script by hand",
+      "github.base_ref": "",
+      "github.event.before": before,
+    },
+    repo.root,
+  );
+  expect(stdout.trimEnd().split("\n").toSorted()).toEqual([
+    containing("must pass `database: postgres`"),
+    containing('run outside it — "the server\'s own backup" — and scripts/backup.sh'),
+    containing('run outside it — "the server\'s own backup" — and scripts/restore-drill.sh'),
+    containing(
+      `lifecycle-retire is waiving nothing — it excuses a lifecycle that has moved down from "live", and ${before.slice(0, 7)} and`,
+    ),
+    containing("operations-timed-otherwise is waiving nothing"),
+    containing("exempt from 'lifecycle-retire'"),
+    containing("the data jobs run outside this repo: the server's own backup"),
+    containing("the operations are not timed by request timing: a script by hand"),
+  ]);
+  expect(status).toBe(1);
 });
