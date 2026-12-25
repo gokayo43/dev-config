@@ -119,7 +119,7 @@ and `narrowing` is one import:
 import { must, nth, only, rejectionOf } from "@gokayo43/dev-config/narrowing";
 ```
 
-Seven root modules are **commands** a repo runs rather than imports: installing
+Eight root modules are **commands** a repo runs rather than imports: installing
 this package puts each in `node_modules/.bin`, so `bun run <command>` reaches it
 with no script of the repo's own. `architecture` needs one, since the map at the
 root has its name.
@@ -132,6 +132,7 @@ root has its name.
 | `dev-server`            | one boot of the checkout's app per worktree, with an empty Postgres of its own                   | [One dev server per worktree](#one-dev-server-per-worktree), below |
 | `duplicate-code`        | what the duplicate-code gate says of HEAD, before the check workflow runs it                     | [docs/commands/duplicate-code.md](docs/commands/duplicate-code.md) |
 | `request-timing-report` | per operation, where a log's requests spent their time                                           | [docs/exports/request-timing.md](docs/exports/request-timing.md)   |
+| `staged-secrets`        | whether what is staged holds a secret, whatever git is set to on the machine                     | [Secret scanning](#secret-scanning), below                         |
 | `test-kinds`            | which new tests are not made the new way or take too long, and whether the list of old ones grew | [docs/gates/test-kinds.md](docs/gates/test-kinds.md)               |
 
 Gate code is deliberately **not** importable by the repos it gates — a gate in
@@ -2207,8 +2208,17 @@ The hook goes in `lefthook.yml`:
 pre-commit:
   commands:
     secrets:
-      run: gitleaks git --staged --redact --no-banner .
+      run: bunx --no-install staged-secrets
 ```
+
+[`staged-secrets`](staged-secrets.sh) is `gitleaks git --staged --redact
+--no-banner .` with the git settings that can blind it held at their defaults.
+gitleaks reads what `git diff` prints, and where a machine or a checkout sets
+`color.ui = always`, it finds nothing to scan and passes. An attribute that
+hides a file's lines from a diff does the same, so the command reads no
+`.gitattributes` either, and scans a file the repo marks `-diff`. One file is
+out of its reach, `.git/info/attributes`. A repository on Node writes `npx
+--no-install staged-secrets`.
 
 `--staged` scans the index rather than the working tree, which is the whole
 point: every one of these repos keeps a real `.env` gitignored in its working

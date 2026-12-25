@@ -14,24 +14,28 @@ describe("the git hooks a repo declares", () => {
   // config declaring every hook it asks for while reading none of them.
   test("the jobs form is read, groups and all, which kills a gate reading only the commands map", async () => {
     const jobs =
-      "pre-commit:\n  jobs:\n    - name: staged\n      group:\n        jobs:\n          - run: gitleaks git --staged --redact --no-banner .\n";
+      "pre-commit:\n  jobs:\n    - name: staged\n      group:\n        jobs:\n          - run: bunx --no-install staged-secrets\n";
     expect(await contract({ ...CLEAN, "lefthook.yml": jobs })).toEqual([]);
   });
 
   test("a jobs-form pre-commit that runs the wrong thing is refused, which kills a gate that reads a declared hook as a satisfied one", async () => {
     const wrong = "pre-commit:\n  jobs:\n    - run: echo hi\n";
     expect(await contract({ ...CLEAN, "lefthook.yml": wrong })).toEqual([
-      containing("gitleaks git --staged"),
+      containing("staged-secrets"),
     ]);
   });
 
-  test("the commit hook has to scan the index, and no push hook is asked for, which kills a gate still requiring one", async () => {
-    expect(
-      await contract({
-        ...CLEAN,
-        "lefthook.yml": "pre-commit:\n  commands:\n    secrets:\n      run: gitleaks git .\n",
-      }),
-    ).toEqual([containing("gitleaks git --staged")]);
+  // gitleaks called by itself reads nothing where git colours its output, so the
+  // likeliest wrong gate is the one that takes any gitleaks line that says --staged.
+  test.each([
+    ["bunx --no-install staged-secrets", []],
+    ["npx --no-install staged-secrets", []],
+    ["./staged-secrets.sh", []],
+    ["gitleaks git --staged --redact --no-banner .", [containing("staged-secrets")]],
+    ["gitleaks git .", [containing("staged-secrets")]],
+  ])("a commit hook that runs `%s` is answered with %j", async (run, answer) => {
+    const hooks = `pre-commit:\n  commands:\n    secrets:\n      run: ${run}\n`;
+    expect(await contract({ ...CLEAN, "lefthook.yml": hooks })).toEqual(answer);
   });
 
   // The chain runs once, on the state that lands, at landing or in CI, so a
