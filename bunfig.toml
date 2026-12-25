@@ -64,14 +64,15 @@ coverageSkipTestFiles = true
 # its duty, naming the wrong implementation each case kills.
 #
 # `dev-server-holdings.ts` — the bin's Docker calls, its Postgres handshake and
-# its signals to a process group. It runs only inside the spawned bin, and
+# its signals to a process group. It runs inside the spawned bin, except for the
+# one signal `tests/dev-server.test.ts` calls for with a shorter wait, and
 # `tests/dev-server-holdings.test.ts` carries its duty.
 #
 # `property.ts` — what it does is hand fast-check a bigger number, and the only
 # thing that says whether that worked is how many times a predicate ran in a
 # process the run's environment was set for. `tests/property.test.ts` spawns a
-# `bun test` per case and reads that number back. It is here rather than left to
-# the floor because it would otherwise be *nearly* covered by accident:
+# `bun test` per case about it and reads that number back. It is here rather than
+# left to the floor because it would otherwise be *nearly* covered by accident:
 # `tests/fuzz.test.ts` calls `check` for its own properties, which walks the
 # happy path and nothing else, and a floor met that way is a floor measuring
 # somebody else's suite.
