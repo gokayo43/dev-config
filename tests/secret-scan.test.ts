@@ -1,14 +1,15 @@
 /**
- * The secret scan as a commit hook runs it, over the gitleaks this repo pins and
- * git repositories set up to hide a key from it.
+ * The secret scan as a commit hook and as the secret-scan action run it, over
+ * the gitleaks this repo pins and git repositories set up to hide a key from it.
  */
 import { describe, expect, test } from "bun:test";
 import { chmod, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 
-import { readConfig, record } from "../.github/actions/_lib/gate.ts";
-import { type Fixture, git, IDENTITY, materialise, scratch, type Tree } from "./tree.ts";
+import { type ConfigObject, isList, readConfig, record } from "../.github/actions/_lib/gate.ts";
+import { only } from "../narrowing.ts";
+import { type Fixture, git, history, IDENTITY, materialise, scratch, type Tree } from "./tree.ts";
 
 const REPO = dirname(import.meta.dir);
 const COMMAND = join(REPO, "secret-scan.sh");
@@ -28,15 +29,22 @@ async function run(argv: string[], cwd: string, env = process.env): Promise<Ran>
   return { status, said: out + err };
 }
 
-/** The environment with the gitleaks the secret-scan action pins first on PATH, fetched as that action fetches it. */
-const WITH_GITLEAKS = await (async (): Promise<NodeJS.ProcessEnv> => {
-  const action = (await readConfig(REPO, ".github/actions/secret-scan/action.yml", "YAML"))
-    .contents;
+/** Where the pinned gitleaks is kept between runs. */
+const TOOLS = join(tmpdir(), `pinned-tools-${process.getuid?.() ?? 0}`);
+const ACTION = ".github/actions/secret-scan";
+
+/** The one step of the secret-scan action. */
+const STEP = await (async (): Promise<ConfigObject> => {
+  const action = (await readConfig(REPO, `${ACTION}/action.yml`, "YAML")).contents;
   const steps = record(action?.["runs"])["steps"];
-  const pin = record(record(Array.isArray(steps) ? steps[0] : undefined)["env"]);
+  return record(only(isList(steps) ? steps : []));
+})();
+
+/** The environment with the gitleaks that action pins first on PATH, fetched as the action fetches it. */
+const WITH_GITLEAKS = await (async (): Promise<NodeJS.ProcessEnv> => {
+  const pin = record(STEP["env"]);
   const version = String(pin["GITLEAKS_VERSION"]);
-  const bin = join(tmpdir(), `pinned-tools-${process.getuid?.() ?? 0}`);
-  await mkdir(bin, { recursive: true });
+  await mkdir(TOOLS, { recursive: true });
   const url = `https://github.com/gitleaks/gitleaks/releases/download/${version}/gitleaks_${version.slice(1)}_linux_x64.tar.gz`;
   const fetched = await run(
     [
@@ -45,14 +53,14 @@ const WITH_GITLEAKS = await (async (): Promise<NodeJS.ProcessEnv> => {
       '. "$1" && pinned_tool "$2" "$3" "$4" gitleaks',
       "bash",
       join(REPO, ".github/actions/_lib/pinned-tool.sh"),
-      bin,
+      TOOLS,
       url,
       String(pin["GITLEAKS_SHA256"]),
     ],
     REPO,
   );
   if (fetched.status !== 0) throw new Error(`the pinned gitleaks did not arrive: ${fetched.said}`);
-  return { ...process.env, PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` };
+  return { ...process.env, PATH: `${TOOLS}${delimiter}${process.env["PATH"] ?? ""}` };
 })();
 
 /** Shaped as a GitHub token, and made here, so that no file of this repo holds one. */
@@ -251,5 +259,51 @@ describe("a commit passes", () => {
     const commit = "1".repeat(40);
     await git(repo.root, ["update-index", "--add", "--cacheinfo", `160000,${commit},module`]);
     await passes(repo.root);
+  });
+});
+
+// The likeliest wrong action runs gitleaks itself, which reports no leaks in
+// either of the first two.
+describe("the action over a history", () => {
+  const PIN = Object.fromEntries(
+    Object.entries(record(STEP["env"])).map(([name, value]) => [name, String(value)]),
+  );
+  const act = async (root: string): Promise<Ran> =>
+    await run(["bash", "-c", String(STEP["run"])], root, {
+      ...process.env,
+      ...PIN,
+      RUNNER_TEMP: TOOLS,
+      GITHUB_ACTION_PATH: join(REPO, ACTION),
+    });
+
+  test("finds a key a later commit deleted, in a file .gitattributes hides", async () => {
+    await using repo = await history(
+      { ...LEAK, ".gitattributes": "* -diff\n" },
+      { "a.txt": "a\n" },
+    );
+    const { status, said } = await act(repo.root);
+    expect(said).toContain("leaks found: 1");
+    expect(said).not.toContain(KEY);
+    expect(status).toBe(1);
+  });
+
+  test("fails where git warns, and names the warning", async () => {
+    await using repo = await history(LEAK);
+    await git(repo.root, ["config", "core.fsyncObjectFiles", "true"]);
+    const { status, said } = await act(repo.root);
+    expect(said).toMatch(
+      /secret-scan: this was no clean scan.*core\.fsyncObjectFiles is deprecated/,
+    );
+    expect(status).toBe(2);
+  });
+
+  test("passes a history with no key in it, and one that adds no line", async () => {
+    await using clean = await history({ "a.txt": "a\n" }, { "b.txt": "b\n" });
+    await using empty = await history({});
+    for (const { root } of [clean, empty]) {
+      const { status, said } = await act(root);
+      expect(said).toContain("no leaks found");
+      expect(status).toBe(0);
+    }
   });
 });

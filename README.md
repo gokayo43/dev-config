@@ -2633,6 +2633,12 @@ about a second on repos this size. Since the checkout belongs to the caller and
 the scan does not, the action asks git whether the clone is shallow and fails
 with that instruction rather than scanning one commit and reporting nothing.
 
+The action scans through the script behind [`staged-secrets`](#secret-scanning),
+so a warning from git or a `.gitattributes` that marks files `-diff` fails the
+step or changes nothing, where gitleaks alone would report no leaks. What a
+merge commit adds beyond its parents is not read, since `git log` shows no diff
+for a merge. The commit hook reads it.
+
 `working-directory` defaults to the checkout, which is the whole story for a
 repo gating itself. A caller that generates a tree and then gates it — the
 template's scaffolder is the one here — points this at that tree as well: a
