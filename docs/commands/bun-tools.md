@@ -53,25 +53,29 @@ Four statuses are `bun-tools`' own:
 | Status | When                                                         |
 | ------ | ------------------------------------------------------------ |
 | 2      | the first argument is not `lint`, `fmt` or `check`           |
-| 125    | an installed package stands where a write would reach it     |
+| 125    | a write would reach a file with a second hard link           |
 | 126    | Bun's program is installed and does not start                |
 | 127    | the package that holds Bun for this machine is not installed |
 
 ## What it does not write into
 
 bun hard-links the packages it installs to its own store, so one file on the
-disk is that package in every checkout on the machine. `lint` and `fmt` skip a
-folder named `node_modules` and what git ignores, and go into a set-aside
-`node_modules.old` like any other folder.
+disk is that package in every checkout on the machine. A write into one of them
+changes them all, and an install that was set aside as `node_modules.old` is a
+folder like any other to a formatter.
 
-Before a run that writes, which is `fmt` without `--check` or `-l` and `lint`
-with a `--fix` flag, `bun-tools` therefore asks git for every `package.json`
-below the working directory that is not ignored. Where one of them has a second
-hard link, it writes nothing, names the file and ends with 125. Move the folder
-out of the repository or add it to `.gitignore`.
+Before a run that writes, which is `fmt` on files and `lint` with `--fix`,
+`--fix-suggestions` or `--fix-dangerously`, `bun-tools` therefore asks the tool
+for the files it would write (`--list-files`). Where one of them has a second
+hard link, it writes nothing, names the file and ends with 125:
 
-It does not see a package outside a git repository, a path above the working
-directory, or the packages `--with-node-modules` asks for.
+- Move an installed package out of the repository, or name its folder in
+  `.gitignore`.
+- Put a copy in the place of a file of your own that is linked to another
+  checkout.
+
+It also ends with 125 where the list cannot be had, and where the files are not
+to be found from the working directory, as with `fmt --cwd`.
 
 ## Where it differs from oxlint
 

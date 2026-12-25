@@ -135,16 +135,16 @@ test.each([
 describe("a package linked to an installer's store", () => {
   const UGLY = "var   a = 'x'\nexport { a }\n";
   const TIDY = 'var a = "x";\nexport { a };\n';
+  const REFUSED = 125;
 
-  /** A repository whose own source is ugly, with one package linked below `folder`. */
-  async function holding(folder: string) {
+  /** A repository whose own source is ugly, with one package linked below `folder`, and `ignored` in its `.gitignore`. */
+  async function holding(folder: string, ignored: string) {
     await using making = new AsyncDisposableStack();
     const store = making.use(await outside()).root;
     const { root } = making.use(
       await materialise({
-        ".gitignore": "/node_modules\n",
-        ".oxlintrc.json": '{ "rules": { "no-var": "error" } }',
-        "package.json": "{}\n",
+        ".gitignore": `${ignored}\n`,
+        ".oxlintrc.json": '{ "rules": { "no-var": "error" } }\n',
         "src/own.js": UGLY,
       }),
     );
@@ -164,40 +164,61 @@ describe("a package linked to an installer's store", () => {
     });
   }
 
-  test.each([[["fmt"]], [["fmt", "src"]], [["lint", "--fix"]]])(
-    "%j writes nothing while git does not ignore it",
-    async (asked) => {
-      await using repo = await holding("node_modules.old");
-      const ran = await run([BUN, COMMAND, ...asked], repo.root);
-      expect(ran).toMatchObject({ status: 125, out: "" });
-      expect(ran.said).toContain("node_modules.old/held/package.json");
-      expect([await repo.own(), await repo.stored()]).toEqual([UGLY, UGLY]);
-    },
-  );
+  test.each([
+    ["the whole repository", ["fmt"], ""],
+    ["the whole repository", ["lint", "--fix"], ""],
+    ["a file named outright, ignored or not", ["fmt", "node_modules.old/held/index.js"], "/src"],
+    ["the repository from below", ["fmt", "--cwd=.."], ""],
+    ["everything, past a `--`", ["fmt", "--", "."], ""],
+  ])("over %s, %j writes nothing", async (_, asked, ignored) => {
+    await using repo = await holding("node_modules.old", ignored);
+    const below = asked.includes("--cwd=..") ? join(repo.root, "src") : repo.root;
+    const ran = await run([BUN, COMMAND, ...asked], below);
+    expect(ran).toMatchObject({ status: REFUSED, out: "" });
+    expect(ran.said).toContain("nothing was written: ");
+    expect([await repo.own(), await repo.stored()]).toEqual([UGLY, UGLY]);
+  });
 
-  test("fmt writes the rest while git ignores it", async () => {
-    await using repo = await holding("node_modules");
-    expect((await run([BUN, COMMAND, "fmt"], repo.root)).status).toBe(0);
+  // git lists nothing of a repository inside this one, and the tools go in.
+  test("in a repository inside this one is found too", async () => {
+    await using repo = await holding("inner/node_modules.old", "");
+    await run(["git", "init", "--quiet"], join(repo.root, "inner"));
+    const ran = await run([BUN, COMMAND, "fmt"], repo.root);
+    expect(ran.status).toBe(REFUSED);
+    expect(ran.said).toContain("inner/node_modules.old/held/");
+    expect(await repo.stored()).toBe(UGLY);
+  });
+
+  test.each([
+    ["in node_modules, ignored or not", "node_modules", "", ["fmt"]],
+    ["set aside and ignored", "node_modules.old", "/node_modules.old", ["fmt"]],
+    ["outside the folder that was asked for", "node_modules.old", "", ["fmt", "src"]],
+  ])("%s does not keep fmt from the rest", async (_, folder, ignored, asked) => {
+    await using repo = await holding(folder, ignored);
+    expect((await run([BUN, COMMAND, ...asked], repo.root)).status).toBe(0);
     expect([await repo.own(), await repo.stored()]).toEqual([TIDY, UGLY]);
   });
 
-  test.each([["--check"], ["-c"], ["--list-different"], ["-l"]])(
-    "fmt %s, which writes nothing, reads it",
-    async (flag) => {
-      await using repo = await holding("node_modules.old");
-      const ran = await run([BUN, COMMAND, "fmt", flag], repo.root);
-      expect(ran.status).toBe(1);
-      expect(ran.out + ran.said).toContain("node_modules.old/held/index.js");
-      expect(await repo.stored()).toBe(UGLY);
-    },
-  );
+  test.each([
+    [["fmt", "--check"], 1],
+    [["fmt", "-lu"], 1],
+    [["fmt", "--list-files"], 0],
+    [["fmt", "--help"], 0],
+    [["fmt", "--stdin-filepath", "a.js"], 0],
+    [["lint"], 1],
+    [["lint", "--fix", "--help"], 0],
+  ])("%j, which writes nothing, is not refused", async (asked, status) => {
+    await using repo = await holding("node_modules.old", "");
+    expect((await run([BUN, COMMAND, ...asked], repo.root, UGLY)).status).toBe(status);
+    expect(await repo.stored()).toBe(UGLY);
+  });
 });
 
-test("fmt writes where there is no repository", async () => {
-  await using folder = await outside();
-  await Bun.write(join(folder.root, "a.js"), "const   a = 'x'\n");
-  expect((await run([BUN, COMMAND, "fmt"], folder.root)).status).toBe(0);
-  expect(await Bun.file(join(folder.root, "a.js")).text()).toBe('const a = "x";\n');
+test("a run that cannot list its files writes nothing", async () => {
+  await using held = await standIn('case "$*" in *--list-files*) exit 3;; esac; echo wrote');
+  const ran = await run([BUN, held.command, "fmt"], dirname(held.command));
+  expect(ran).toMatchObject({ status: 125, out: "" });
+  expect(ran.said).toContain("it could not list its files");
 });
 
 test.each([["run"], ["install"], ["--version"], [""]])("refuses %p", async (asked) => {

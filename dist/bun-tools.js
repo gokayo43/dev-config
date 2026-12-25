@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { dirname, join } from "node:path";
-import { lstatSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { constants as constants$1 } from "node:os";
@@ -38,7 +38,7 @@ const PASSED_ON = [
 	"SIGUSR2"
 ];
 const WRONG_ARGUMENTS = 2;
-const SHARED_PACKAGE = 125;
+const SHARED_FILE = 125;
 const CANNOT_RUN = 126;
 const NOT_INSTALLED = 127;
 /** Says `message` as this command's own and ends with `status`. */
@@ -84,43 +84,41 @@ function versionIn(manifest) {
 	if (!isObject(held) || !("version" in held) || typeof held.version !== "string") throw new Error(`${manifest} names no version`);
 	return held.version;
 }
-/** What keeps `fmt` from writing. */
-const READS = /* @__PURE__ */ new Set([
-	"-c",
-	"--check",
-	"-l",
-	"--list-different"
-]);
+/** What makes `lint` write. */
+const FIXES = /^--fix(-suggestions|-dangerously)?(=|$)/u;
+/** What makes a run answer and write nothing, whatever else it was asked. */
+const ANSWERS = /^--(check|debug-check|doctor|fix-dry-run|help|list-different|list-files|version)$|^--(find-config-path|stdin-filepath)(=|$)/u;
+/** The same for `fmt`, in the short flags, which can stand together: `-lu`. */
+const SHORT_ANSWERS = /^-[a-z]*[chl]/u;
 /** Whether the command was asked to change files, which `fmt` does unless told otherwise. */
 function writes(command, args) {
-	if (command === "lint") return args.some((arg) => arg.startsWith("--fix"));
-	return command === "fmt" && !args.some((arg) => READS.has(arg) || arg.startsWith("--stdin-filepath"));
+	if (args.some((arg) => ANSWERS.test(arg))) return false;
+	if (command === "lint") return args.some((arg) => FIXES.test(arg));
+	return command === "fmt" && !args.some((arg) => SHORT_ANSWERS.test(arg));
 }
 /**
-* The manifests below the working directory that git does not ignore, which are
-* those the tools go into, and that have a second name on the disk. An installer
-* hard-links a package to its store and so to every other install of it, and a
-* tool that writes one writes them all. The tools skip a folder of packages by
-* the name `node_modules` alone. Outside a repository none is known.
+* Ends the run where it would write a file that has a second name on the disk.
+* An installer hard-links a package to its store, and so to every other install
+* of it, and a tool that writes one writes them all. The tool itself says which
+* files it would write, since what it skips is its own to know.
 */
-function sharedManifests() {
-	const asked = spawnSync("git", [
-		"ls-files",
-		"-z",
-		"--cached",
-		"--others",
-		"--exclude-standard",
-		"--",
-		":(glob)**/package.json"
+function keepShared(program, asked, args) {
+	const listed = spawnSync(program, [
+		...asked,
+		"--list-files",
+		...args
 	], {
 		encoding: "utf8",
 		maxBuffer: 1e400
 	});
-	if (asked.status !== 0) return [];
-	return asked.stdout.split("\0").filter((path) => {
-		const held = path === "" ? void 0 : lstatSync(path, { throwIfNoEntry: false });
-		return held?.isFile() === true && held.nlink > 1;
-	});
+	if (listed.error !== void 0) stop(`${program}: ${listed.error.message}`, CANNOT_RUN);
+	if (listed.status !== 0) stop(`it could not list its files\n${listed.stderr}`, SHARED_FILE);
+	const files = listed.stdout.split("\n").filter((line) => line !== "");
+	const unseen = files.find((file) => !existsSync(file));
+	if (unseen !== void 0) stop(`nothing was written: it would write ${unseen}, which is not to be found from here, so nothing says whether other installs share it. Run it from that file's own folder, without --cwd.`, SHARED_FILE);
+	const shared = files.filter((file) => statSync(file).nlink > 1);
+	if (shared.length === 0) return;
+	stop(`nothing was written: ${String(shared.length)} of the files it would write have a second name on this disk, which would change too, the first ${String(shared[0])}. An installed package is linked like that: move its folder out of the repository, or name it in .gitignore. A file of the repository's own comes loose by putting a copy in its place.`, SHARED_FILE);
 }
 const [command = "", ...args] = process.argv.slice(2);
 const flags = COMMANDS.get(command);
@@ -128,13 +126,10 @@ if (flags === void 0) {
 	const names = [...COMMANDS.keys()];
 	stop(`runs ${names.join(", ")} and nothing else\n\nusage: bun-tools <${names.join("|")}> [arguments]`, WRONG_ARGUMENTS);
 }
-if (writes(command, args)) {
-	const shared = sharedManifests();
-	if (shared.length > 0) stop(`nothing was written: ${String(shared.length)} installed package(s) here share their files with other installs, which a write would change too, the first at ${String(shared[0])}. Move that folder out of the repository, or have git ignore it.`, SHARED_PACKAGE);
-}
 const manifest = manifestOf(packageHere());
 const program = join(dirname(manifest), "bin", process.platform === "win32" ? "bun.exe" : "bun");
 process.stderr.write(`bun ${command} ${versionIn(manifest)}\n`);
+if (writes(command, args)) keepShared(program, [command, ...flags], args);
 for (const signal of PASSED_ON) process.on(signal, () => {
 	tool.kill(signal);
 });
