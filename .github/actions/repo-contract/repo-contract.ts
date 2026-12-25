@@ -392,15 +392,11 @@ async function checkLefthook(root: string): Promise<Problem[]> {
   const hooks = lefthook.contents;
   const problems: Problem[] = [];
 
-  if (
-    !hookRuns(hooks, "pre-commit").some(
-      (run) => run.includes("gitleaks") && run.includes("--staged"),
-    )
-  ) {
+  if (!hookRuns(hooks, "pre-commit").some((run) => run.includes("staged-secrets"))) {
     problems.push({
       file: "lefthook.yml",
       message:
-        "pre-commit must scan the index with `gitleaks git --staged` — a key that reaches a commit is already burned",
+        "pre-commit must scan the index with `bunx --no-install staged-secrets` — a key that reaches a commit is already burned, and `gitleaks git --staged` alone reads nothing where git is set to colour its output",
     });
   }
 
