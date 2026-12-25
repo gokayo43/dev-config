@@ -57,7 +57,8 @@ const KNIP_JSON_CONFIGS = ["knip.json", "knip.jsonc", ".knip.json", ".knip.jsonc
 
 const KNIP_CONFIGS = ["knip.ts", "knip.config.ts", "knip.js", "knip.config.js", "knip.mjs"];
 
-const BUN_PIN = /^bun@(.+)$/;
+/** The version, without the `+sha512.…` hash a pin may carry after it. */
+const BUN_PIN = /^bun@([^+]+)(?:\+.+)?$/;
 
 /**
  * Facts a repo can be structurally unable to satisfy, as opposed to merely not
