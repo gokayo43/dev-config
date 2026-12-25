@@ -1459,7 +1459,7 @@ the whole of its CI, and the example of one follows "Where it runs" below.
 Every job in `check.yml` and `nightly-issue.yml`, the `suite` job below apart,
 runs on the one label the caller passes as `runner`, and on `[self-hosted, linux]`, the two labels the
 fleet's own runners carry, when it passes none. This repo's own `ci.yml`
-declares those two labels. **A caller needs a runner carrying the label it
+runs on GitHub's machine. **A caller needs a runner carrying the label it
 names, or both labels when it names none, or its jobs queue until GitHub cancels
 them after 24 hours**, so the symptom is a run that does not start for a day
 rather than one that fails. dev-config#88 is where the move to the fleet's

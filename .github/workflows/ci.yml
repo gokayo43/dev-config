@@ -23,8 +23,10 @@ concurrency:
 
 jobs:
   check:
-    runs-on: [self-hosted, linux]
-    timeout-minutes: 15
+    # GitHub's own machine, which a public repository gets without charge: new for
+    # each run and gone after it.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
 
     # The replay gate's fixtures are two databases and what each ends up
     # holding, so the suite drives a real Postgres — see tests/replay.test.ts
