@@ -113,8 +113,12 @@ limiter that funnels every attempt through one connection has still been raced
 from the caller's side, which is the side an over-admit would arrive from. The
 invariant under test is the admitted count.
 
-Two things it does not claim to grade. A crash between the bucket's write and its
-expiry leaks a key that outlives its window — atomic as far as any caller can
-see, and invisible through this interface. And retry and replay are not
-invariants here at all: every attempt spends a token by design, and a limiter
-that deduplicated retries would be metering something other than requests.
+Three things it does not claim to grade. **That a bucket refills**: a limiter
+that locks a caller out for good passes. A token comes back after the window
+divided by the cap, which is seconds on a house tier, and this interface has no
+clock to move, so a repo tests its own refill where it can set the time. A crash
+between the bucket's write and its expiry leaks a key that outlives its window —
+atomic as far as any caller can see, and invisible through this interface. And
+retry and replay are not invariants here at all: every attempt spends a token by
+design, and a limiter that deduplicated retries would be metering something
+other than requests.
