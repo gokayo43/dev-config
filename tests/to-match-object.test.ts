@@ -117,6 +117,18 @@ const DIFFERENT = [
   ["kinds, a list and a byte array", { label: [1, 2, 3] }, { label: BYTES }, "At label:"],
   ["byte arrays, one received twice", { a: BYTES, b: BYTES }, { a: BYTES, b: NONE }, "At b:"],
   ["`ArrayBuffer`s", { of: BYTES.buffer }, { of: new Uint8Array([1, 2, 4]).buffer }, "At of:"],
+  [
+    "`SharedArrayBuffer`s",
+    { of: new SharedArrayBuffer(2) },
+    { of: new SharedArrayBuffer(1) },
+    "of:",
+  ],
+  [
+    "views of a buffer",
+    { of: new DataView(BYTES.buffer) },
+    { of: new DataView(BYTES.buffer, 1) },
+    "At of:",
+  ],
   ["regular expressions", { by: /a/u }, { by: /b/u }, "At by:"],
   ["flags of a regular expression", { by: /a/u }, { by: /a/iu }, "At by:"],
   ["objects, one received twice", { a: ONE, b: ONE }, { a: { n: 1 }, b: { n: 2 } }, "At b.n:"],
@@ -267,9 +279,24 @@ describe("toMatchObject under the preload", () => {
       stored: new Uint8Array([1, 2]).buffer,
       by: /a/gu,
     });
-    expect({ label: Buffer.from("a") }).toMatchObject({ label: new Uint8Array([97]) });
     expect({ ...held(DAY), units: 3 }).toMatchObject(held(DAY));
     expect({ of: Daily, f: carrying(DAY) }).toMatchObject({ of: { at: DAY }, f: { at: DAY } });
+  });
+
+  // `toEqual` refuses the first two. Kills a repair that hands it bytes or an expression.
+  test("matches bytes and expressions that hold the same", () => {
+    expect({ by: new RegExp("^/a") }).toMatchObject({ by: /^\/a/ });
+    expect({ of: new Float64Array([Number.NaN]) }).toMatchObject({ of: new Float64Array([NaN]) });
+    expect({ label: Buffer.from("a") }).toMatchObject({ label: new Uint8Array([97]) });
+    expect({ label: BYTES.subarray(1) }).toMatchObject({ label: new Uint8Array([2, 3]) });
+  });
+
+  // `.not` leaves Bun's own out, which itself takes ten seconds for these. Kills a walk that lists the keys of bytes.
+  test("3 MB of expected bytes cost no more than reading them", () => {
+    const started = performance.now();
+    const held = (at: Date) => ({ content: Buffer.alloc(3_000_000), at });
+    expect(held(DAY)).not.toMatchObject(held(NEXT));
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   // Kills a walk that remembers only the values around the one it is at.
@@ -287,17 +314,9 @@ describe("toMatchObject under the preload", () => {
     expect({ units: 3 }).toMatchObject({ units: 3 });
   });
 
-  test("and one more for each date, error, map, set, expression and run of bytes it compares", () => {
-    expect.assertions(2 + 7);
-    const held = () => ({
-      at: [new Date(DAY)],
-      e: new Error("a"),
-      m: new Map(),
-      s: new Set(),
-      by: /a/u,
-      label: new Uint8Array([1]),
-      stored: new ArrayBuffer(1),
-    });
+  test("and one more for each date, error, map and set it compares", () => {
+    expect.assertions(2 + 4);
+    const held = () => ({ at: [new Date(DAY)], e: new Error("a"), m: new Map(), s: new Set() });
     expect(held()).toMatchObject(held());
   });
 

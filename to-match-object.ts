@@ -16,10 +16,8 @@
 import { expect } from "bun:test";
 import { types } from "node:util";
 
-/** What holds more than its fields show, compared whole. */
-const MISREAD = [Date, Error, Map, Set, RegExp, ArrayBuffer, SharedArrayBuffer] as const;
-const isMisread = (value: unknown) =>
-  ArrayBuffer.isView(value) || MISREAD.some((kind) => value instanceof kind);
+const MISREAD = [Date, Error, Map, Set] as const;
+const isMisread = (value: unknown) => MISREAD.some((kind) => value instanceof kind);
 
 // oxlint-disable-next-line typescript/unbound-method -- taken off its object to outlive the replacement below, and only ever called with `.call`
 const bunsOwn = expect({}).toMatchObject;
@@ -46,8 +44,38 @@ function failureOf(assert: () => void): string | undefined {
 const isMatcher = (value: unknown) =>
   holdsFields(value) &&
   !types.isProxy(value) &&
-  Object.prototype.toString.call(value).startsWith("[object Expect") &&
+  tagOf(value).startsWith("[object Expect") &&
   Reflect.ownKeys(value).length === 0;
+
+const tagOf = (value: unknown) => Object.prototype.toString.call(value);
+
+/** What a byte array holds, or what lies in a buffer. */
+function elementsOf(value: unknown): ArrayLike<number | bigint> | undefined {
+  if (types.isAnyArrayBuffer(value)) return new Uint8Array(value);
+  if (types.isDataView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  return types.isTypedArray(value) ? value : undefined;
+}
+
+/**
+ * Whether bytes or a regular expression are the ones expected, and undefined
+ * where `expected` is neither. Not by `toEqual`, which on 1.4.4 calls any two
+ * `DataView`s equal, and tells `new RegExp("/")` apart from `/\//`.
+ */
+function sameContents(received: unknown, expected: unknown): boolean | undefined {
+  if (types.isRegExp(expected)) {
+    return types.isRegExp(received) && String(received) === String(expected);
+  }
+  const wanted = elementsOf(expected);
+  if (wanted === undefined) return undefined;
+  const held = elementsOf(received);
+  if (held?.length !== wanted.length || tagOf(received) !== tagOf(expected)) return false;
+  for (let index = 0; index < wanted.length; index += 1) {
+    if (!Object.is(held[index], wanted[index])) return false;
+  }
+  return true;
+}
 
 const at = (path: string, failure: string) => (path === "" ? failure : `At ${path}: ${failure}`);
 
@@ -116,7 +144,7 @@ interface Place {
   readonly path: string;
   /** Whether Bun's own does not compare this place. */
   readonly passedOver: boolean;
-  /** Whether `toEqual` compared it already, with the date, map or other misread value that holds it. */
+  /** Whether `toEqual` compared it already, with the date, error, map or set that holds it. */
   readonly settled: boolean;
 }
 
@@ -144,6 +172,8 @@ function differenceHere({ received, expected, passedOver }: Place, walk: Walk) {
   if (isMatcher(expected)) {
     return passedOver && !walk.matches(received, expected) ? unlike(received, expected) : undefined;
   }
+  const same = sameContents(received, expected);
+  if (same !== undefined) return same ? undefined : unlike(received, expected);
   if (isMisread(expected) && (passedOver || holdsFields(received))) {
     return failureOf(() => {
       expect(received).toEqual(expected);
@@ -154,9 +184,9 @@ function differenceHere({ received, expected, passedOver }: Place, walk: Walk) {
 
 /**
  * The first difference that Bun's own does not see, as the failure to report: a
- * date, map or other value of `MISREAD` in `expected` that `received` holds a
- * different one of, or anything at a place that it passes over. The rest is left
- * to Bun's own.
+ * date, error, map, set, run of bytes or regular expression of `expected` that
+ * `received` holds a different one of, or anything at a place that it passes
+ * over. The rest is left to Bun's own.
  */
 function difference(place: Place, walk: Walk): string | undefined {
   const { received, expected, path, passedOver } = place;
