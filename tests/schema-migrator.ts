@@ -2,7 +2,7 @@
  * The `db:migrate` a repo with more than one lineage has to have: drizzle's own
  * migrator, run once per lineage, each keeping its journal in a schema of its
  * own. A repo that pointed every lineage at one journal table would give them a
- * shared high-water mark — `appliedIn` in replay.ts says why that is not a
+ * shared high-water mark — `journalsIn` in replay.ts says why that is not a
  * repo shape this gate can be honest about.
  */
 import { SQL } from "bun";

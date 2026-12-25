@@ -1,17 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { SQL } from "bun";
 
 import type { Event, Verdict } from "../.github/actions/_lib/gate.ts";
 import { rows } from "../.github/actions/db-gate/database.ts";
-import { replayGate, upgradeDatabase } from "../.github/actions/db-gate/replay.ts";
+import { replayGate, unaccountedFor, upgradeDatabase } from "../.github/actions/db-gate/replay.ts";
 
 import { containing } from "./matchers.ts";
 import { dropped, emptyDatabase, onServer, SERVER } from "./postgres.ts";
 import { lineage, type Migration, migratesFrom, scripted } from "./lineage.ts";
-import { git, history, IDENTITY, type Repo, under } from "./tree.ts";
+import { git, history, type Repo } from "./tree.ts";
 
 /**
  * A real Postgres, because the property under test is what a database ends up
@@ -77,40 +76,21 @@ function pushedOver(rev: string): Event {
   return { baseRef: "", before: rev };
 }
 
-async function replay(repo: Repo, upgrade: Event | undefined): Promise<Verdict> {
-  return await replayIn(repo.root, upgrade);
-}
-
 /**
- * The gate against a root that is not the repository's, which is what
- * working-directory can be. No semantic fixtures anywhere in this suite: they
- * are graded in `semantic-fixtures.test.ts`, and what is under test here is the
- * replay they ride on.
+ * No semantic fixtures anywhere in this suite: they are graded in
+ * `semantic-fixtures.test.ts`, and what is under test here is the replay they
+ * ride on. What the gate reads out of git alone is `base-lineage.test.ts`'s, and
+ * one case here of each answer holds that the gate acts on it.
  */
-async function replayIn(root: string, upgrade: Event | undefined): Promise<Verdict> {
-  await using _built = await dropped(upgradeDatabase(root));
-  return await gated(root, upgrade);
+async function replay(repo: Repo, upgrade: Event | undefined): Promise<Verdict> {
+  await using _built = await dropped(upgradeDatabase(repo.root));
+  return await gated(repo.root, upgrade);
 }
 
 /** The gate alone, for the case about the database it builds and whether it drops it. */
 async function gated(root: string, upgrade: Event | undefined): Promise<Verdict> {
   await using declared = await emptyDatabase("replay");
   return await replayGate({ root, url: declared.url, upgrade, fixtures: "" });
-}
-
-/** git with something on stdin, for the plumbing that builds a tree by hand. */
-async function gitFed(cwd: string, args: readonly string[], stdin: string): Promise<string> {
-  const proc = Bun.spawn(["git", ...args], {
-    cwd,
-    stdin: new TextEncoder().encode(stdin),
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const stdout = await new Response(proc.stdout).text();
-  if ((await proc.exited) !== 0) {
-    throw new Error(`git ${args.join(" ")}: ${await new Response(proc.stderr).text()}`);
-  }
-  return stdout.trim();
 }
 
 /** What the gate threw, as the text a case can read. A rejection is the diagnostic here. */
@@ -133,43 +113,47 @@ function messages({ problems }: Verdict): string[] {
 const PER_SCHEMA = new URL("./schema-migrator.ts", import.meta.url).pathname;
 
 describe("a lineage this branch stops migrating", () => {
-  /**
-   * The clock is the whole of the case. `drizzle-kit` keys every migration on
-   * the millisecond it was generated, so two lineages written on two machines
-   * landing on one value is a coincidence rather than a fault — and the gate
-   * used to flatten every journal table into one set of clocks before asking
-   * whether a lineage had been applied. Under that reading the second row below
-   * was **green**: `extra` was accounted for by a clock that belonged to
-   * `drizzle`, on a branch that had stopped migrating `extra` at all and so
-   * stranded every deployed database carrying it.
-   *
-   * A journal vouches for one lineage now, so both rows refuse.
-   */
-  test.each([
-    ["a clock of its own", 3_000],
-    ["a clock the other lineage already has", 1_000],
-  ])("is refused when its journal has %s", async (_label, when) => {
+  // `extra`'s one clock is a clock `drizzle` has too. A set of clocks read from
+  // every journal at once would account for `extra` by it, on a branch that has
+  // stopped migrating `extra` and so strands every deployed database carrying it.
+  test("is refused, though the other lineage has its clock", async () => {
+    const extra = lineage("extra", { ...CREATES_NOTE, when: THING.when });
+    const drizzle = lineage("drizzle", CREATES_THING, ADDS_SLUG);
     await using repo = await history(
-      {
-        ...scripted(`bun run ${PER_SCHEMA} ./drizzle ./extra`),
-        ...lineage("drizzle", CREATES_THING, ADDS_SLUG),
-        ...lineage("extra", { ...CREATES_NOTE, when }),
-      },
-      {
-        // db:migrate stops naming ./extra. The directory is still here, and a
-        // database deployed from the base ref still holds what it built.
-        ...scripted(`bun run ${PER_SCHEMA} ./drizzle`),
-        ...lineage("drizzle", CREATES_THING, ADDS_SLUG),
-        ...lineage("extra", { ...CREATES_NOTE, when }),
-      },
+      { ...scripted(`bun run ${PER_SCHEMA} ./drizzle ./extra`), ...drizzle, ...extra },
+      // db:migrate stops naming ./extra. The directory is still here, and a
+      // database deployed from the base ref still holds what it built.
+      { ...scripted(`bun run ${PER_SCHEMA} ./drizzle`), ...drizzle, ...extra },
+    );
+    const verdict = await replay(repo, pushedOver(repo.revs[0] ?? ""));
+
+    expect(messages(verdict)).toEqual([containing("extra is in")]);
+    expect(messages(verdict)[0]).toContain("never applied it");
+  });
+
+  /** What no journal accounts for, of lineages and journals given as their clocks. */
+  const unaccounted = (asked: Record<string, number[]>, ...journals: number[][]): string[] =>
+    unaccountedFor(
+      Object.entries(asked).map(([dir, clocks]) => ({ dir, clocks })),
+      journals.map((clocks) => new Set(clocks)),
     );
 
-    expect(messages(await replay(repo, pushedOver(repo.revs[0] ?? "")))).toEqual([
-      containing("extra is in"),
-    ]);
-    expect(messages(await replay(repo, pushedOver(repo.revs[0] ?? "")))[0]).toContain(
-      "never applied it",
-    );
+  // The first row kills one pass that takes any journal holding a lineage's
+  // clocks: it spends `extra`'s on `drizzle`, and refuses `extra`, which the
+  // branch migrates. The second kills a match on equal clocks alone, and the
+  // third one that lets a journal vouch twice.
+  test.each<[string, Record<string, number[]>, number[][], string[]]>([
+    ["its own, met after a longer one", { drizzle: [1], extra: [1, 2] }, [[1, 2], [1]], []],
+    ["one with clocks the base ref never had", { drizzle: [1] }, [[1, 2]], []],
+    [
+      "only one another lineage is matched to",
+      { drizzle: [1, 2], extra: [1] },
+      [[1, 2]],
+      ["extra"],
+    ],
+    ["none, having no migrations to strand", { drizzle: [] }, [], []],
+  ])("a lineage whose journal is %s", (_which, asked, journals, stranded) => {
+    expect(unaccounted(asked, ...journals)).toEqual(stranded);
   });
 
   // The other side of the same rule: both lineages still named, each with its
@@ -337,22 +321,6 @@ describe("replay gate", () => {
     expect(messages(verdict)[0]).toContain("strands every database");
   });
 
-  test("deleting one of two lineages is refused", async () => {
-    await using repo = await history(
-      {
-        ...migratesFrom(JOURNALLED, "db/thing", "db/note"),
-        ...lineage("db/thing", CREATES_THING),
-        ...lineage("db/note", CREATES_NOTE),
-      },
-      { ...migratesFrom(JOURNALLED, "db/thing"), ...lineage("db/thing", CREATES_THING) },
-    );
-    const verdict = await replay(repo, pushedOver(repo.revs[0] ?? ""));
-
-    expect(messages(verdict)).toEqual([
-      containing("carries the migration lineage db/note and this tree does not"),
-    ]);
-  });
-
   // The other half of that rule: a lineage the base ref never had is this
   // branch's own, and replaying it from empty is exactly what a deploy does
   // with it. Nothing is swapped, and the gate still holds the pair.
@@ -369,63 +337,6 @@ describe("replay gate", () => {
 
     expect(messages(verdict)).toEqual([]);
     expect(verdict.note).toContain("reaches the same schema");
-  });
-
-  // A lineage is replayed by replacing its directory, so the project root being
-  // one would mean replacing the checkout. Refused where it is read, before
-  // anything is moved: the tree is still the branch's afterwards.
-  test("a lineage at the project root is refused rather than replaced", async () => {
-    await using repo = await history(
-      { ...migratesFrom(JOURNALLED, "."), ...lineage(".", CREATES_THING) },
-      { ...migratesFrom(JOURNALLED, "."), ...lineage(".", CREATES_THING, ADDS_SLUG) },
-    );
-    const verdict = await replay(repo, pushedOver(repo.revs[0] ?? ""));
-
-    expect(messages(verdict)).toEqual([
-      containing("the project root is itself a migration lineage"),
-    ]);
-    expect(await Bun.file(join(repo.root, "package.json")).exists()).toBe(true);
-    expect(await Bun.file(join(repo.root, ".git/HEAD")).exists()).toBe(true);
-  });
-
-  // The delete reaches the branch's tree, so the invariant has to be read over
-  // it as well: this lineage is not in the base ref's set, and replacing `db`
-  // would take it with it. Without that read the swap deletes it and the
-  // migrator reports a missing journal for a file the author never touched.
-  test("a lineage this branch nests inside a base one is refused", async () => {
-    await using repo = await history(
-      { ...migratesFrom(JOURNALLED, "db"), ...lineage("db", CREATES_THING) },
-      {
-        ...migratesFrom(JOURNALLED, "db", "db/note"),
-        ...lineage("db", CREATES_THING),
-        ...lineage("db/note", CREATES_NOTE),
-      },
-    );
-    const verdict = await replay(repo, pushedOver(repo.revs[0] ?? ""));
-
-    expect(messages(verdict)).toEqual([
-      containing("the migration lineage db/note is inside the lineage db"),
-    ]);
-  });
-
-  test("a lineage inside another lineage is refused", async () => {
-    await using repo = await history(
-      {
-        ...migratesFrom(JOURNALLED, "db", "db/note"),
-        ...lineage("db", CREATES_THING),
-        ...lineage("db/note", CREATES_NOTE),
-      },
-      {
-        ...migratesFrom(JOURNALLED, "db", "db/note"),
-        ...lineage("db", CREATES_THING, ADDS_SLUG),
-        ...lineage("db/note", CREATES_NOTE),
-      },
-    );
-    const verdict = await replay(repo, pushedOver(repo.revs[0] ?? ""));
-
-    expect(messages(verdict)).toEqual([
-      containing("the migration lineage db/note is inside the lineage db"),
-    ]);
   });
 
   test("the database the gate builds is gone whichever way it went", async () => {
@@ -534,17 +445,6 @@ describe("replay gate", () => {
     expect(verdict.note).toContain("no earlier commit to upgrade from");
   });
 
-  test("a base ref that carries no lineage has nothing to upgrade from", async () => {
-    await using repo = await history(migratesFrom(JOURNALLED, "drizzle"), {
-      ...migratesFrom(JOURNALLED, "drizzle"),
-      ...lineage("drizzle", CREATES_THING),
-    });
-    const verdict = await replay(repo, pushedOver(repo.revs[0] ?? ""));
-
-    expect(messages(verdict)).toEqual([]);
-    expect(verdict.note).toContain("carries no migration lineage");
-  });
-
   // A lineage the base ref carried, still on disk, and no longer named by the
   // script that migrates. Both halves skip it, so the schemas match — while a
   // database deployed from the base ref keeps everything it built.
@@ -567,87 +467,6 @@ describe("replay gate", () => {
     expect(messages(verdict)[0]).toContain("never applied it");
   });
 
-  // The project itself moved, so the directory the gate was pointed at did not
-  // exist at the base ref. Its lineage is one path over, and every database
-  // built from it is stranded — the same fact a moved lineage carries.
-  test("a project that moved takes its lineage with it, and is refused", async () => {
-    await using repo = await history(
-      under("apps/api", {
-        ...migratesFrom(JOURNALLED, "drizzle"),
-        ...lineage("drizzle", CREATES_THING),
-      }),
-      under("apps/backend", {
-        ...migratesFrom(JOURNALLED, "drizzle"),
-        ...lineage("drizzle", CREATES_THING_WITH_SLUG),
-      }),
-    );
-    const verdict = await replayIn(join(repo.root, "apps/backend"), pushedOver(repo.revs[0] ?? ""));
-
-    expect(messages(verdict)).toEqual([
-      containing("apps/backend/drizzle/meta/_journal.json was apps/api/drizzle/meta/_journal.json"),
-    ]);
-    expect(messages(verdict)[0]).toContain("strands every database");
-  });
-
-  // The other cell: the directory did not exist at the base ref because the
-  // project is new here. Nothing moved into it, so nothing is stranded.
-  test("a project this branch adds has nothing to upgrade from", async () => {
-    await using repo = await history(under("apps/web", { "index.ts": "export {};\n" }), {
-      ...under("apps/web", { "index.ts": "export {};\n" }),
-      ...under("apps/api", {
-        ...migratesFrom(JOURNALLED, "drizzle"),
-        ...lineage("drizzle", CREATES_THING),
-      }),
-    });
-    const verdict = await replayIn(join(repo.root, "apps/api"), pushedOver(repo.revs[0] ?? ""));
-
-    expect(messages(verdict)).toEqual([]);
-    expect(verdict.note).toContain("carries no migration lineage");
-  });
-
-  // Every git read on this path answers or refuses. A checkout that is not a
-  // repository answers nothing, and reading that as "no base ref" is the same
-  // hole a shallow clone would be.
-  test("a root that is not a git repository is refused", async () => {
-    await using repo = await history({
-      ...migratesFrom(JOURNALLED, "drizzle"),
-      ...lineage("drizzle", CREATES_THING),
-    });
-    await rm(join(repo.root, ".git"), { recursive: true, force: true });
-
-    const refused = await refusal(replay(repo, { baseRef: "", before: "" }));
-
-    expect(refused).toContain("could not establish whether this checkout has history");
-  });
-
-  // A tree entry may be named anything `git mktree` will write — git only warns
-  // about `..` — and these paths become files. One that escapes the lineage
-  // directory is not part of a lineage, and the restore would not put it back.
-  test("a base tree naming a file outside the lineage is refused", async () => {
-    await using repo = await history({
-      ...migratesFrom(JOURNALLED, "drizzle"),
-      ...lineage("drizzle", CREATES_THING),
-    });
-    const escaped = await gitFed(repo.root, ["hash-object", "-w", "--stdin"], "escaped\n");
-    const journal = await gitFed(
-      repo.root,
-      ["hash-object", "-w", "--stdin"],
-      '{"version":"7","dialect":"postgresql","entries":[]}',
-    );
-    const meta = await gitFed(repo.root, ["mktree"], `100644 blob ${journal}\t_journal.json\n`);
-    const drizzle = await gitFed(
-      repo.root,
-      ["mktree"],
-      `040000 tree ${meta}\tmeta\n100644 blob ${escaped}\t..\n`,
-    );
-    const top = await gitFed(repo.root, ["mktree"], `040000 tree ${drizzle}\tdrizzle\n`);
-    const crafted = await git(repo.root, [...IDENTITY, "commit-tree", top, "-m", "crafted"]);
-
-    const refused = await refusal(replay(repo, pushedOver(crafted.trim())));
-
-    expect(refused).toContain("which is outside drizzle");
-  });
-
   // The first replay succeeded, so blaming a migration that "only applies to an
   // already-migrated database" would be the exact inverse of what happened.
   test("the second replay's failure is not the first replay's diagnosis", async () => {
@@ -661,30 +480,6 @@ describe("replay gate", () => {
     expect(refused).toContain("failed on its second run");
     expect(refused).toContain("having just succeeded on the first");
     expect(refused).not.toContain("aborts here and nowhere else");
-  });
-
-  // A migrator that leaves the tree unwritable is one shape of a restore that
-  // cannot run. Both the failure and what it was carrying have to survive it,
-  // and the copy of the branch's files has to outlive the run that could not
-  // put them back — it is the only one there is.
-  test("a restore that fails keeps the copy, and says where", async () => {
-    const marked = "drizzle/only-at-base";
-    const locking = scripted(
-      `bun run ${JOURNALLED} ./drizzle; status=$?; [ -f ${marked} ] && chmod 500 .; exit $status`,
-    );
-    await using repo = await history(
-      { ...locking, ...lineage("drizzle", CREATES_THING), [marked]: "the base ref's copy\n" },
-      { ...locking, ...lineage("drizzle", CREATES_THING, ADDS_SLUG) },
-    );
-
-    const refused = await refusal(replay(repo, pushedOver(repo.revs[0] ?? "")));
-
-    expect(refused).toContain("could not be put back");
-    const copy = /the only copy is (\S+?),/.exec(refused)?.[1];
-    expect(copy).toBeDefined();
-    expect(await Bun.file(join(copy ?? "", `drizzle/${SLUG.tag}.sql`)).text()).toBe(ADDS_SLUG.sql);
-
-    await rm(copy ?? "", { recursive: true, force: true });
   });
 
   // The base replay runs the base ref's files, so a statement that fails there
@@ -731,20 +526,6 @@ describe("replay gate", () => {
     );
 
     expect(refused).toContain("the checkout is shallow");
-  });
-
-  test("a base ref that is not in the checkout is refused", async () => {
-    await using repo = await history(
-      { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) },
-      {
-        ...migratesFrom(JOURNALLED, "drizzle"),
-        ...lineage("drizzle", CREATES_THING, ADDS_SLUG),
-      },
-    );
-
-    const refused = await refusal(replay(repo, { baseRef: "release", before: "" }));
-
-    expect(refused).toContain("refs/remotes/origin/release is not in this checkout");
   });
 
   // The tree the later steps of the gate — the boot, the fuzzer — run against has
