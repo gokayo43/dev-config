@@ -182,11 +182,25 @@ async function exists(database: string): Promise<boolean> {
 
 describe("the backfill check", () => {
   test("a backfill guarded on the state it produces passes", async () => {
+    const before = await tables();
     await using run = await ran(GUARDED);
 
     expect(messages(run.verdict)).toEqual([]);
     expect(run.verdict.log).toBeUndefined();
     expect(run.verdict.note).toContain("leaves the same data when it runs a second time");
+
+    // The three dumps it compared are left where the run can publish them.
+    expect(await Bun.file(run.evidence.seeded).text()).toContain(`'One Thing'`);
+    expect(await Bun.file(run.evidence.seeded).text()).not.toContain(`'one thing'`);
+    expect(await Bun.file(run.evidence.first).text()).toContain(`'one thing'`);
+    expect(await Bun.file(run.evidence.second).text()).toBe(
+      await Bun.file(run.evidence.first).text(),
+    );
+
+    // The declared database is what the app boots against a few steps later, and
+    // the seed's rows have no business being in it. The gate's own is gone.
+    expect(await tables()).toEqual(before);
+    expect(await exists(run.database)).toBe(false);
   });
 
   // The shape principles.md is written against: an insert with no guard. Run
@@ -202,6 +216,14 @@ describe("the backfill check", () => {
     expect(run.verdict.note).toBeUndefined();
     expect(run.verdict.log).toContain("backfilled 1");
     expect(run.verdict.log).toContain("the data after a second backfill");
+
+    // Failing is no reason to discard the evidence for it, nor to leave the
+    // database behind.
+    expect(await Bun.file(run.evidence.seeded).text()).toContain(`'One Thing'`);
+    expect(await Bun.file(run.evidence.first).text()).not.toBe(
+      await Bun.file(run.evidence.second).text(),
+    );
+    expect(await exists(run.database)).toBe(false);
   });
 
   // The most likely false positive: an unguarded UPDATE. It rewrites every row
@@ -309,31 +331,9 @@ describe("the backfill check", () => {
     expect(messages(run.verdict)[0]).toContain("compare two empty databases");
   });
 
-  test("the three dumps it compared are left where the run can publish them", async () => {
-    await using run = await ran(GUARDED);
-
-    expect(await Bun.file(run.evidence.seeded).text()).toContain(`'One Thing'`);
-    expect(await Bun.file(run.evidence.seeded).text()).not.toContain(`'one thing'`);
-    expect(await Bun.file(run.evidence.first).text()).toContain(`'one thing'`);
-    expect(await Bun.file(run.evidence.second).text()).toBe(
-      await Bun.file(run.evidence.first).text(),
-    );
-  });
-
-  // A refused run read all three and is refused on what they say, so all three
-  // are there: failing is not a reason to discard the evidence for it.
-  test("a refused run still leaves what it had read", async () => {
-    await using run = await ran(APPENDS);
-
-    expect(await Bun.file(run.evidence.seeded).text()).toContain(`'One Thing'`);
-    expect(await Bun.file(run.evidence.first).text()).not.toBe(
-      await Bun.file(run.evidence.second).text(),
-    );
-  });
-
-  // The run that stopped partway is the other half, and the one the evidence is
-  // worth most on: the backfill died on its first run, so the state it was
-  // handed is on disk and the two dumps the comparison would have made are not.
+  // The run that stopped partway is the one the evidence is worth most on: the
+  // backfill died on its first run, so the state it was handed is on disk and
+  // the two dumps the comparison would have made are not.
   test("a run that stopped partway leaves what it had already read", async () => {
     await using started = await running(`select * from "nothing_here"`);
     expect(await refusal(started.verdict)).toContain("backfill-command");
@@ -341,22 +341,6 @@ describe("the backfill check", () => {
     expect(await Bun.file(started.evidence.seeded).text()).toContain(`'One Thing'`);
     expect(await Bun.file(started.evidence.first).exists()).toBe(false);
     expect(await Bun.file(started.evidence.second).exists()).toBe(false);
-  });
-
-  test("the database it builds is gone whichever way it went", async () => {
-    await using clean = await ran(GUARDED);
-    expect(await exists(clean.database)).toBe(false);
-
-    await using dirty = await ran(APPENDS);
-    expect(await exists(dirty.database)).toBe(false);
-  });
-
-  // The declared database is what the app boots against a few steps later, and
-  // the seed's rows have no business being in it.
-  test("the database the caller declared is untouched", async () => {
-    const before = await tables();
-    await using _run = await ran(GUARDED);
-    expect(await tables()).toEqual(before);
   });
 
   // Half a pair is a caller who asked for this and would not get it. Silence is
