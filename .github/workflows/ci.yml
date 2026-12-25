@@ -20,14 +20,21 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  # The suite in two halves. The gates run in both, which costs each about six
+  # seconds, so that a refusal ends both before their tests start.
+  suite:
+    strategy:
+      # A half that fails leaves the other to name its own failures.
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     # GitHub's own machine, which a public repository gets without charge: new for
     # each run and gone after it.
     runs-on: ubuntu-24.04
-    # The suite's measured time plus one case hung to its bound, so that case is
-    # named before the job is cancelled, and a third of the suite's time for its
-    # growth: a cancelled nightly files no issue.
-    timeout-minutes: 25
+    # The longer half's measured time plus one case hung to its bound, so that
+    # case is named before the job is cancelled, and a third of the half's time
+    # for its growth.
+    timeout-minutes: 15
 
     # The replay gate's fixtures are two databases and what each ends up
     # holding, so the suite drives a real Postgres — see tests/replay.test.ts
@@ -150,11 +157,10 @@ jobs:
       # The fifth is the test-suite action, which the step below substitutes for
       # rather than uses. Its seal puts the run in a network namespace, and the
       # Postgres, MySQL and Redis this suite needs are service containers on the host's
-      # loopback, which that namespace does not reach. Substituting drops three
-      # guarantees every other repo gets — the seal itself, the junit report,
-      # and the two greps over it that refuse a skipped test and an
-      # assertion-free one — so this repo is the one repo not held to them.
-      # dev-config#58 is where that is answered.
+      # loopback, which that namespace does not reach. Substituting drops two
+      # guarantees every other repo gets — the seal itself, and the grep over the
+      # junit report that refuses an assertion-free test — so this repo is the
+      # one repo not held to them. dev-config#58 is where that is answered.
       - uses: ./.github/actions/repo-contract
         with:
           exemptions: config-lineage ci-call secrets
@@ -186,10 +192,28 @@ jobs:
       # repo's gate is only as honest as these two lanes.
       - run: bun run check
       # `--coverage` by hand: it is the one guarantee of the substituted action
-      # this step does keep, and without it the floor above it declares is
-      # applied to nothing. docs/gates/test-suite.md.
-      - run: bun run test --coverage
+      # this step does keep. bun holds each process to the floor alone, and a
+      # source both halves load is covered by both, so the halves run without the
+      # floor and `check` below applies it to the two together.
+      #
+      # tests/timings.json is committed because both halves have to cut the suite
+      # by the same times: one that lives in a cache can change between them, and
+      # a file then falls in neither. Each half stores the times it measured, so
+      # once the two drift apart, `gh run download <run> --pattern 'shard-*'` and
+      #   jq -s '{version: 1, files: (map(.files) | add)}' shard-*/timings.json
+      # write the file anew.
+      - name: Run this half of the suite
+        run: |
+          set -euo pipefail
+          # bun makes no folder for its junit report, and passes without one.
+          mkdir -p "$RUNNER_TEMP/shard"
+          sed '/^coverageThreshold = /d' bunfig.toml > "$RUNNER_TEMP/bunfig.toml"
+          bun run test --config="$RUNNER_TEMP/bunfig.toml" --shard="$SHARD" \
+            --timings="$RUNNER_TEMP/shard/timings.json" --timings=tests/timings.json --update-timings \
+            --coverage --coverage-reporter=lcov --coverage-dir="$RUNNER_TEMP/shard" \
+            --reporter=junit --reporter-outfile="$RUNNER_TEMP/shard/junit.xml"
         env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           # None has a default, deliberately: the conformance suite flushes
           # its Redis and the database suites drop databases on their server,
           # and `localhost` on a box that runs the fleet's stacks is not a safe
@@ -197,6 +221,14 @@ jobs:
           TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
           TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}
           TEST_MYSQL_URL: mysql://root:mysql@127.0.0.1:${{ job.services.mysql.ports['3306'] }}/mysql
+      # Kept for a day, which always holds a nightly.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shard
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
 
       # Every JSON file nothing else here reads. What is skipped is a file some
       # other tool already parses, in a dialect `JSON.parse` refuses: oxlint's
@@ -274,9 +306,22 @@ jobs:
           # the shell-scripts gate, which runs over the tracked tree.
           "$SHELLCHECK" --norc --shell=bash "$RUNNER_TEMP"/composite-*.sh
 
+      # An 18 second download, so it is left out where the preset and this file,
+      # which holds the command, are what they were at the base. git answers 0 for
+      # that alone: a base this clone does not hold, and the nightly, which has
+      # none, validate.
       - name: Validate the Renovate preset
-        # Deliberately unpinned: the preset has to hold against the Renovate that runs it today.
-        run: npx --yes --package renovate renovate-config-validator --strict --no-global default.json
+        if: ${{ matrix.shard == 1 }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet "$BASE" HEAD -- default.json .github/workflows/ci.yml; then
+            echo "default.json is what it was at $BASE"
+            exit 0
+          fi
+          # Deliberately unpinned: the preset has to hold against the Renovate that runs it today.
+          npx --yes --package renovate renovate-config-validator --strict --no-global default.json
 
       - name: Check the Lighthouse budget
         run: |
@@ -292,6 +337,34 @@ jobs:
               assert.deepEqual(ci.assert.assertions[`categories:${category}`], ["error", { minScore: 1 }]);
             }
           '
+
+  # The status the branch protection of main requires, so its name is fixed.
+  check:
+    needs: suite
+    # GitHub counts a skipped job as a passed status, and without this a half that
+    # failed or was cancelled skips this one.
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Both halves passed
+        env:
+          RESULT: ${{ needs.suite.result }}
+        run: |
+          echo "the halves came to $RESULT"
+          [ "$RESULT" = success ]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: shard-*
+          path: ${{ runner.temp }}/shards
+      - name: The halves ran every test file, and cover what the floor asks
+        env:
+          SHARDS: ${{ runner.temp }}/shards
+        run: bun tests/shards.main.ts
 
   # This repo files its own nightly, called by relative path: `ci-call` is
   # exempted because a commit cannot pin its own SHA, and a local `./` reference

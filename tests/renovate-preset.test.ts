@@ -1,7 +1,11 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
+import { chmod } from "node:fs/promises";
+import { join } from "node:path";
 
 import { MINIMUM_RELEASE_AGE } from "../.github/actions/repo-contract/repo-contract.ts";
 import { isList, record } from "../.github/actions/_lib/gate.ts";
+import { ciStep } from "./ci-workflow.ts";
+import { history, materialise, type Tree } from "./tree.ts";
 
 const PRESET = record(await Bun.file(new URL("../default.json", import.meta.url)).json());
 
@@ -118,4 +122,56 @@ test("a peer range and an engines range are never pinned to one version", () => 
   expect(PRESET["rangeStrategy"]).toBe("pin");
   expect(last?.["matchDepTypes"]).toEqual(["engines", "peerDependencies"]);
   expect(last?.["rangeStrategy"]).toBe("auto");
+});
+
+/**
+ * ci.yml validates the preset with the newest Renovate, an 18 second download,
+ * so the step leaves it out where nothing it reads moved.
+ */
+describe("when CI validates the preset", () => {
+  const PRESET_FILE: Tree = { "default.json": "{}", ".github/workflows/ci.yml": "a", other: "a" };
+  const VALIDATE = ciStep("suite", "Validate the Renovate preset");
+  const NPX = "#!/bin/sh\necho validated\nexit 3\n";
+
+  /** The step's run over the last of `trees`, against `base` or else the commit before it. */
+  async function validation(trees: readonly Tree[], base?: string) {
+    await using repo = await history(...trees);
+    await using bin = await materialise({ npx: NPX });
+    await chmod(join(bin.root, "npx"), 0o755);
+    const proc = Bun.spawn(["bash", "-c", VALIDATE], {
+      cwd: repo.root,
+      env: {
+        ...process.env,
+        PATH: `${bin.root}:${process.env["PATH"] ?? ""}`,
+        BASE: base ?? repo.revs.at(-2) ?? "",
+      },
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    const said = await new Response(proc.stdout).text();
+    return { status: await proc.exited, validated: said.includes("validated") };
+  }
+
+  // Exit 3 is the stand-in's own, so it also shows that a refusal fails the step.
+  const VALIDATED = { status: 3, validated: true };
+
+  test("not where neither the preset nor the command moved", async () => {
+    expect(await validation([PRESET_FILE, { ...PRESET_FILE, other: "b" }])).toEqual({
+      status: 0,
+      validated: false,
+    });
+  });
+
+  test.each(["default.json", ".github/workflows/ci.yml"])("where %s moved", async (file) => {
+    expect(await validation([PRESET_FILE, { ...PRESET_FILE, [file]: "b" }])).toEqual(VALIDATED);
+  });
+
+  // The nightly has no base, a new branch's is zeros, and a rewritten one's is
+  // a commit the clone may lack.
+  test.each(["", "0".repeat(40), "1234567890".repeat(4)])(
+    "where the base is '%s', which says nothing of what moved",
+    async (base) => {
+      expect(await validation([PRESET_FILE, PRESET_FILE], base)).toEqual(VALIDATED);
+    },
+  );
 });
