@@ -1687,9 +1687,14 @@ There is no mutation lane, because this repo is gate scripts with no pure
 domain layer to mutate, and its suite drives that gate against fixture
 repositories instead. And the test-suite action is substituted, because its
 seal's network namespace does not reach the Postgres, MySQL and Redis this
-suite needs on the host's loopback, which drops the seal, the junit report and
-the two checks over it that refuse a skipped test and an assertion-free one:
-this repo is the one repo not held to them (dev-config#58).
+suite needs on the host's loopback, which drops the seal and the check over the
+junit report that refuses an assertion-free test: this repo is the one repo not
+held to them (dev-config#58).
+
+CI runs the suite in two halves, on a machine each, which `bun test --shard` cuts
+by the times in `tests/timings.json`. The job `check` then reads both halves'
+reports: it refuses a half that ran nothing, a test file no half ran and a
+skipped test, and it applies the coverage floor to the two together.
 
 The gates are TypeScript under `.github/actions/*/`, and `bun run test` is what
 proves each one refuses a violating tree and passes a clean one — the suites

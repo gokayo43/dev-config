@@ -149,7 +149,7 @@ cannot see.
 **The hedge that leaves:** a repo exempt from `ci-call` does not call
 `check.yml`, so nothing applies its floor unless its own workflow passes
 `--coverage` by hand — and this gate cannot see that it did. This repo is the
-case, and its `ci.yml` passes the flag; `dev-config#58` is where the wider
+case, and its `ci.yml` collects the coverage and applies the floor; `dev-config#58` is where the wider
 question of what else that hand-rolled step drops is answered.
 
 **A switch-off carries a reason, and the reason is owed per switch-off.** What

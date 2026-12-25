@@ -38,8 +38,8 @@ preload = [
 # threshold to EVERY FILE, not to the total, so the floor sits below the
 # least-covered file rather than below the summary line.
 #
-# Declared here, applied by the `--coverage` CI passes and by nothing local:
-# docs/gates/test-suite.md.
+# Declared here, applied in CI alone, by tests/shards.ts over the two halves the
+# suite runs in: docs/gates/test-suite.md.
 coverageThreshold = { lines = 0.75, functions = 0.75 }
 coverageSkipTestFiles = true
 # Ten files and the request-timing fixture apps here are graded by a suite that
