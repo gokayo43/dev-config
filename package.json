@@ -1,6 +1,6 @@
 {
   "name": "@gokayo43/dev-config",
-  "version": "0.90.5",
+  "version": "0.90.6",
   "description": "Shared TypeScript, lint, format, knip, Renovate and Lighthouse configuration for Bun projects.",
   "license": "MIT",
   "repository": {
