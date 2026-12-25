@@ -33,7 +33,7 @@ if (args.includes("--help")) {
 }
 
 const stopped = new AbortController();
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   process.on(signal, () => {
     stopped.abort();
   });

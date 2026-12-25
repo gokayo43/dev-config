@@ -24,6 +24,7 @@
         "dev-server.ts",
         "capacity-ramp.ts",
         "capacity-ramp-ladder.ts",
+        "commit-message-command.ts",
         "property.ts",
         "invariant-sweep.ts",
         "count-budget.ts",
@@ -42,6 +43,8 @@
         // `capacity-ramp.ts` is a CLI the same way: it reads the home and
         // cache directories for where the pinned k6 is kept, and hands them to
         // its module, which forwards the environment to k6 as below.
+        // `commit-message-command.ts` is one too: git tells a hook through the
+        // environment whether an editor opened the message.
         //
         // `property.ts` is a module a consuming repo imports, so the `env.ts`
         // the rule points at is that repo's and cannot be reached from here:

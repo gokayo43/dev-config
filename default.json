@@ -3,6 +3,7 @@
   "description": [
     "Dependency policy shared by gokayo43's Bun projects.",
     "minimumReleaseAge follows the slowest consumer's bunfig.toml, because a PR holding a version that repo's own window refuses fails its install. It moves to 3 days once every consumer's bunfig.toml holds releases for 3 days or less.",
+    "additionalBranchPrefix says which PRs wait for a person: their branches are renovate/by-hand/<topic>, and a repo's CI reads that name to decide what it tests. Each place that sets automerge sets the prefix with it, `by-hand/` for false and empty for true, since Renovate's templates cannot read automerge. The last rule to match an update then decides both, and an update no rule marks is tested.",
     "updateNotScheduled is false so Renovate pushes to an open PR only inside the schedule. Left at its default, it rebases an open PR whenever the base branch moves, and every push runs the PR's CI again."
   ],
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
@@ -13,7 +14,8 @@
   "vulnerabilityAlerts": { "enabled": true },
   "osvVulnerabilityAlerts": true,
   "prBodyNotes": [
-    "{{#if isVulnerabilityAlert}}This security fix skips the release-age wait, so `bun install` may refuse the fixed version as too new; [Vulnerability fixes](https://github.com/gokayo43/dev-config#vulnerability-fixes) has the steps that land it.{{/if}}"
+    "{{#if isVulnerabilityAlert}}This security fix skips the release-age wait, so `bun install` may refuse the fixed version as too new; [Vulnerability fixes](https://github.com/gokayo43/dev-config#vulnerability-fixes) has the steps that land it.{{/if}}",
+    "{{#if (equals additionalBranchPrefix 'by-hand/')}}Renovate never merges this PR: it waits for a person. If this repository's CI skips `renovate/by-hand/` branches, no check has run here, although GitHub shows the skipped ones as passed. Then do not press the merge button: land it with `bin/land`, which tests it first.{{/if}}"
   ],
   "internalChecksFilter": "strict",
   "rangeStrategy": "pin",
@@ -29,7 +31,8 @@
       "description": "Non-major updates land as one automerged PR per week.",
       "matchUpdateTypes": ["patch", "minor", "pin", "digest"],
       "groupName": "non-major dependencies",
-      "automerge": true
+      "automerge": true,
+      "additionalBranchPrefix": ""
     },
     {
       "description": "No PR limit holds a patch, minor, pin or digest update, whichever group it lands in and whether its PR merges itself or waits for a reader, so PRs left open never stop one being opened. prConcurrentLimit and prHourlyLimit hold every other update, majors and lock file maintenance most often.",
@@ -38,9 +41,10 @@
       "prHourlyLimit": 0
     },
     {
-      "description": "Majors are read before they are merged.",
-      "matchUpdateTypes": ["major"],
-      "automerge": false
+      "description": "Every other kind of update is read before it is merged.",
+      "matchUpdateTypes": ["major", "lockFileMaintenance", "replacement", "rollback", "pinDigest"],
+      "automerge": false,
+      "additionalBranchPrefix": "by-hand/"
     },
     {
       "description": "This organisation's own releases skip the wait: the window holds back a stranger's compromised release, and these are ours. bun's window never holds them, since they install from git.",
@@ -48,16 +52,18 @@
       "minimumReleaseAge": null
     },
     {
-      "description": "dev-config's and dev-config-db's pins carry executable gate code. Automerging one would land a gate that the adopting PR never showed anybody. They get a group of their own because a grouped PR automerges only when every update in it does, so a pin left in the non-major group would stop that group merging itself.",
+      "description": "dev-config's and dev-config-db's pins carry executable gate code. Automerging one would land a gate that the adopting PR never showed anybody. They get a group of their own, so the PR that moves them moves nothing else.",
       "matchPackageNames": ["gokayo43/dev-config", "gokayo43/dev-config-db"],
       "groupName": "dev-config",
-      "automerge": false
+      "automerge": false,
+      "additionalBranchPrefix": "by-hand/"
     },
     {
       "description": "An Expo SDK is one release across every package it ships. A partial bump builds and then fails on a device, so the packages move together and a human reads the SDK's changelog before they do.",
       "matchPackageNames": ["/^expo(-|$)/", "/^@expo\\//", "/^react-native(-|$)/"],
       "groupName": "Expo SDK",
-      "automerge": false
+      "automerge": false,
+      "additionalBranchPrefix": "by-hand/"
     },
     {
       "description": "Better Auth's plugins are versioned in lockstep with the core; a plugin ahead of the core fails at import.",
@@ -73,7 +79,8 @@
       "description": "An oxfmt release can change how it writes a file, and the repo's format check then fails until someone runs the formatter and commits what it wrote, which Renovate never does. oxfmt gets a PR of its own that waits for that commit, so the week's group still merges itself.",
       "matchPackageNames": ["oxfmt"],
       "groupName": "oxfmt",
-      "automerge": false
+      "automerge": false,
+      "additionalBranchPrefix": "by-hand/"
     },
     {
       "description": "Bun's program for a machine dev-config's bun-tools does not cover, such as Alpine, which a repo pins itself at the version dev-config is on. A newer one there would lint, format and type-check with another Bun than every other machine, so it moves by hand, with the dev-config pin.",
