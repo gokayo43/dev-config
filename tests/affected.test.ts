@@ -631,7 +631,9 @@ describe("the suite on a machine of its own", () => {
     const [inSuite, ...moreInSuite] = suiteOf(SUITE_STEPS);
     expect([moreInStatic, moreInSuite]).toEqual([[], []]);
     expect(inStatic?.["if"]).toBe("inputs['suite-runner'] == ''");
-    expect(SUITE["if"]).toBe("inputs['suite-runner'] != ''");
+    expect(SUITE["if"]).toBe(
+      `inputs['suite-runner'] != '' && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs['suite-runner'])`,
+    );
     expect(inSuite?.["if"]).toBeUndefined();
     expect(inSuite?.["with"]).toEqual(inStatic?.["with"]);
     expect(inSuite?.["uses"]).toBe(inStatic?.["uses"]);
@@ -652,17 +654,20 @@ describe("the suite on a machine of its own", () => {
     expect(status).not.toBe(0);
   });
 
-  // The setup runs in the suite's job, so its label is the one that counts.
-  test("a setup command is refused where the suite's own label is the fleet's", async () => {
-    const { status, output } = await ran(VALIDATION, MONOREPO, {
-      ...NOTHING_SET,
-      RUNNER: "ubicloud-standard-2",
-      SUITE_RUNNER: "Self-Hosted",
-      SETUP_COMMAND: "true",
-    });
-    expect(output).toContain(`the suite's job reads "Self-Hosted"`);
-    expect(status).not.toBe(0);
-  });
+  // The job's own condition keeps these labels off the shared machine, and
+  // without this refusal the run would then be green with the suite in no job.
+  test.each(["self-hosted", "Linux", "X64"])(
+    "the fleet's own runners, as %j, are refused for it",
+    async (label) => {
+      const { status, output } = await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        RUNNER: "ubicloud-standard-2",
+        SUITE_RUNNER: label,
+      });
+      expect(output).toContain(`::error::suite-runner reads "${label}"`);
+      expect(status).not.toBe(0);
+    },
+  );
 });
 
 describe("the lanes that take the flag", () => {

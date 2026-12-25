@@ -59,7 +59,9 @@ on:
           Runs the test suite in a job of its own, `suite`, beside the static job and
           on this runner label, for a suite that uses every processor of a larger
           machine. Empty runs the suite in the static job. Refused beside
-          `mutation-lane`, which needs the suite passed in its own job.
+          `mutation-lane`, which needs the suite passed in its own job, and as
+          `self-hosted`, `linux` or `x64` in any case, the labels the fleet's own
+          runners carry.
         type: string
         default: ""
       setup-command:
@@ -469,6 +471,11 @@ jobs:
           fi
           # Empty and the three labels the fleet's runners carry, lowered,
           # because GitHub matches a label without regard to case.
+          case ${SUITE_RUNNER,,} in
+            self-hosted | linux | x64)
+              refuse "suite-runner reads \"$SUITE_RUNNER\" — it names a machine of the caller's own, and self-hosted, linux or x64, in any case, names the fleet's own runners"
+              ;;
+          esac
           machine=${SUITE_RUNNER:-$RUNNER}
           case ${machine,,} in
             "" | self-hosted | linux | x64)
@@ -587,8 +594,13 @@ jobs:
   # runner is paid per processor, so the two on one large machine pay for
   # processors that wait. The static job's steps that run the suite stand aside
   # on the same input, so a run has the suite once.
+  #
+  # The guard step is another job's, and this one starts beside it, so the label
+  # it refuses is kept out here as well: the setup command would otherwise have
+  # run on a shared machine by the time the guard says no. `contains` reads a
+  # label without regard to case.
   suite:
-    if: inputs['suite-runner'] != ''
+    if: inputs['suite-runner'] != '' && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs['suite-runner'])
     runs-on: ${{ inputs['suite-runner'] }}
     timeout-minutes: ${{ inputs.nightly && 60 || inputs['static-timeout-minutes'] }}
     steps:

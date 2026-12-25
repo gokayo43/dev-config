@@ -1523,7 +1523,8 @@ with such a suite names a large machine here and a small one as `runner`. The
 and neither of those two. A suite that reads the repository's history stays in the
 static job. Both jobs get `static-timeout-minutes`. The deploy key and the job's
 token reach this machine too. It is refused beside `mutation-lane`, which scores a
-suite that passed in its own job.
+suite that passed in its own job, and as `self-hosted`, `linux` or `x64` in any
+case, the fleet's own runners, on which the job then never starts.
 
 **`setup-command` is for a runner that starts empty of what the repo's suite
 needs from the machine.** The gates before it still need Docker and the usual
