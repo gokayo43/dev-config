@@ -1566,10 +1566,9 @@ A PR the preset does not let merge itself has a branch named
 `renovate/by-hand/<topic>`, and every other PR has `renovate/<topic>`. These
 wait for a person: majors, lockfile maintenance, replacements, rollbacks, the
 first pin of a digest, both dev-config pins, the Expo SDK and `oxfmt`. A
-vulnerability fix follows its package and its kind: a fix that is a patch or a
-minor merges itself on a branch without the prefix, and a major one waits. The
-text of a `by-hand` PR says that Renovate never merges it, and that it may not
-have been tested.
+vulnerability fix waits when its package or its kind is on that list, and
+otherwise merges itself on a branch without the prefix. The text of a `by-hand`
+PR says that Renovate never merges it, and that it may not have been tested.
 
 A repo that tests only what lands reads the name in its workflow
 ([Testing only what lands](#testing-only-what-lands)), so a branch that merges
