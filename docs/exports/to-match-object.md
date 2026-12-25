@@ -1,4 +1,4 @@
-# `toMatchObject` that compares dates
+# `toMatchObject` that compares every place
 
 `@gokayo43/dev-config/to-match-object` repairs `toMatchObject` for every test
 file of a `bun test` run that loads it first. A repo adds one line to its
@@ -31,6 +31,18 @@ errors whose own fields match, whatever their message or cause
 expect({ at: new Date(1) }).toMatchObject({ at: new Date(2) });
 ```
 
+Bun's own also passes over a place whose object, on either side, stood at a
+place before it. These pass, though the second place is wrong:
+
+```ts
+const open = { kind: "open" };
+expect([open, open]).toMatchObject([{ kind: "open" }, { kind: "closed" }]);
+expect([{ kind: "open" }, { kind: "closed" }]).toMatchObject([open, open]);
+```
+
+With the line, those places are compared too, as Bun's own compares a place it
+does not pass over. The failure names the place, as in `At [1].kind:`.
+
 With the line, a date, error, map or set that the expected value holds has to
 equal the one received, as `toEqual` compares them, at any depth: in a list, an
 object, a class or its instance, a function, or a map or set. The rest of the
@@ -45,8 +57,17 @@ names the field, as in `At lines[1].at:`.
 - Two invalid dates differ, as they do under `toEqual`.
 - Its checks count towards `expect.assertions(n)`. A call counts as two where
   Bun's own counts as one, plus one for each date, error, map or set it compares,
-  so `toMatchObject({ at: day })` counts as three. A `.not` that one of those
-  settles counts one less, since Bun's own is then not asked.
+  so `toMatchObject({ at: day })` counts as three. A `.not` that a difference of
+  its own finding settles counts one less, since Bun's own is then not asked. At
+  a place that Bun's own passes over, a value without fields, such as a `File`,
+  counts one more.
+- At a place that Bun's own passes over, four rare differences still pass: a
+  field added to a date, the contents of a `File` that carries an added field, a
+  matcher that stands in the received value, and a getter that the expected
+  value inherits.
+- A matcher that remembers, such as `expect.stringMatching(/o/g)`, answers
+  differently the second time. In an expected object that stands at two places it
+  is now asked at both, so leave out the `g`.
 - Bun 1.4.4 hands a replaced matcher no label, so there
   `expect(value, "label").toMatchObject(…)` fails without its label. Bun 1.5.0
   prints it.
@@ -60,5 +81,6 @@ that imports it.
 ## When it goes
 
 When Bun repairs `toMatchObject`. `tests/to-match-object.test.ts` runs Bun's own
-on two different dates and expects it to pass them, so it goes red on the first
-Bun that no longer does, and its comment lists what to delete with it.
+on two different dates and on one object received twice, and expects it to pass
+both. It goes red on the first Bun that refuses either, and its comment says what
+goes when.
