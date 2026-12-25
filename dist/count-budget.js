@@ -21,8 +21,16 @@ function always(make) {
 	};
 }
 /** The variable that turns a run into the command. */
-const MODE = "COUNT_BUDGET";
-const command = (where) => `${MODE}=write bunx playwright test ${where.spec}`;
+const ASKED = "COUNT_BUDGET";
+const command = (where) => `${ASKED}=write bunx playwright test ${where.spec}`;
+/** The mode an environment asks for, and a throw where it asks for one it may not have. */
+function modeIn(env) {
+	const asked = (env[ASKED] ?? "").trim();
+	if (asked === "") return "check";
+	if (asked !== "write") throw new Error(`${ASKED} is ${JSON.stringify(asked)}, and the one value it takes is "write", which writes and lowers each test's ceilings instead of checking them; unset it, or leave it blank, to check`);
+	if ((env["CI"] ?? "") !== "") throw new Error(`${ASKED}=write is refused under CI: the command lowers a file a person commits, a CI workspace throws it away, and a write skips the two checks CI is there for, a count below its ceiling and a file measured on another browser build. Run it on your own machine and commit the file.`);
+	return "write";
+}
 function isJson(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -270,15 +278,28 @@ function lowered(stored, measured, browser) {
 		changes
 	};
 }
+function verdict(stored, measured, browser, mode) {
+	if (stored?.kind === "hand edited") return { problems: [stored] };
+	const { entry, changes } = lowered(stored, measured, browser);
+	if (mode === "write") return {
+		problems: changes.filter(({ kind }) => kind === "above"),
+		kept: entry
+	};
+	const rebuilt = changes.filter(({ kind }) => kind === "browser");
+	return { problems: rebuilt.length > 0 ? rebuilt : changes };
+}
 function raiseOf(phase, count, measured, ceiling, where) {
 	const raise = isRaised(ceiling) ? `{ "ceiling": ${measured}, "was": ${ceiling.ceiling}, "reason": "<why the page does more>" } once the command has kept the raise it holds, or set this raise's "ceiling" to ${measured} before then` : `{ "ceiling": ${measured}, "was": ${ceiling}, "reason": "<why the page does more>" }`;
 	return `«${phase}» ${count}: measured ${measured}, ceiling ${ceilingOf(ceiling)}. The page does more of this work than its ceiling allows: find the change that added it. If the extra work is meant, raise the ceiling by hand in ${where.ceilings} to ${raise}, then run ${command(where)} so the command keeps it.`;
 }
-/** What a person reads about one change. */
+/** What a person reads about one problem. */
 function described(change, where) {
 	const run = `run ${command(where)} and commit ${where.ceilings}`;
 	let said;
 	switch (change.kind) {
+		case "hand edited":
+			said = `count budget refused «${where.key}»: its ceilings in ${where.ceilings} were edited by hand, because their seal no longer matches the ceilings the command accepted. The command lowers a ceiling; a person raises one only as { "ceiling": <new>, "was": <the ceiling the command accepted>, "reason": "<why the page does more>" }, and then runs ${command(where)} to seal it. Put the numbers back as git has them and make the change in that form.`;
+			break;
 		case "new":
 			said = `no ceilings for this test in ${where.ceilings}: ${run}.`;
 			break;
@@ -657,9 +678,6 @@ async function ceilingsAt(path) {
 	}
 	return fileIn(text, path);
 }
-function handEdited(where) {
-	return `count budget refused «${where.key}»: its ceilings in ${where.ceilings} were edited by hand, because their seal no longer matches the ceilings the command accepted. The command lowers a ceiling; a person raises one only as { "ceiling": <new>, "was": <the ceiling the command accepted>, "reason": "<why the page does more>" }, and then runs ${command(where)} to seal it. Put the numbers back as git has them and make the change in that form.`;
-}
 const LOCK_PATIENCE_MS = 1e4;
 /**
 * Writes the file whole, then moves it into place. Only the lock's holder
@@ -674,27 +692,14 @@ async function rewrite(path, file) {
 	await writeFile(staged, `${JSON.stringify(file, null, 2)}\n`);
 	await rename(staged, path);
 }
-function writing() {
-	const asked = (process.env["COUNT_BUDGET"] ?? "").trim();
-	if (asked === "") return false;
-	if (asked !== "write") throw new Error(`${MODE} is ${JSON.stringify(asked)}, and the one value it takes is "write", which writes and lowers each test's ceilings instead of checking them; unset it, or leave it blank, to check`);
-	if ((process.env["CI"] ?? "") !== "") throw new Error(`${MODE}=write is refused under CI: the command lowers a file a person commits, a CI workspace throws it away, and a write skips the two checks CI is there for, a count below its ceiling and a file measured on another browser build. Run it on your own machine and commit the file.`);
-	return true;
-}
-const WRITING = writing();
-/** What the test's run owes, decided once it has finished: problems to fail it with, if any. */
-async function verdict(measured, running, path, where) {
-	await using held = WRITING ? await lock(`${path}.lock`, LOCK_PATIENCE_MS) : null;
+const MODE = modeIn(process.env);
+/** Holds what a finished test measured to its entry in the file, and answers what to fail it with, if anything. */
+async function settled(measured, running, path, where) {
+	await using held = MODE === "write" ? await lock(`${path}.lock`, LOCK_PATIENCE_MS) : null;
 	const file = await ceilingsAt(path);
-	const stored = entryIn(file, where.key, `${where.ceilings} › ${JSON.stringify(where.key)}`);
-	if (stored?.kind === "hand edited") return [handEdited(where)];
-	const { entry, changes } = lowered(stored, measured, running);
-	if (!WRITING) {
-		const browser = changes.filter((change) => change.kind === "browser");
-		return (browser.length > 0 ? browser : changes).map((change) => described(change, where));
-	}
-	await rewrite(path, withEntry(file, where.key, entry));
-	return changes.filter((change) => change.kind === "above").map((change) => described(change, where));
+	const { problems, kept } = verdict(entryIn(file, where.key, `${where.ceilings} › ${JSON.stringify(where.key)}`), measured, running, MODE);
+	if (kept !== void 0) await rewrite(path, withEntry(file, where.key, kept));
+	return problems.map((problem) => described(problem, where));
 }
 /**
 * The invariant sweep's `test` with a `budget` fixture beside it. A test that
@@ -745,7 +750,7 @@ const test = test$1.extend({
 			spec: relative(process.cwd(), testInfo.file),
 			ceilings: relative(process.cwd(), ceilingsFor(testInfo.file))
 		};
-		const problems = await verdict(measured, `${browserName} ${browser.version()}`, ceilingsFor(testInfo.file), where);
+		const problems = await settled(measured, `${browserName} ${browser.version()}`, ceilingsFor(testInfo.file), where);
 		if (problems.length > 0) throw new Error([`count budget for «${where.key}» (${where.ceilings}), measured ${JSON.stringify(Object.fromEntries(measured))}:`, ...problems.map((problem) => `  ${problem}`)].join("\n"));
 	}
 });
