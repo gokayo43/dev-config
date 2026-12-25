@@ -26,14 +26,16 @@ const DOCKERFILES = [
     "Containerfile",
     "Containerfile[.-]*",
   ].flatMap((name) => [`:(icase)${name}`, `:(icase)*/${name}`]),
-  // `dockerfile.test.ts` is a test about one.
-  ...SOURCE.map((name) => `:(exclude)${name}`),
+  // `dockerfile.test.ts` is a test about one, and `Dockerfile.md` a page.
+  ...[...SOURCE, "*.md"].map((name) => `:(exclude)${name}`),
 ];
 const COMPOSE_FILES = ["compose", "docker-compose"].flatMap((name) =>
   [".yml", ".yaml", "[.-]*.yml", "[.-]*.yaml"].flatMap((end) => [name + end, `*/${name}${end}`]),
 );
 
-const IMAGE = /^(?:.*\/)?oven\/bun(?=$|[:@$])(?::([^@]*))?/;
+const IMAGE = /^(?:.*\/)?oven\/bun(?=$|[:@])(?::([^@]*))?/;
+/** What a command has to spell out for its image to be compared. */
+const PLAIN_IMAGE = /^(?:docker\.io\/)?oven\/bun:\d[\w.-]*(?:@sha256:\w+)?$/;
 /** `$NAME`, `${NAME}`, `${NAME:-x}` and `${NAME-x}`, of which only `:-` also replaces an empty value. */
 const VARIABLE = /\$(?:(\w+)|\{(\w+)(?:(:?)-([^}]*))?\})/g;
 
@@ -46,7 +48,7 @@ interface Source {
   readonly text: string;
 }
 
-/** A build a compose file or a workflow's command asks for, and the arguments it passes. */
+/** A build a compose file asks for, and the arguments it passes. */
 interface Build extends Source {
   readonly dockerfile: string;
   readonly args: Values;
@@ -76,7 +78,7 @@ function imagesBuiltOn(text: string, passed: Values): { line: number; image: str
     .replace(
       /^([ \t]*(?:RUN|COPY|ADD)\s[^\n]*?<<-?(["']?)([a-z_]\w*)\2[^\n]*)((?:\n[^\n]*)*?\n\t*\3)$/gim,
       (_whole, opening: string, _quote, _name, body: string) =>
-        opening + body.replace(/[^\n]/g, ""),
+        opening + body.replace(/[^\n\v]/g, ""),
     );
   const values = new Map<string, string>();
   const images: { line: number; image: string }[] = [];
@@ -108,17 +110,19 @@ function unquoted(text: string): string {
   return text.replaceAll(/["']/g, "");
 }
 
-/** What is wrong with the image, as the end of a sentence that names it; nothing for one that is right or not Bun's. */
+/**
+ * What is wrong with the image, as the end of a sentence that names it; nothing
+ * for one that is right, not Bun's, or whose version still holds a variable,
+ * since a guess at that would refuse a repo that is right.
+ */
 function faultIn(image: string, wanted: string): string | undefined {
   const read = IMAGE.exec(image);
   const tag = read?.[1] ?? "";
-  if (read === null || tag === wanted || tag.startsWith(`${wanted}-`)) return undefined;
+  if (read === null || /[${}]/.test(tag)) return undefined;
+  if (tag === wanted || tag.startsWith(`${wanted}-`)) return undefined;
   const variant = /(?:alpine|slim|debian|distroless).*$/.exec(tag)?.[0];
-  const cure = `packageManager names bun@${wanted}, which the checks ran on — write oven/bun:${wanted}${variant === undefined ? "" : `-${variant}`}`;
-  if (tag === "") return `oven/bun with no version, and ${cure}`;
-  return tag.includes("$")
-    ? `oven/bun:${tag}, a version this repo does not write down, and ${cure}, or give the variable that default where the image is named`
-    : `oven/bun:${tag}, and ${cure}`;
+  const found = tag === "" ? "oven/bun with no version" : `oven/bun:${tag}`;
+  return `${found}, and packageManager names bun@${wanted}, which the checks ran on — write oven/bun:${wanted}${variant === undefined ? "" : `-${variant}`}`;
 }
 
 /** Where a value stands, whole and outside a comment: a parsed document has no lines, and a folded value no one line. */
@@ -161,26 +165,18 @@ function composeBuild({ build }: ConfigObject, { file, text }: Source): Build[] 
   return [{ file, text, dockerfile: path, args: argumentsIn(args) }];
 }
 
-function commandsIn(document: unknown): string[] {
+/** The images the `docker` commands of a document's steps spell out. */
+function commandImagesIn(document: unknown): string[] {
   const { jobs, runs } = record(document);
   return [...Object.values(record(jobs)), runs]
     .flatMap((job) => Object.values(record(record(job)["steps"])))
     .map((step) => record(step)["run"])
     .filter((run) => typeof run === "string")
     .map((run) => run.replaceAll("\\\n", " ").replace(/(?:^|\s)#.*$/gm, ""))
-    .flatMap((run) => run.split(/[\n;|&]+/));
-}
-
-/** A `docker build` of the file or the folder it names, which is whichever word leads to a Dockerfile. */
-function commandBuild(command: string, { file, text }: Source, known: Set<string>): Build[] {
-  const words = (/\bdocker\s.*?\bbuild\s(.*)/.exec(command)?.[1] ?? "")
-    .split(/[\s=]+/)
-    .map(unquoted);
-  const dockerfile = [...words, ...words.map((word) => `${word}/Dockerfile`)]
-    .map((path) => join(path))
-    .find((path) => known.has(path));
-  const passed = unquoted(command).match(/(?<=^|\s|--build-arg=)\w+=\S*/g);
-  return dockerfile === undefined ? [] : [{ file, text, dockerfile, args: argumentsIn(passed) }];
+    .flatMap((run) => run.split(/[\n;|&]+/))
+    .filter((command) => /\bdocker\s/.test(command))
+    .flatMap((command) => command.split(/[\s"'`=,()]+/))
+    .filter((word) => PLAIN_IMAGE.test(word));
 }
 
 /** `wanted` is the version `packageManager` pins, or nothing where it pins none, which the contract reports itself. */
@@ -190,20 +186,13 @@ export async function checkBunImages(root: string, wanted: string | undefined): 
     await parseEach(root, await repoFiles(root, names), "YAML");
   const [compose, workflows] = await Promise.all([read(COMPOSE_FILES), read(WORKFLOW_FILES)]);
 
-  const composed = compose.read.flatMap((source) =>
+  const builds = compose.read.flatMap((source) =>
     servicesOf(source.value).flatMap((service) => composeBuild(service, source)),
   );
-  const named = composed
+  const named = builds
     .filter(({ dockerfile }) => !dockerfile.startsWith("../"))
     .map(({ dockerfile }) => `:(literal)${dockerfile}`);
   const files = await repoFiles(root, [...DOCKERFILES, ...named]);
-  const known = new Set(files);
-  const builds = [
-    ...composed,
-    ...workflows.read.flatMap((source) =>
-      commandsIn(source.value).flatMap((command) => commandBuild(command, source, known)),
-    ),
-  ];
 
   // A workflow that will not parse is lint-workflows' to report.
   const problems: Problem[] = [...compose.problems];
@@ -213,14 +202,11 @@ export async function checkBunImages(root: string, wanted: string | undefined): 
       .filter(({ dockerfile }) => dockerfile === file)
       .map((build) => ({ build, images: imagesBuiltOn(text, build.args) }));
     for (const [at, { line, image }] of imagesBuiltOn(text, NONE).entries()) {
-      const moved = passed.filter(({ images }) => images[at]?.image !== image);
-      // A version with no default is graded where it is passed, if every build passes one.
-      const given = image.includes("$") && passed.length > 0 && moved.length === passed.length;
-      const fault = given ? undefined : faultIn(image, wanted);
+      const fault = faultIn(image, wanted);
       if (fault !== undefined) problems.push({ file, line, message: `names ${fault}` });
-      for (const { build, images } of moved) {
+      for (const { build, images } of passed) {
         const built = images[at]?.image ?? "";
-        const wrong = faultIn(built, wanted);
+        const wrong = built === image ? undefined : faultIn(built, wanted);
         if (wrong === undefined) continue;
         const [name, value] = [...build.args].find(([, arg]) =>
           built.includes(expand(arg, NONE)),
@@ -240,11 +226,7 @@ export async function checkBunImages(root: string, wanted: string | undefined): 
     ...workflows.read.map(({ file, text, value }) => ({
       file,
       text,
-      images: [
-        ...imagesIn(value),
-        ...referencesIn(value),
-        ...commandsIn(value).flatMap((command) => command.split(/[\s"'`=,()]+/)),
-      ],
+      images: [...imagesIn(value), ...referencesIn(value), ...commandImagesIn(value)],
     })),
   ];
   for (const { file, text, images } of documents) {

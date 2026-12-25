@@ -72,25 +72,28 @@ passes:
   passes. They are `compose` and `docker-compose`, `.yml` or `.yaml`, with
   overrides such as `compose.prod.yml`, at any depth.
 - **Workflows and composite actions** under `.github`: a job's container and
-  services, a `docker://` image, and any `oven/bun` a `run:` command names.
+  services, a `docker://` image, and an `oven/bun:1.4.4` written out in a
+  `docker` command of a `run:`.
 
 A version held in a variable is resolved from the default the repo writes: an
 `ARG` above the first `FROM`, the only place Docker lets a `FROM` read one from,
-or `${BUN_VERSION:-1.5.0}` where the image is named. One with no default is
-refused, a workflow's `${{ }}` included. A compose `build:`, or a `docker build`
-in a `run:`, that passes the argument has its own Dockerfile read again with the
-passed value. An `ARG` with no default passes where every such build gives it the
-right version.
+or `${BUN_VERSION:-1.5.0}` where the image is named. A compose `build:` that
+passes the argument has its own Dockerfile read again with the passed value, and
+an `ARG` with no default is graded there alone.
 
-**What this cannot catch.** These go unread: a Dockerfile of another name that no
-compose file names, a compose file of another name, a `dockerfile_inline`, the
-`build-args` of `docker/build-push-action`, the arguments of `docker compose
-build`, a build in a script outside a workflow, and an override that passes an
-argument without repeating the `context` or `dockerfile` of the file it overrides.
-A value from the environment or an `.env` of the machine that builds wins over
-the default. A digest wins over the tag before it, and only the registry knows
-which Bun it holds. A job that gives `setup-bun` a `bun-version` of its own runs
-its checks on that one. The Bun a developer runs is not compared either.
+**What this cannot catch.** A version that is not written where this gate looks
+is skipped, since refusing it would stop a repo that is right: a workflow's
+`${{ }}`, a variable with no default, a default inside a default, `${V:+…}`, and
+a `run:` that takes the version from a variable or a command. These go unread: a
+Dockerfile of another name that no compose file names, a compose file of another
+name, a `dockerfile_inline`, every build argument passed outside a compose file,
+a build in a script, and a compose override that passes an argument without
+repeating the `context` or `dockerfile` of the file it overrides. Of an
+instruction with two heredocs, the second body is read as instructions. A value
+from the environment or an `.env` of the machine that builds wins over the
+default. A digest wins over the tag before it, and only the registry knows which
+Bun it holds. A job that gives `setup-bun` a `bun-version` of its own runs its
+checks on that one. The Bun a developer runs is not compared either.
 
 Renovate moves the field and the tags together in its weekly non-major PR. A
 major of Bun arrives as two PRs, one for `packageManager` and one for the image,

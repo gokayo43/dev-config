@@ -26,8 +26,8 @@ const ARG = (declared: string): string => `ARG ${declared}\nFROM oven/bun:\${BUN
  * The Bun a repo deploys is the one its checks ran on. Each row is a repo and
  * where it is refused, so any reader of these files can be judged by the table.
  * A row's name says what it is, and the likeliest wrong reader it kills: one
- * that compares prefixes, reads the root's `FROM` alone, skips what it cannot
- * resolve, or searches the text.
+ * that compares prefixes, reads the root's `FROM` alone, or searches the
+ * text.
  */
 describe("a repo is refused for", () => {
   test.each<[string, Tree, string, string]>([
@@ -61,6 +61,12 @@ describe("a repo is refused for", () => {
       "1.4.3",
     ],
     [
+      "a FROM below a heredoc with a continued line",
+      { Dockerfile: "FROM x\nRUN <<EOF\na \\\nb\nEOF\nFROM oven/bun:1.4.3\n" },
+      "Dockerfile:6",
+      "1.4.3",
+    ],
+    [
       "a lower-case dockerfile",
       { "a/web.dockerfile": "from oven/bun:1.4.3" },
       "a/web.dockerfile:1",
@@ -82,7 +88,12 @@ describe("a repo is refused for", () => {
       "build/web.docker:1",
       "1.4.3",
     ],
-    ["a default", { Dockerfile: ARG("BUN_VERSION=1.4.3") }, "Dockerfile:2", "1.4.3"],
+    [
+      "a default, once, whoever builds on it",
+      { Dockerfile: ARG("BUN_VERSION=1.4.3"), "compose.yml": web("build: .") },
+      "Dockerfile:2",
+      "1.4.3",
+    ],
     [
       "an ARG that a stage redeclares",
       { Dockerfile: "ARG V=1.4.3\nFROM x\nARG V=1.4.4\nFROM oven/bun:$V\n" },
@@ -95,7 +106,6 @@ describe("a repo is refused for", () => {
       "Dockerfile:2",
       "1.4.3",
     ],
-    ["no default at all", { Dockerfile: ARG("BUN_VERSION") }, "Dockerfile:2", "${BUN_VERSION}"],
     [
       "a compose image",
       { "docker-compose.yml": web("image: 'oven/bun:1.4.3'") },
@@ -108,7 +118,6 @@ describe("a repo is refused for", () => {
       "a/compose.prod.yaml:3",
       "1.4.3",
     ],
-    ["a compose variable", { "compose.yml": web("image: oven/bun:${V}") }, "compose.yml:3", "${V}"],
     [
       "a compose fallback",
       { "compose.yml": web("image: oven/bun:${V:-1.4.3}") },
@@ -122,12 +131,6 @@ describe("a repo is refused for", () => {
       },
       ".github/workflows/n.yml:3",
       "1.4.3",
-    ],
-    [
-      "a matrix",
-      { ".github/workflows/n.yml": "jobs:\n  a:\n    container: oven/bun:${{ matrix.bun }}\n" },
-      ".github/workflows/n.yml:3",
-      "${{ matrix.bun }}",
     ],
     [
       "a docker:// step",
@@ -192,7 +195,6 @@ describe("the message", () => {
 
 /** An argument passed to a build wins over the Dockerfile's default, or stands in for a missing one. */
 describe("a build argument", () => {
-  const CI = ".github/workflows/n.yml";
   test.each<[string, string, string, string]>([
     ["in a map", "compose.yml", web("build:\n      args:\n        BUN_VERSION: 1.4.3"), "5"],
     ["in a flow map", "compose.yml", web("build: { args: {BUN_VERSION: 1.4.3} }"), "3"],
@@ -204,26 +206,12 @@ describe("a build argument", () => {
       "2",
     ],
     ["by its fallback", "compose.yml", web("build: { args: { BUN_VERSION: '${V:-1.4.3}' } }"), "3"],
-    ["on the command", CI, step("docker build --build-arg BUN_VERSION=1.4.3 ."), "4"],
-    [
-      "before the command",
-      CI,
-      step("BUN_VERSION=1.4.3 docker build --build-arg BUN_VERSION ."),
-      "4",
-    ],
   ])("%s is refused where it passes another Bun", async (_how, file, text, line) => {
     for (const declared of ["BUN_VERSION=1.4.4", "BUN_VERSION"]) {
       expect(await said({ Dockerfile: ARG(declared), [file]: text })).toEqual([
         containing(`${file}:${line} passes BUN_VERSION, so Dockerfile:2 names oven/bun:1.4.3`),
       ]);
     }
-  });
-
-  test("is refused where the value is on no disk", async () => {
-    const text = web("build: { args: { BUN_VERSION: '${BUN_VERSION}' } }");
-    expect(await said({ Dockerfile: ARG("BUN_VERSION=1.4.4"), "compose.yml": text })).toEqual([
-      containing("compose.yml:3 passes BUN_VERSION, so Dockerfile:2 names oven/bun:${BUN_VERSION}"),
-    ]);
   });
 });
 
@@ -265,14 +253,47 @@ describe("a repo passes with", () => {
         Dockerfile: VERSIONED,
         "api/Dockerfile": "ARG VERSION=1\nFROM node:$VERSION\n",
         "compose.yml": web("build: { context: ./api, args: { VERSION: 7 } }"),
-        ".github/workflows/n.yml": step("docker build --build-arg VERSION=7 api"),
       },
     ],
+    ["a page about a Dockerfile", { "docs/Dockerfile.md": "FROM oven/bun:1.4.3\n" }],
     [
-      "a bare ARG that every build gives the version",
+      "a bare ARG that one compose file gives the version and another leaves alone",
       {
         Dockerfile: ARG("BUN_VERSION"),
         "compose.yml": web("build: { args: [BUN_VERSION=1.4.4] }"),
+        "compose.dev.yml": web("build: ."),
+      },
+    ],
+    [
+      "a version the reader cannot resolve in a Dockerfile",
+      {
+        Dockerfile:
+          "ARG A\nARG B=1.4.4\nFROM oven/bun:${A}\nFROM oven/bun:${A:-${B:-1.4.4}}\nFROM oven/bun:${B:-${A:-1.4.4}}\nFROM oven/bun:1.4.4${B:+-$B}\nFROM oven/bun${A:+:$A}\n",
+      },
+    ],
+    [
+      "a version only the machine that runs it knows",
+      {
+        Dockerfile: ARG("BUN_VERSION=1.4.4"),
+        "compose.yml": web("image: oven/bun:${V}\n    build: { args: { BUN_VERSION: '${V}' } }"),
+        ".github/workflows/n.yml": "jobs:\n  a:\n    container: oven/bun:${{ matrix.bun }}\n",
+      },
+    ],
+    [
+      "commands that spell out no version of an image they run",
+      {
+        ".github/workflows/n.yml": step(
+          [
+            "|",
+            "docker run oven/bun:$(bun --version) true",
+            "docker run oven/bun:$BUN_VERSION true",
+            "docker run oven/bun:1.4.3$SUFFIX true",
+            "docker inspect web | grep -q 'oven/bun:'",
+            "docker inspect web | grep -q oven/bun:1.4.3",
+            "docker pull web && curl https://hub.docker.com/r/oven/bun:1.4.3",
+            "docker images oven/bun",
+          ].join("\n          "),
+        ),
       },
     ],
     ["an anchored image", { "compose.yml": `x-i: &i oven/bun:1.4.4\n${web("image: *i")}` }],
