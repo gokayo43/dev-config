@@ -234,8 +234,8 @@ describe("toMatchObject under the preload", () => {
     check(
       property(whole, ({ held, by, one, other }) => {
         const said: Tree = { x: held, y: [held, 0] };
-        const expected = one ? sharing(said) : copyOf(said);
-        const as = (value: Tree) => (other ? sharing(value) : value);
+        const expected = { all: one ? sharing(said) : copyOf(said) };
+        const as = (value: Tree) => ({ all: other ? sharing(value) : value });
         expect(as(copyOf(said))).toMatchObject(expected);
         expect(as(copyOf(said, by % numbersIn(said)))).not.toMatchObject(expected);
       }),
