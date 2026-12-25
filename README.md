@@ -1233,8 +1233,8 @@ with:
 bunx playwright install chromium-headless-shell
 ```
 
-No `--with-deps`: it shells out to `sudo apt-get`, which the CI runner's account
-may not run, and the shared libraries it installs are already on the box.
+No `--with-deps`: it shells out to `sudo apt-get`, and the shared libraries it
+installs are already on GitHub's machine, which this repo's CI runs on.
 
 The test-suite gate's own suite needs passwordless `sudo`, which is what taking a
 network namespace costs — a runner has it, and a machine that does not cannot run
@@ -1519,8 +1519,8 @@ else in the static job uses one processor, while a suite that starts a process
 per processor uses them all, and a managed runner is paid per processor. A caller
 with such a suite names a large machine here and a small one as `runner`. The
 `suite` job checks out one commit, runs `setup-command`, installs, builds when
-`build` asks for it and runs the suite, while the static job runs everything else
-and neither of those two. A suite that reads the repository's history stays in the
+`build` asks for it and runs the suite, while the static job runs everything else,
+without `setup-command`, on a checkout and an install of its own. A suite that reads the repository's history stays in the
 static job. Both jobs get `static-timeout-minutes`. The deploy key and the job's
 token reach this machine too. It is refused beside `mutation-lane`, which scores a
 suite that passed in its own job, and as `self-hosted`, `linux` or `x64` in any
@@ -1531,9 +1531,11 @@ needs from the machine.** The gates before it still need Docker and the usual
 network tools on the machine already: the workflow lint asks the runner's Docker
 for the data directories of every service image, and the command runs too late
 to supply them. The job that runs the suite runs the command with `bash -eo pipefail -c` as
-one step, skipped when it is empty and bounded at five minutes. The step sits after every gate that reads the tree without running
-the repo's code, so those still run before any command the caller wrote, and
-right before the install, so an install that needs a system library finds it. A
+one step, skipped when it is empty and bounded at five minutes. The step sits right before the install, so an install that
+needs a system library finds it. In the static job every gate that reads the tree
+without running the repo's code comes before it. The `suite` job starts beside
+those gates, so there the caller's command waits for none of them, and what they
+refuse still fails the run. A
 failing command fails the job at that step. A rerun runs it again, and a runner
 the caller names may be a persistent one, so **the command has to be safe to run
 twice**. What it writes to `GITHUB_PATH` and `GITHUB_ENV` is what the install and
@@ -1587,8 +1589,8 @@ it runs. Effect says which, per input.
 | Input                    | Declared | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `build`                  | `false`  | Runs `bun run build` before the static gate and before the boot gate.                                                                                                                                                                                                                                                                                                                                                                     |
-| `nightly`                | `false`  | The run nobody is waiting on: property tests get fifty times the runs they ask for with a two-minute limit on each, the fuzzer gets ten minutes instead of twenty seconds, and both jobs get a timeout that fits. The caller supplies the schedule, and a second job of its own files what a red one leaves behind — [The nightly run](#the-nightly-run).                                                                                 |
-| `static-timeout-minutes` | `15`     | How many minutes the static job gets on a run somebody waits for, for a suite whose ordinary run does not fit in fifteen on a loaded runner. A whole number from 15 to 60, the nightly's hour; anything else is refused on every run, the nightly's included. Under `nightly: true` the job gets the hour whatever this says.                                                                                                             |
+| `nightly`                | `false`  | The run nobody is waiting on: property tests get fifty times the runs they ask for with a two-minute limit on each, the fuzzer gets ten minutes instead of twenty seconds, and every job gets a timeout that fits. The caller supplies the schedule, and a second job of its own files what a red one leaves behind — [The nightly run](#the-nightly-run).                                                                                |
+| `static-timeout-minutes` | `15`     | How many minutes the static job gets on a run somebody waits for, and the `suite` job with it, for a suite whose ordinary run does not fit in fifteen on a loaded runner. A whole number from 15 to 60, the nightly's hour; anything else is refused on every run, the nightly's included. Under `nightly: true` the job gets the hour whatever this says.                                                                                |
 | `runner`                 | `""`     | The one runner label every job but `suite` runs on, naming an x64 Linux runner. Empty runs on `[self-hosted, linux]`, the fleet's own runners. What a fresh machine per job gives up, and where the job's credentials go: "Where it runs" above.                                                                                                                                                                                          |
 | `suite-runner`           | `""`     | Runs the suite in a job of its own, `suite`, on this label, for a suite that uses every processor of a larger machine. Empty runs it in the static job. Refused beside `mutation-lane`: "Where it runs" above.                                                                                                                                                                                                                            |
 | `setup-command`          | `""`     | Shell code the job that runs the suite runs right before the install, for a runner that starts empty of what the suite needs from the machine, such as `sudo apt-get install -y <package>`. Has to be safe to run twice. Refused when the suite's label is empty or is `self-hosted`, `linux` or `x64` in any case.                                                                                                                       |
@@ -1740,7 +1742,7 @@ The steps that are shell or a script rather than a `bun run` live in
 any repo that has to run the same thing outside it share one copy. `install` is
 the one that is not a gate: it is `bun install --frozen-lockfile` plus the
 credential a private git dependency needs, and it is an action for the same
-reason as the rest — both jobs run it, and a copy per job is a copy that can
+reason as the rest — every job runs it, and a copy per job is a copy that can
 rot untested.
 `check.yml` references them by full path and SHA rather than `./`: inside a
 called workflow a relative `uses:` resolves against the _caller's_ checkout, and
@@ -1819,7 +1821,7 @@ generated symbols as missing.
 ### A private git dependency
 
 A repo whose `package.json` names a private git dependency has no credential in
-either job: both checkouts drop the runner's token deliberately, since the
+any job: every checkout drops the runner's token deliberately, since the
 install runs the repo's own dependencies in the workspace that token would sit
 in. Without one, `bun install --frozen-lockfile` fails before the first lane and
 the gate stops there — dev-config#101 is where that was measured. One optional
@@ -1837,7 +1839,7 @@ jobs:
       git-ssh-key: ${{ secrets.THE_DEPLOY_KEY }}
 ```
 
-**The key lives for the install and for nothing else.** Both jobs install
+**The key lives for the install and for nothing else.** Every job installs
 through one composite action, `.github/actions/install`, whose single shell
 writes the key to `$RUNNER_TEMP` at mode `600`, exports a `GIT_SSH_COMMAND` and
 the URL rewrite below, runs `bun install --frozen-lockfile`, and removes the key
@@ -1954,7 +1956,7 @@ nobody reads.
 `nightly: true` is the run nobody is waiting on, and what it buys are searches
 nobody would sit through: every property test runs fifty times the inputs it
 asks for, with two minutes as the most any one property may spend, and the route
-fuzzer gets ten minutes instead of twenty seconds. Both jobs get a timeout that
+fuzzer gets ten minutes instead of twenty seconds. Every job gets a timeout that
 fits. Nothing else about the run changes, and `nightly: false` — which is every
 caller that says nothing — is byte for byte the run it always was.
 

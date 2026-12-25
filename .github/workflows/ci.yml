@@ -133,9 +133,8 @@ jobs:
       # The headless shell rather than the full chromium: nothing here opens a
       # window, and it is the smaller download.
       #
-      # No `--with-deps`: it shells out to `sudo apt-get`, and the runner user
-      # here may not run apt. The shared libraries it would install are already
-      # on the box, which is what lets the browser suites pass without it.
+      # No `--with-deps`: it shells out to `sudo apt-get`, and the shared
+      # libraries it would install are already on GitHub's machine.
       - run: bunx playwright install chromium-headless-shell
 
       # The gates this repo ships are TypeScript, and their suite is what proves

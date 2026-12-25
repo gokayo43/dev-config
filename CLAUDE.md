@@ -51,7 +51,7 @@ a change to a rule usually lands here too.
 --frozen-lockfile`, and — where the caller passed a key for a private git
   dependency — that key, written, used and removed inside the action's own
   shell so no lane after it runs holding the path of a private key. It is an
-  action for the reason the gates are: both jobs of `check.yml` install, and a
+  action for the reason the gates are: every job of `check.yml` installs, and a
   copy of forty lines of shell per job is a copy that rots untested (#101). An action holds
   more than one module when it holds more than one subject:
   `repo-contract/live.ts` is what the word "live" derives — everything a repo

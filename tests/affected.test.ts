@@ -641,6 +641,23 @@ describe("the suite on a machine of its own", () => {
     expect(SUITE["timeout-minutes"]).toBe(STATIC["timeout-minutes"]);
   });
 
+  // Out of order, or without one of these, a caller's suite fails for want of a
+  // package or a generated file, and a checkout that keeps the job's token hands it
+  // to every dependency the install runs.
+  test("the job makes the machine ready in the order the static job does, and keeps no token", () => {
+    const [checkout, , setup, install, build, suite] = SUITE_STEPS.map((step) => record(step));
+    expect(SUITE_STEPS).toHaveLength(6);
+    expect(textAt(checkout, "uses")).toStartWith("actions/checkout@");
+    expect(record(checkout?.["with"])).toEqual({ "persist-credentials": false });
+    const inStatic = STEPS.map((step) => record(step));
+    const setupInStatic = inStatic.find((step) => step["run"] === setup?.["run"]);
+    expect(setup).toEqual({ ...setupInStatic, if: "inputs['setup-command'] != ''" });
+    expect(inStatic).toContainEqual(install);
+    expect(inStatic.find((step) => step["run"] === build?.["run"])?.["if"]).toBe(build?.["if"]);
+    expect([build?.["run"], build?.["if"]]).toEqual(["bun run build", "inputs.build"]);
+    expect([suite]).toEqual(suiteOf(SUITE_STEPS));
+  });
+
   // A suite that passed is what the lane's score stands on, and a job sees no
   // other job's verdict.
   test("the mutation lane beside it is refused", async () => {
