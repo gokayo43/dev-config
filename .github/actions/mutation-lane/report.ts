@@ -8,7 +8,6 @@
  */
 import {
   byCodeUnit,
-  type ConfigObject,
   isList,
   isObject,
   kindOf,
@@ -112,11 +111,14 @@ function parseReport(text: string): Mutant[] {
     if (!isList(listed)) {
       throw new Error(`the mutation report's ${file} has no mutants array`);
     }
-    return listed.filter(isObject).map((mutant) => asMutant(file, mutant));
+    return listed.map((mutant) => asMutant(file, mutant));
   });
 }
 
-function asMutant(file: string, value: ConfigObject): Mutant {
+function asMutant(file: string, value: unknown): Mutant {
+  if (!isObject(value)) {
+    throw new Error(`the mutation report's ${file} lists ${kindOf(value)} among its mutants`);
+  }
   const location = isObject(value["location"]) ? value["location"] : {};
   const at = (end: string): number => {
     const point = location[end];

@@ -63,7 +63,7 @@ function reading(stream: ReadableStream<Uint8Array>): {
 /**
  * Runs `argv` in `cwd` until it exits or `deadline` (an epoch in milliseconds)
  * passes. At the deadline its group is asked to stop, as Stryker expects to
- * be; at `GRACE_MS` after it, whatever is left of the group is killed and its
+ * be; `graceMs` after it, whatever is left of the group is killed and its
  * pipes are read no further, so the lane returns within the deadline and the
  * grace. Once the child has exited, whatever it left in its group is killed
  * too, so nothing in the child's group outlives the call; a process that left
@@ -79,6 +79,7 @@ export async function ran(
   cwd: string,
   deadline: number,
   environment: Record<string, string> = {},
+  graceMs = GRACE_MS,
 ): Promise<Ran> {
   const heard: NodeJS.Signals[] = [];
   // A listener runs on the event loop, never inside a call, so it runs only
@@ -109,7 +110,7 @@ export async function ran(
     () => {
       run.ended = true;
       signalGroup(proc.pid, "SIGTERM");
-      grace = setTimeout(atGrace, GRACE_MS);
+      grace = setTimeout(atGrace, graceMs);
     },
     Math.max(0, deadline - Date.now()),
   );
@@ -123,7 +124,7 @@ export async function ran(
   // A process that left the group still holds the pipes it inherited; its
   // output is read until the grace, counted from the deadline where the
   // deadline ended the run and from the exit where it did not.
-  grace ??= setTimeout(atGrace, GRACE_MS);
+  grace ??= setTimeout(atGrace, graceMs);
   const [stdout, stderr] = await Promise.all([out.text, err.text]);
   clearTimeout(grace);
   return { out: stdout, err: stderr, status, ended: run.ended };

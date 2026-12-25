@@ -1,9 +1,8 @@
-/** The domain of a repository that keeps an architecture map: the `rules` and `model` of its cut subjects, and what a `domain` element names beside them. */
+/** The lane in a repository that keeps an architecture map, where git, the disk and the map's own file are what is asked. Which files the map makes pure is `mutation-lane-domain.test.ts`'s. */
 import { describe, expect, test } from "bun:test";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { plainly } from "../.github/actions/_lib/gate.ts";
 import { mutationLane } from "../.github/actions/mutation-lane/mutation-lane.ts";
 import { containing } from "./matchers.ts";
 import {
@@ -14,6 +13,7 @@ import {
   OXLINTRC,
   PRICING,
   repo,
+  started,
   WITH_FEE,
 } from "./mutation-lane-fixture.ts";
 import { git, history, IDENTITY, type Tree, under, without } from "./tree.ts";
@@ -22,11 +22,10 @@ const ROOT = join(import.meta.dir, "..");
 
 const DESK = 'desk: { title: "Desk", paths: ["src/desk/"], uses: [] }';
 const OFFICE = 'office: { title: "Office", paths: ["src/office/"], uses: [], uncut: true }';
-const UNCUT_DESK = DESK.replace(" }", ", uncut: true }");
-const mapOf = (first: string, second: string, third = "", base = ""): string => `export default {
+const mapOf = (first: string, second: string, base = ""): string => `export default {
   base: ["architecture.ts", ${base}],
   tests: ["tests/", "**/*.test.ts", "**/*.cases.ts"],
-  subjects: { ${[first, second, ...(third === "" ? [] : [third])].join(", ")} },
+  subjects: { ${first}, ${second} },
 };
 `;
 
@@ -46,15 +45,6 @@ test("charges for every unit", () => {
 });
 `,
 });
-/** The same on its way to the map: pure code still under the lint config's element, beside a cut subject. */
-const elements = (...pattern: readonly string[]): string =>
-  JSON.stringify({ settings: { "boundaries/elements": [{ type: "domain", pattern }] } });
-const HALF_WAY: Tree = {
-  ...BEFORE,
-  ".oxlintrc.json": elements("src/domain"),
-  "architecture.ts": mapOf(DESK, OFFICE, "", '"src/domain/"'),
-  "src/domain/pricing.ts": PRICING,
-};
 const CHANGED: Tree = { ...BEFORE, "src/desk/rules.ts": PRICING + WITH_FEE };
 
 /** What the lane says once a changed file has reached the run, in a checkout without the runner. */
@@ -64,118 +54,35 @@ const asked = async (...trees: readonly Tree[]): Promise<string | undefined> =>
   (await lane(trees, { installed: false })).note;
 
 describe("the mutation lane in a repository with an architecture map", () => {
-  // Kills a lane that takes a part for a folder, one that mutates the whole of
-  // a cut subject or an uncut one's `rules`, and one that goes by the name of a
-  // test where the map says which files are tests.
-  test("mutates the rules and the model of a cut subject, each a file or a folder, and nothing else", async () => {
-    const verdict = await lane([
-      BEFORE,
-      {
-        ...CHANGED,
-        "src/desk/model/[id].ts": FEE,
-        "src/desk/model/fee.cases.ts": FEE,
-        "src/desk/model/fee.fixture.ts": FEE,
-        "src/desk/model/fee.d.ts": "export declare const fee: number;\n",
-        "src/desk/store.ts": FEE,
-        "src/office/rules.ts": PRICING + WITH_FEE,
-      },
-    ]);
-
+  test("a map that does not load is refused as that, before anything is read off it", async () => {
+    const verdict = await lane(
+      [{ ...BEFORE, "architecture.ts": 'import "./gone.ts";\nexport default {};\n' }],
+      { installed: false },
+    );
     expect(messages(verdict)).toEqual([
-      containing("src/desk/model/[id].ts: write the test that reaches line 1"),
-      containing("src/desk/model/[id].ts: write the test that reaches line 2"),
-      containing("src/desk/rules.ts: write the test that reaches line 5"),
-      containing("src/desk/rules.ts: write the test that reaches line 6"),
+      containing("architecture.ts: architecture.ts, the name the architecture map goes by, could"),
     ]);
-    expect(verdict.note).toEqual(containing("over 2 changed domain files"));
+    expect(verdict.note).toBe("the architecture map cannot be read");
   });
 
-  // Kills a lane that reads one of the two declarations and says nothing of the
-  // other, on the way from the first map to the last cut subject.
-  test.each<[string, Tree, Tree, string]>([
-    ["of the element, beside a cut subject", {}, { "src/domain/late.ts": FEE }, REACHED],
-    ["of a cut subject, beside the element", {}, { "src/desk/rules.ts": FEE }, REACHED],
-    [
-      "of the element, while no subject is cut",
-      { "architecture.ts": mapOf(OFFICE, UNCUT_DESK, "", '"src/domain/"') },
-      { "src/domain/late.ts": FEE },
-      REACHED,
-    ],
-    [
-      "that the map calls a test, under the element",
-      {},
-      { "src/domain/late.cases.ts": FEE },
-      "no domain file changed",
-    ],
-  ])("a changed file %s", async (_, given, change, note) => {
-    const before = { ...HALF_WAY, ...given };
-    expect(await asked(before, { ...before, ...change })).toEqual(containing(note));
-  });
-
-  // Each kills a lane that passes with nothing to mutate, or with less than was
-  // declared.
-  test.each<[string, Tree, string, string]>([
-    [
-      "a domain element that reaches a cut subject",
-      { ...HALF_WAY, ".oxlintrc.json": elements("src/domain", "src/d*") },
-      "the pure domain is declared twice",
-      ".oxlintrc.json: keep the `domain` element out of the cut subject desk: `src/d*` reaches src/desk/rules.ts",
-    ],
-    [
-      "a domain element whose folder is gone",
-      { ".oxlintrc.json": OXLINTRC },
-      "the `domain` element does not name a pure folder",
-      ".oxlintrc.json: take the `domain` element out",
-    ],
-    [
-      "one that does not load",
-      { "architecture.ts": 'import "./gone.ts";\nexport default {};\n' },
-      "the architecture map cannot be read",
-      "architecture.ts: architecture.ts, the name the architecture map goes by, could not be loaded: ",
-    ],
-    [
-      "one that is no map",
-      { "architecture.ts": "export const map = 1;\n" },
-      "the architecture map cannot be read",
-      "architecture.ts: architecture.ts exports no map, and the name is the map's: write it as `export default defineArchitecture({ … })`, or rename the file",
-    ],
-    [
-      "a file it gives no place",
-      { "src/late.ts": FEE },
-      "the architecture map does not place every file",
-      "src/late.ts: the map gives this file no place",
-    ],
-    [
-      "a file of a cut subject in none of its parts",
-      { "src/desk/late.ts": FEE },
-      "the architecture map does not place every file",
-      "src/desk/late.ts: the subject desk is cut, and this file is in none of its parts",
-    ],
-    [
-      "no cut subject",
-      { "architecture.ts": mapOf(OFFICE, UNCUT_DESK) },
-      "the architecture map says of nothing that it is pure",
-      "architecture.ts: cut a subject, whose `rules` and `model` the lane mutates, or name the pure folder of an uncut one in a `domain` element",
-    ],
-    [
-      "no file to mutate in either part",
-      {
-        "architecture.ts": mapOf(
-          OFFICE,
-          DESK,
-          'mail: { title: "Mail", paths: ["src/mail/"], uses: [] }',
-        ).replace("tests: [", 'tests: ["src/desk/rules.ts", '),
-        "src/mail/model.d.ts": "export declare const fee: number;\n",
-        "src/mail/store.ts": FEE,
-      },
-      "the architecture map says of nothing that it is pure",
-      "architecture.ts: put the pure code of a cut subject in its `rules` or `model`",
-    ],
-  ])("refuses %s", async (_, tree, note, says) => {
-    const verdict = await lane([{ ...BEFORE, ...tree }], { installed: false });
-    expect(messages(verdict)).toEqual([containing(says)]);
-    expect(verdict.note).toBe(note);
-  });
+  // Kills a lane that never asks what a domain element reaches on disk, and one
+  // that reads it as what the element is.
+  test.each<[string, string, string]>([
+    ["a folder", "src/domain", REACHED],
+    ["a file", "src/domain/pricing.ts", "the `domain` element does not name a pure folder"],
+    ["nothing", "src/gone", "the `domain` element does not name a pure folder"],
+  ])(
+    "a domain element beside the map is read by whether it reaches %s",
+    async (_, pattern, note) => {
+      const before = {
+        ...BEFORE,
+        ".oxlintrc.json": OXLINTRC.replace("src/domain", pattern),
+        "architecture.ts": mapOf(DESK, OFFICE, '"src/domain/"'),
+        "src/domain/pricing.ts": PRICING,
+      };
+      expect(await asked(before, { ...before, "src/domain/late.ts": FEE })).toBe(note);
+    },
+  );
 
   test("a lint config that is gone is what the note says is wrong, and not the map", async () => {
     const verdict = await lane([without(BEFORE, ".oxlintrc.json")], { installed: false });
@@ -251,31 +158,10 @@ ${written.replace("export default {", "export default defineArchitecture({").rep
     await mkdir(join(root, "node_modules/@gokayo43"), { recursive: true });
     await symlink(ROOT, join(root, "node_modules/@gokayo43/dev-config"));
 
-    const run = Bun.spawn(
-      ["bun", "--no-env-file", join(ROOT, ".github/actions/mutation-lane/mutation-lane.main.ts")],
-      {
-        cwd: root,
-        env: {
-          ...plainly(Bun.env),
-          INPUT_WORKING_DIRECTORY: ".",
-          INPUT_BASE_REF: "",
-          INPUT_BEFORE: "",
-          INPUT_MUTATION_FLOOR: "",
-          INPUT_MUTATION_TESTS: "",
-          INPUT_MUTATION_CASE_TIMEOUT: "",
-          INPUT_STEP_SUMMARY: "",
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    const [said, warned] = await Promise.all([
-      new Response(run.stdout).text(),
-      new Response(run.stderr).text(),
+    const { said, warned, status } = await started(root);
+    expect(said, warned).toEqual([
+      "::notice::there is no earlier commit to compare against — nothing to mutate",
     ]);
-    expect(said, warned).toBe(
-      "::notice::there is no earlier commit to compare against — nothing to mutate\n",
-    );
-    expect(await run.exited).toBe(0);
+    expect(status).toBe(0);
   });
 });
