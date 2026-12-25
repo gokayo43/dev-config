@@ -158,7 +158,7 @@ describe("a report that says no times is no pass", () => {
 });
 
 /** The most seconds `tests/slow.test.ts` may take below. */
-const LIMIT = 0.4;
+const LIMIT = 0.75;
 
 /** Ends no sooner than `ms`, at the top of a file, so loading it is what takes the time. */
 const waits = (ms: number): string => `await new Promise((done) => setTimeout(done, ${ms}));\n`;
@@ -179,24 +179,24 @@ describe("the runner's own report counts what a file sets up and loads", () => {
     [
       "Bun's",
       "bun:test",
-      500,
+      800,
       {},
       ["bun", "--no-install", "test", "--reporter=junit", "--reporter-outfile=report.xml"],
     ],
     [
       "Vitest's, by the reporter shipped here and the file Vitest is told",
       "vitest",
-      250,
-      { "vitest.config.mjs": vitestConfig(`[${REPORTER}]`), "setup.mjs": waits(250) },
+      400,
+      { "vitest.config.mjs": vitestConfig(`[${REPORTER}]`), "setup.mjs": waits(400) },
       [...VITEST, "--outputFile=report.xml"],
     ],
     [
       "Vitest's, by the reporter shipped here and the file it is given itself",
       "vitest",
-      250,
+      400,
       {
         "vitest.config.mjs": vitestConfig(`[[${REPORTER}, { outputFile: "report.xml" }]]`),
-        "setup.mjs": waits(250),
+        "setup.mjs": waits(400),
       },
       VITEST,
     ],

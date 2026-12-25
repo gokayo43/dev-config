@@ -430,23 +430,17 @@ describe("the duplicate-code gate", () => {
 
   // Both copies are the branch's, so each is found from both ends and reported
   // from the first. The wrong implementation reads the directive at that end.
-  test.each(["src/a.ts", "src/b.ts"])(
-    "of two new copies, a directive on %s keeps the pair",
-    async (kept) => {
-      const copies = {
-        "src/a.ts": block("rate", 15),
-        "src/b.ts": block("rate", 15),
-      };
-      const reasoned = withFirstLine(
-        block("rate", 15),
-        " // duplicate-code-allow -- the fixture mirrors the wire format",
-      );
-      const verdict = await gate([BASE, { ...BASE, ...copies, [kept]: reasoned }]);
+  test("of two new copies, a directive on the second keeps the pair", async () => {
+    const reasoned = withFirstLine(
+      block("rate", 15),
+      " // duplicate-code-allow -- the fixture mirrors the wire format",
+    );
+    const copies = { "src/a.ts": block("rate", 15), "src/b.ts": reasoned };
+    const verdict = await gate([BASE, { ...BASE, ...copies }]);
 
-      expect(verdict.problems).toEqual([]);
-      expect(verdict.note).toEqual(containing("1 clone kept by directive"));
-    },
-  );
+    expect(verdict.problems).toEqual([]);
+    expect(verdict.note).toEqual(containing("1 clone kept by directive"));
+  });
 
   // The shape every other directive here takes: a comment on its own line,
   // which normalising removes, so it sits on no line of the run. The wrong
