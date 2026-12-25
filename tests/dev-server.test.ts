@@ -157,6 +157,30 @@ describe("up", () => {
     expect(stolen.stdout.trim()).toBe(started.stdout.trim());
   });
 
+  test("holds this worktree until it has answered, so a `down` run meanwhile stops a finished boot", async () => {
+    // The other half: what holds the lock here is a real `up`, waiting on a dev
+    // script that serves once it is told to. The wrong implementation lets go of
+    // the lock as soon as it has it, and `down` takes the server away from under
+    // the `up` still waiting for it.
+    await using scratch = await scratchRepo({
+      dev: `await Bun.write("starting", "");
+while (!(await Bun.file("go").exists())) await Bun.sleep(20);
+${SERVES}`,
+    });
+    const starting = scratch.devServer(scratch.root, "up");
+    expect(await settles(() => existsSync(join(scratch.root, "starting")))).toBe(true);
+    const stopping = scratch.devServer(scratch.root, "down");
+    const waited = await stays(async () => (await scratch.recordOrNull("main")) !== null);
+    await Bun.write(join(scratch.root, "go"), "");
+
+    const [started, stopped] = await Promise.all([starting, stopping]);
+
+    expect(waited).toBe(true);
+    expect(started.code).toBe(0);
+    expect(stopped.stderr).toContain("stopped");
+    expect(await scratch.recordOrNull("main")).toBeNull();
+  });
+
   test("says a dev script exited rather than waiting out the clock for it", async () => {
     // Readiness that only watches the port and the deadline reports "did not
     // answer" after the full timeout for a script that died on its first line —
