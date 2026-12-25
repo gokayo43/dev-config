@@ -73,7 +73,8 @@ const AMAZON = `public.ecr.aws/docker/library/mysql:8@${DIGEST}`;
 const GOOGLE = `mirror.gcr.io/library/mysql:8@${DIGEST}`;
 
 // Kills a run that ends with no database because one registry refuses its address for now, a copy taken for an image that
-// may be another one, and an image pulled again though it stands here under another place's name.
+// may be another one, and an image pulled again though it stands here under another place's name. The first place refuses in
+// Docker 29's words; a further one that lacks the image ends nothing, and is not what the caller is told.
 test.each([
   ["Amazon's copy, refused there", AMAZON, [AMAZON], [AMAZON, HUB]],
   [
@@ -102,7 +103,8 @@ test.each([
       image) if grep -qxF "$last" held 2>/dev/null; then echo "held as $last"; else exit 1; fi ;;
       pull)
         echo "$last" >> asked
-        if grep -qxF "$last" refusing; then echo "toomanyrequests: Data limit exceeded" >&2; exit 1; fi
+        if [ "$last" = "$(head -n 1 refusing)" ]; then echo "error from registry: Data limit exceeded" >&2; exit 1; fi
+        if grep -qxF "$last" refusing; then echo "manifest unknown" >&2; exit 1; fi
         echo "$last" >> held ;;
     esac
   `);
@@ -118,7 +120,7 @@ test.each([
   const got = asked.find((place) => !refusing.includes(place));
   const said =
     got === undefined
-      ? "`docker pull` exited 1: toomanyrequests: Data limit exceeded"
+      ? "`docker pull` exited 1: error from registry: Data limit exceeded"
       : `held as ${got}`;
   expect(await new Response(child.stdout).text()).toBe(`${said}\n${said}\n`);
   // The second question asks once more only where the first got nothing.

@@ -69,10 +69,11 @@ export async function docker(
 
 /**
  * What is said when a later pull may go well: the registry refuses an address that asks too often, and GitHub's machines
- * share theirs with strangers, or it could not be reached. An image that is not there is said in other words.
+ * share theirs with strangers, or it could not be reached. Docker 29 leaves the code `toomanyrequests` out and repeats
+ * the registry's own words. An image that is not there is said in other words.
  */
 const PASSES =
-  /toomanyrequests|rate exceeded|too many requests|\b50[0234]\b|timeout|timed out|connection re(?:set|fused)|\bEOF\b/i;
+  /toomanyrequests|(?:rate|limit) exceeded|pull rate limit|too many requests|no such host|network is unreachable|\b50[0234]\b|timeout|timed out|connection re(?:set|fused)|\bEOF\b/i;
 /** Milliseconds before each further pull, some two minutes in all. */
 const PAUSES = [3000, 8000, 20_000, 40_000, 60_000];
 
@@ -84,7 +85,7 @@ const OFFICIAL =
  * The names `image` may be pulled by, the caller's own first. Amazon and Google keep copies of Docker Hub's official
  * images, and a digest names the same bytes at each. By a tag alone a copy may be behind, so such an image has one name.
  */
-export function placesOf(image: string): string[] {
+function placesOf(image: string): string[] {
   const name = OFFICIAL.exec(image)?.[1];
   if (name === undefined) return [image];
   const all = ["docker.io", "public.ecr.aws/docker", "mirror.gcr.io"].map(
@@ -108,7 +109,9 @@ async function pull(places: readonly string[], pauses: readonly number[]): Promi
         refusal = error;
       }
       const next = places[index + 1];
-      process.stderr.write(`${error.message}\n${next === undefined ? "" : `Pulling ${next}\n`}`);
+      process.stderr.write(
+        `${place}: ${error.message}\n${next === undefined ? "" : `Pulling ${next}\n`}`,
+      );
     }
   }
   const [pause, ...later] = pauses;

@@ -63,9 +63,10 @@ async function docker(args, program) {
 }
 /**
 * What is said when a later pull may go well: the registry refuses an address that asks too often, and GitHub's machines
-* share theirs with strangers, or it could not be reached. An image that is not there is said in other words.
+* share theirs with strangers, or it could not be reached. Docker 29 leaves the code `toomanyrequests` out and repeats
+* the registry's own words. An image that is not there is said in other words.
 */
-const PASSES = /toomanyrequests|rate exceeded|too many requests|\b50[0234]\b|timeout|timed out|connection re(?:set|fused)|\bEOF\b/i;
+const PASSES = /toomanyrequests|(?:rate|limit) exceeded|pull rate limit|too many requests|no such host|network is unreachable|\b50[0234]\b|timeout|timed out|connection re(?:set|fused)|\bEOF\b/i;
 /** Milliseconds before each further pull, some two minutes in all. */
 const PAUSES = [
 	3e3,
@@ -108,7 +109,7 @@ async function pull(places, pauses) {
 			refusal = error;
 		}
 		const next = places[index + 1];
-		process.stderr.write(`${error.message}\n${next === void 0 ? "" : `Pulling ${next}\n`}`);
+		process.stderr.write(`${place}: ${error.message}\n${next === void 0 ? "" : `Pulling ${next}\n`}`);
 	}
 	const [pause, ...later] = pauses;
 	if (pause === void 0) throw refusal;
