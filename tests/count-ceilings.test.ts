@@ -322,6 +322,7 @@ describe("what a run answers", () => {
   const where = { key: KEY, spec: "a.spec.ts", ceilings: "a.spec.counts.json" };
   const lower = "The page does less than its ceiling, so the ceiling comes down to match";
   const higher = "The page does more of this work than its ceiling allows";
+  const rose = `«load» mutationRecords: measured 5, ceiling 3. ${higher}: find the change that added it. If the extra work is meant, raise the ceiling by hand in a.spec.counts.json to { "ceiling": 5, "was": 3, "reason": "<why the page does more>" }, then run COUNT_BUDGET=write bunx playwright test a.spec.ts so the command keeps it.`;
   const byHand = `«${KEY}»: its ceilings in a.spec.counts.json were edited by hand`;
 
   interface Case {
@@ -351,8 +352,8 @@ describe("what a run answers", () => {
     "a count rose": {
       wrote: { load: load(3) },
       measured: { load: load(5) },
-      check: [`«load» mutationRecords: measured 5, ceiling 3. ${higher}`],
-      write: [`«load» mutationRecords: measured 5, ceiling 3. ${higher}`],
+      check: [rose],
+      write: [rose],
       kept: { load: load(3) },
     },
     "a count dropped": {

@@ -194,6 +194,18 @@ addEventListener("load", () => {
   channel.port2.postMessage(null);
 });</script>`,
       ),
+      // The budget's own rounds each ask for an idle callback. Asked to be late,
+      // the page moves on the third, when one round has found nothing moved.
+      "/late": html(
+        "",
+        `<script>${ADD}
+const idle = requestIdleCallback.bind(window);
+let rounds = 0;
+window.requestIdleCallback = (...asked) => {
+  if (++rounds === 3 && location.search.includes("late")) add();
+  return idle(...asked);
+};</script>`,
+      ),
       // A click that mutates the document it is about to leave.
       "/leaving": html(
         "",

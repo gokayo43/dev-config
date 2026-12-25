@@ -75,6 +75,14 @@ test("no work past load", async ({ page, budget }) => {
   await budget.phase("load", () => page.goto("/tail"));
 });
 
+test("a page that moves after one quiet round", async ({ page, budget }) => {
+  await budget.phase("load", () => page.goto("/late?late"));
+});
+
+test("a page that stays quiet", async ({ page, budget }) => {
+  await budget.phase("load", () => page.goto("/late"));
+});
+
 test("a click that leaves the page", async ({ page, budget }) => {
   await budget.phase("load", () => page.goto("/leaving"));
   await budget.phase("go", () => page.click("#go"));
@@ -408,6 +416,12 @@ describe("one run of the command over the pages, and a check of the planted ones
       expect(countOf(tail, "mutationRecords") - countOf(none, "mutationRecords")).toBe(5);
     });
 
+    test("one quiet round is not still: a page that moves in the round after is waited for", () => {
+      const late = phaseOf(ran().written, "a page that moves after one quiet round", "load");
+      const none = phaseOf(ran().written, "a page that stays quiet", "load");
+      expect(countOf(late, "mutationRecords") - countOf(none, "mutationRecords")).toBe(1);
+    });
+
     // The click waits for the tail's button, so a boundary that did not wait for
     // the tail charges its five elements here.
     test("a phase is charged with nothing the phase before it did", () => {
@@ -524,6 +538,8 @@ describe("one run of the command over the pages, and a check of the planted ones
       const { ok, said } = only(ran().written, "a page above its ceilings");
       expect(ok).toBe(false);
       expect(said).toContain("«load» requests: measured 1, ceiling 0");
+      expect(said).toContain("raise the ceiling by hand in entries.spec.counts.json to {");
+      expect(said).toContain("run COUNT_BUDGET=write bunx playwright test entries.spec.ts so");
       expect(phasesIn(ran().entries, "a page above its ceilings")).toEqual({ load: NOTHING });
     });
 
