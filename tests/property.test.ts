@@ -6,17 +6,16 @@ import { asyncProperty, integer, property } from "fast-check";
 
 import { plainly } from "../.github/actions/_lib/gate.ts";
 import { check, type Checked, type Reach, RUNS_FACTOR, TIME_LIMIT } from "../property.ts";
+import { setting } from "./setting.ts";
 import { materialise, SPAWNED_CASE_MS } from "./tree.ts";
 
 /**
- * The call every property test goes through. A case about the budget is a
- * `bun test` of its own, over a suite of its own, under the environment that
- * case is about: the budget is read from the environment, and the only thing
- * that says whether a larger `numRuns` reached fast-check is how many times the
- * predicate ran, so the case is a whole run of a whole test file and the number
- * it prints is the answer. That keeps each case's environment in a process of
- * its own, rather than in a variable this suite would be mutating around
- * itself.
+ * The call every property test goes through. A case about what a budget does is
+ * a `bun test` of its own, over a suite of its own, under the environment that
+ * case is about: the only thing that says whether a larger `numRuns` reached
+ * fast-check is how many times the predicate ran, so the case is a whole run of a
+ * whole test file and the number it prints is the answer. A budget nothing can
+ * read is refused before the predicate runs, so those cases call it here.
  *
  * A case about `reach` grades which inputs the law saw, which a body can record
  * in-process, so those run here, except the one under a factor.
@@ -68,16 +67,22 @@ async function run(body: string, environment: Record<string, string> = {}): Prom
 /**
  * A suite that counts how many times its predicate ran and prints the number.
  * Through `check`, which is the subject — or through the call it wraps, which
- * is the oracle the default is compared against.
+ * is the oracle the default is compared against. `params` are the caller's own,
+ * and `global` is what the repo configured fast-check with.
  */
-function counting(through: "budgeted" | "bare", params = ""): string {
+function counting(
+  through: "budgeted" | "bare",
+  { params = "", global = "{}" }: { readonly params?: string; readonly global?: string } = {},
+): string {
   const call =
     through === "budgeted"
       ? `import { check } from "${REPO}/property.ts";`
       : `import { assert as check } from "fast-check";`;
   return `import { expect, test } from "bun:test";
-import { integer, property } from "fast-check";
+import { configureGlobal, integer, property } from "fast-check";
 ${call}
+
+configureGlobal(${global});
 
 test("counts", () => {
   let counted = 0;
@@ -152,7 +157,9 @@ describe("the house property budget", () => {
   // The whole point: the same test file searches further because the run said
   // so. A wrapper that dropped the factor passes every other case here.
   test("a factor multiplies the runs the caller asked for", async () => {
-    const ran = await run(counting("budgeted", "{ numRuns: 7 }"), { [RUNS_FACTOR]: "9" });
+    const ran = await run(counting("budgeted", { params: "{ numRuns: 7 }" }), {
+      [RUNS_FACTOR]: "9",
+    });
     expect(ran.status).toBe(0);
     expect(ran.counted).toBe(63);
   });
@@ -163,35 +170,56 @@ describe("the house property budget", () => {
     expect(scaled.counted).toBe(bare.counted * 3);
   });
 
+  // A repo sets one count for all of its properties with `configureGlobal`. Kills
+  // a budget that multiplies fast-check's default over it.
+  test("and the repo's own global count where there is one", async () => {
+    const ran = await run(counting("budgeted", { global: "{ numRuns: 4 }" }), {
+      [RUNS_FACTOR]: "3",
+    });
+    expect(ran.status).toBe(0);
+    expect(ran.counted).toBe(12);
+  });
+
   // A budget nothing can read is a budget nobody applied, and a nightly running
   // the developer's search all night while reporting the long one is the
   // failure this module exists to make visible.
-  test.each(["0", "-1", "fifty", "1.5", "1e3"])(
-    "a factor written %p fails the suite rather than being read as one",
-    async (value) => {
-      const ran = await run(counting("budgeted"), { [RUNS_FACTOR]: value });
-      expect(ran.status).not.toBe(0);
-      expect(ran.output).toContain(RUNS_FACTOR);
-    },
-  );
+  test.each([
+    [RUNS_FACTOR, "0"],
+    [RUNS_FACTOR, "-1"],
+    [RUNS_FACTOR, "fifty"],
+    [RUNS_FACTOR, "1.5"],
+    [RUNS_FACTOR, "1e3"],
+    [TIME_LIMIT, "0"],
+    [TIME_LIMIT, "-1"],
+    [TIME_LIMIT, "soon"],
+  ])("%s written %p fails the property before it runs", (name, value) => {
+    using _budget = setting(name, value);
+    let counted = 0;
+    expect(() =>
+      check(
+        property(integer(), () => {
+          counted++;
+        }),
+      ),
+    ).toThrow(`${name} is "${value}"`);
+    expect(counted).toBe(0);
+  });
 
   // The pair is what makes a large factor safe to set fleet-wide: without the
   // limit, one slow property times fifty is a job that never ends.
-  test("a time limit stops a property early, and an interrupted property still passes", async () => {
-    const ran = await run(counting("budgeted"), { [RUNS_FACTOR]: "100000", [TIME_LIMIT]: "1000" });
+  // The caller here names a limit of its own and calls an interruption a failure.
+  // Kills a budget the caller's parameters are spread over: that run goes on for
+  // the caller's ten minutes, and then fails.
+  test("a time limit stops a property early, whatever its caller set, and it still passes", async () => {
+    const own = "{ interruptAfterTimeLimit: 600_000, markInterruptAsFailure: true }";
+    const ran = await run(counting("budgeted", { params: own }), {
+      [RUNS_FACTOR]: "100000",
+      [TIME_LIMIT]: "1000",
+    });
     expect(ran.status).toBe(0);
     expect(ran.counted).toBeGreaterThan(0);
     expect(ran.counted).toBeLessThan(100_000 * 100);
   });
-
-  test.each(["0", "-1", "soon"])(
-    "and a time limit written %p is refused the same way",
-    async (value) => {
-      const ran = await run(counting("budgeted"), { [TIME_LIMIT]: value });
-      expect(ran.status).not.toBe(0);
-      expect(ran.output).toContain(TIME_LIMIT);
-    },
-  );
 
   // Everything that is not the budget is fast-check's, and a failing property
   // arrives with what reproduces it. A wrapper that caught and reworded the
@@ -223,19 +251,15 @@ describe("a property the budget could not search at all", () => {
   // with no completed run as a failure whatever that flag says, so one async
   // property slower than the nightly's two minutes would have filed "Nightly is
   // red" every night: the exact outcome the budget exists to prevent.
-  test("is a pass, not the red nightly the budget exists to prevent", async () => {
+  //
+  // And it is said out loud rather than swallowed: a silent pass is
+  // indistinguishable from a property that held.
+  test("is a pass that says so, with the limit and the seed that would replay it", async () => {
     const ran = await run(SLOWER_THAN_ITS_BUDGET, { [TIME_LIMIT]: "100" });
     expect(ran.status).toBe(0);
     expect(ran.output).toContain("property skipped");
-    expect(ran.output).toContain("no run of this property finished inside it");
-  });
-
-  // And it is said out loud rather than swallowed: a property nobody searched
-  // is worth knowing about, and a silent pass is indistinguishable from a
-  // property that held.
-  test("and says so with the limit and the seed that would replay it", async () => {
-    const ran = await run(SLOWER_THAN_ITS_BUDGET, { [TIME_LIMIT]: "100" });
     expect(ran.output).toContain(`${TIME_LIMIT} is 100ms`);
+    expect(ran.output).toContain("no run of this property finished inside it");
     expect(ran.output).toContain("seed ");
   });
 
