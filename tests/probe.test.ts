@@ -11,6 +11,7 @@ import {
 } from "../.github/actions/db-gate/probe.ts";
 
 import { capturedLog } from "./captured-log.ts";
+import { killBehindItsBack } from "./dev-server-fixture.ts";
 import { containing } from "./matchers.ts";
 import { setting } from "./setting.ts";
 import { materialise, scratch } from "./tree.ts";
@@ -168,7 +169,7 @@ describe("the post-boot probe", () => {
       seconds: 1,
       graceMs: 100,
     });
-    process.kill(Number(await Bun.file(join(folder.root, "pid")).text()), "SIGKILL");
+    killBehindItsBack(Number(await Bun.file(join(folder.root, "pid")).text()));
 
     expect(messages(verdict)).toEqual([containing("was still running after 1s and was killed")]);
     expect(verdict.log).toBe("");
