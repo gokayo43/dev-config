@@ -25,10 +25,13 @@ path, so a repo that writes the name has no mutation run: it ends on
 
 Bun's own `toMatchObject` calls any two dates, maps or sets a match, and any two
 errors whose own fields match, whatever their message or cause
-(oven-sh/bun#44405, #15673; Bun 1.5.0 still does). This passes:
+(oven-sh/bun#44405, #15673; Bun 1.5.0 still does). It does the same with regular
+expressions and `ArrayBuffer`s, and a byte array such as a `Buffer` matches any
+longer one that starts with it. These pass:
 
 ```ts
 expect({ at: new Date(1) }).toMatchObject({ at: new Date(2) });
+expect({ label: Buffer.from("abc") }).toMatchObject({ label: Buffer.from("ab") });
 ```
 
 Bun's own also passes over a place whose object, on either side, stood at a
@@ -43,8 +46,8 @@ expect([{ kind: "open" }, { kind: "closed" }]).toMatchObject([open, open]);
 With the line, those places are compared too, as Bun's own compares a place it
 does not pass over. The failure names the place, as in `At [1].kind:`.
 
-With the line, a date, error, map or set that the expected value holds has to
-equal the one received, as `toEqual` compares them, at any depth: in a list, an
+With the line, a date, error, map, set, regular expression, typed array or
+`ArrayBuffer` that the expected value holds has to equal the one received, as `toEqual` compares them, at any depth: in a list, an
 object, a class or its instance, a function, or a map or set. The rest of the
 match is Bun's own, and so is the difference a failure shows. The failure also
 names the field, as in `At lines[1].at:`.
@@ -54,9 +57,10 @@ names the field, as in `At lines[1].at:`.
   `{ cause: { message: "late" } }`.
 - `toEqual` tells errors apart by their name, not their class, so an error of a
   subclass that sets no `name` still matches one of its parent.
-- Two invalid dates differ, as they do under `toEqual`.
+- Two invalid dates differ, as they do under `toEqual`, and so do two float
+  arrays that hold `NaN`. A `Buffer` equals a `Uint8Array` of the same bytes.
 - Its checks count towards `expect.assertions(n)`. A call counts as two where
-  Bun's own counts as one, plus one for each date, error, map or set it compares,
+  Bun's own counts as one, plus one for each date, error, map or other such value it compares,
   so `toMatchObject({ at: day })` counts as three. A `.not` that a difference of
   its own finding settles counts one less, since Bun's own is then not asked. At
   a place that Bun's own passes over, a value without fields, such as a `File`,
@@ -71,8 +75,8 @@ names the field, as in `At lines[1].at:`.
 - Bun 1.4.4 hands a replaced matcher no label, so there
   `expect(value, "label").toMatchObject(…)` fails without its label. Bun 1.5.0
   prints it.
-- Bun's own also calls any two regular expressions or `ArrayBuffer`s a match, and
-  any two functions whose own fields match, and that stays.
+- Bun's own also calls any two `DataView`s a match, as its `toEqual` does, and any
+  two functions whose own fields match, and that stays.
 
 The [repo contract](../gates/repo-contract.md) refuses a repo whose suite is
 `bun test` and whose bunfigs do not name it. It does not follow a preload file
@@ -81,6 +85,7 @@ that imports it.
 ## When it goes
 
 When Bun repairs `toMatchObject`. `tests/to-match-object.test.ts` runs Bun's own
-on two different dates and on one object received twice, and expects it to pass
-both. It goes red on the first Bun that refuses either, and its comment says what
-goes when.
+on two different dates, on one object received twice, on a byte array longer than
+the expected one and on an object where a regular expression is expected, and
+expects it to pass all four. It goes red on the first Bun that refuses one, and
+its comment says what goes when.

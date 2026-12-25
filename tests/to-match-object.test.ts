@@ -86,6 +86,8 @@ const LATE = new Error("late");
 const lateWith = (detail: { readonly n: number }) => Object.assign(new Error("late"), { detail });
 const FILE = new File(["a"], "a");
 const FOUND = /a/u.exec("a");
+const BYTES = new Uint8Array([1, 2, 3]);
+const NONE = new Uint8Array();
 
 /* Each pair is one Bun's own `toMatchObject` calls a match. The last column is
    where the failure says they differ. */
@@ -109,6 +111,14 @@ const DIFFERENT = [
   ["sets", { skus: new Set(["A"]) }, { skus: new Set(["B"]) }, "skus"],
   ["sets of dates", { days: new Set([DAY]) }, { days: new Set([NEXT]) }, "days"],
   ["kinds, an object and a date", { at: {} }, { at: DAY }, "At at:"],
+  ["lengths of a byte array", { label: BYTES }, { label: BYTES.slice(0, 2) }, "At label:"],
+  ["byte arrays, one empty", { label: BYTES }, { label: new Uint8Array() }, "At label:"],
+  ["buffers of text", { label: Buffer.from("abc") }, { label: Buffer.from("ab") }, "At label:"],
+  ["kinds, a list and a byte array", { label: [1, 2, 3] }, { label: BYTES }, "At label:"],
+  ["byte arrays, one received twice", { a: BYTES, b: BYTES }, { a: BYTES, b: NONE }, "At b:"],
+  ["`ArrayBuffer`s", { of: BYTES.buffer }, { of: new Uint8Array([1, 2, 4]).buffer }, "At of:"],
+  ["regular expressions", { by: /a/u }, { by: /b/u }, "At by:"],
+  ["flags of a regular expression", { by: /a/u }, { by: /a/iu }, "At by:"],
   ["objects, one received twice", { a: ONE, b: ONE }, { a: { n: 1 }, b: { n: 2 } }, "At b.n:"],
   ["objects, one expected twice", { a: { n: 1 }, b: { n: 2 } }, { a: ONE, b: ONE }, "At b.n:"],
   [
@@ -253,7 +263,11 @@ describe("toMatchObject under the preload", () => {
       parcel: new Parcel(new Date(at)),
       loop: cyclic(new Date(at)),
       handler: carrying(new Date(at)),
+      label: new Uint8Array([1, 2]),
+      stored: new Uint8Array([1, 2]).buffer,
+      by: /a/gu,
     });
+    expect({ label: Buffer.from("a") }).toMatchObject({ label: new Uint8Array([97]) });
     expect({ ...held(DAY), units: 3 }).toMatchObject(held(DAY));
     expect({ of: Daily, f: carrying(DAY) }).toMatchObject({ of: { at: DAY }, f: { at: DAY } });
   });
@@ -273,9 +287,17 @@ describe("toMatchObject under the preload", () => {
     expect({ units: 3 }).toMatchObject({ units: 3 });
   });
 
-  test("and one more for each date, error, map and set it compares", () => {
-    expect.assertions(2 + 4);
-    const held = () => ({ at: [new Date(DAY)], e: new Error("a"), m: new Map(), s: new Set() });
+  test("and one more for each date, error, map, set, expression and run of bytes it compares", () => {
+    expect.assertions(2 + 7);
+    const held = () => ({
+      at: [new Date(DAY)],
+      e: new Error("a"),
+      m: new Map(),
+      s: new Set(),
+      by: /a/u,
+      label: new Uint8Array([1]),
+      stored: new ArrayBuffer(1),
+    });
     expect(held()).toMatchObject(held());
   });
 
@@ -458,6 +480,8 @@ test("cases", () => {
 const MISSED = [
   ["two dates", "At at:"],
   ["one object at two places", "At [1].n:"],
+  ["more bytes", "At a:"],
+  ["an object for a pattern of text", "At a:"],
 ] as const;
 
 /** The cases as a consuming repo's own `bun test` answers them, under the bunfig given. */
@@ -489,10 +513,12 @@ const BUNS_OWN = "[test]\n";
 const REPAIRED = '[test]\npreload = ["./node_modules/@gokayo43/dev-config/to-match-object.ts"]\n';
 
 describe("a consuming repo's suite", () => {
-  // Bun's two defects, held here so that their repair is noticed. RED MEANS BUN
-  // HAS REPAIRED ONE: the dates of oven-sh/bun#44405, or the object at two
-  // places. Its row goes, and what to-match-object.ts does for it alone. With
-  // the second of them these go together, in one change:
+  // Bun's defects, held here so that their repair is noticed. RED MEANS BUN HAS
+  // REPAIRED ONE: the dates of oven-sh/bun#44405, the object at two places, the
+  // byte array that matches a longer one, or the regular expression that matches
+  // any object. Its row goes, and what
+  // to-match-object.ts does for it alone. With the last of them these go
+  // together, in one change:
   // - to-match-object.ts, its `exports` and `files` entries in package.json, its
   //   line in bunfig.toml, its page, and this file;
   // - the repo contract's test-preload.ts, its wiring in repo-contract.ts, its
@@ -522,7 +548,7 @@ describe("a consuming repo's suite", () => {
         expect(repaired.get(missed)).toContain(where);
         own.delete(missed);
       }
-      expect(own.size).toBe(34);
+      expect(own.size).toBe(32);
       for (const [name, said] of own) expect(repaired.get(name), name).toEndWith(said);
     },
     SPAWNED_CASE_MS,

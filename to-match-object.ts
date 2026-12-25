@@ -1,10 +1,11 @@
 // oxlint-disable anti-slop/no-reflect-get, anti-slop/no-object-parameters -- a matcher is handed whatever a case compares, and walks it without knowing its type
 /**
  * Loading this file repairs `toMatchObject` for the `bun test` run that
- * preloads it. Bun's own calls any two dates, maps or sets a match, and any
- * two errors whose own fields match, whatever their message or cause
- * (oven-sh/bun#44405, #15673). It also passes over a place whose object it met
- * before, received at one place and at another, or expected at both.
+ * preloads it. Bun's own compares fields alone, so any two dates, maps, sets,
+ * regular expressions or `ArrayBuffer`s match, a byte array matches a longer
+ * one, and so do any two errors whose own fields match, whatever their message
+ * or cause (oven-sh/bun#44405, #15673). It also passes over a place whose object
+ * it met before, received at one place and at another, or expected at both.
  * `docs/exports/to-match-object.md` is its page.
  *
  * Two ways that look simpler do not hold. Putting a matcher in each date's
@@ -15,8 +16,10 @@
 import { expect } from "bun:test";
 import { types } from "node:util";
 
-const MISREAD = [Date, Error, Map, Set] as const;
-const isMisread = (value: unknown) => MISREAD.some((kind) => value instanceof kind);
+/** What holds more than its fields show, compared whole. */
+const MISREAD = [Date, Error, Map, Set, RegExp, ArrayBuffer, SharedArrayBuffer] as const;
+const isMisread = (value: unknown) =>
+  ArrayBuffer.isView(value) || MISREAD.some((kind) => value instanceof kind);
 
 // oxlint-disable-next-line typescript/unbound-method -- taken off its object to outlive the replacement below, and only ever called with `.call`
 const bunsOwn = expect({}).toMatchObject;
@@ -113,7 +116,7 @@ interface Place {
   readonly path: string;
   /** Whether Bun's own does not compare this place. */
   readonly passedOver: boolean;
-  /** Whether `toEqual` compared it already, with the date, error, map or set that holds it. */
+  /** Whether `toEqual` compared it already, with the date, map or other misread value that holds it. */
   readonly settled: boolean;
 }
 
@@ -151,8 +154,9 @@ function differenceHere({ received, expected, passedOver }: Place, walk: Walk) {
 
 /**
  * The first difference that Bun's own does not see, as the failure to report: a
- * date, error, map or set of `expected` that `received` holds a different one
- * of, or anything at a place that it passes over. The rest is left to Bun's own.
+ * date, map or other value of `MISREAD` in `expected` that `received` holds a
+ * different one of, or anything at a place that it passes over. The rest is left
+ * to Bun's own.
  */
 function difference(place: Place, walk: Walk): string | undefined {
   const { received, expected, path, passedOver } = place;
@@ -160,6 +164,8 @@ function difference(place: Place, walk: Walk): string | undefined {
   if (here !== undefined) return at(path, here);
   if (!holdsFields(expected) || !holdsFields(received)) return undefined;
   if (isMatcher(expected) || isMatcher(received)) return undefined;
+  // Each byte is a key, and listing those of a large array takes seconds.
+  if (ArrayBuffer.isView(expected)) return undefined;
   const settled = place.settled || isMisread(expected);
   if ((walk.repeats(received, expected) || settled) && passedOver) return undefined;
   for (const key of keysOf(expected)) {
