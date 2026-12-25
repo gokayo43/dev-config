@@ -387,6 +387,7 @@ describe("the ceiling it finds", () => {
     expect(result.steps[1]?.failures["503"]).toBeGreaterThan(0);
     // Three steps, each its second and the 35 more a request may take.
     expect(said).toContain("up to 108s of load");
+    expect(markdownOf(result)).toContain("## Slowest paths at 2 users");
   });
 
   // Where to start looking: every path it was given, by the name it was given,
@@ -484,13 +485,17 @@ describe("a request that never answers", () => {
 /**
  * Runs the bin as an agent at a terminal does, in `root` or in the directory
  * of it named by `from`, and answers what it said and left behind. `stop`
- * is when it is stopped, by Ctrl-C and by a `SIGTERM` right after: a promise,
+ * is when it is stopped, by each of `signals` right after the other: a promise,
  * or what its progress says by then. `stoppedAt` is when that was.
  */
 async function command(
   root: string,
   args: readonly string[],
-  { stop, from = "" }: { stop?: Promise<void> | string; from?: string } = {},
+  {
+    stop,
+    signals = ["SIGINT", "SIGTERM"],
+    from = "",
+  }: { stop?: Promise<void> | string; signals?: readonly NodeJS.Signals[]; from?: string } = {},
 ) {
   const run = Bun.spawn(["bun", join(ROOT, "capacity-ramp.ts"), ...args], {
     cwd: join(root, from),
@@ -501,8 +506,7 @@ async function command(
   const stopped = (): void => {
     if (stoppedAt !== 0) return;
     stoppedAt = performance.now();
-    run.kill("SIGINT");
-    run.kill("SIGTERM");
+    for (const signal of signals) run.kill(signal);
   };
   if (stop instanceof Promise) void stop.then(stopped);
   let stderr = "";
@@ -636,13 +640,16 @@ describe("what the command leaves behind", () => {
   // With the k6 itself, and the signals: a run that lets k6 finish its step is
   // over in twenty seconds, and one that leaves the k6 it was running behind
   // has connections open at the target when it has ended.
-  test("a run stopped twice during a step ends at once, and is no measurement", async () => {
+  test.each<[string, NodeJS.Signals[]]>([
+    ["twice, by Ctrl-C and a SIGTERM,", ["SIGINT", "SIGTERM"]],
+    ["by its terminal closing", ["SIGHUP"]],
+  ])("a run stopped %s during a step ends at once, and is no measurement", async (_, signals) => {
     await using target = await stub(4);
     await using repo = await materialise({});
     const { status, stderr, written, stoppedAt } = await command(
       repo.root,
       ["--health", target.health, "--start-users", "1", "--max-users", "4", "--hold", "20s"],
-      { stop: target.loaded },
+      { stop: target.loaded, signals },
     );
     await target.unloaded();
     expect(performance.now() - stoppedAt).toBeLessThan(10_000);

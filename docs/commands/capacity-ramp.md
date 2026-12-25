@@ -130,7 +130,7 @@ A run ends in one of four ways:
 - **The first step broke.** `Held` is "no step". Lower `--start-users`.
 - **No measurement**, exit 1 with no file: the pinned k6 could not be fetched,
   the health address did not answer, the script sent no request in a step, k6
-  itself failed, or the run was stopped (Ctrl-C, or a `SIGTERM`) at any point
+  itself failed, or the run was stopped (Ctrl-C, a `SIGTERM`, or its terminal closing) at any point
   before its last step finished, and the reason printed says which. A target
   that dies or stops answering part way through is not this case: its refused
   and unanswered requests are failed requests, and the step breaks on them.
