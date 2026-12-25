@@ -1,7 +1,8 @@
 /**
- * The ceiling rule the count budget's write and check share, as properties over
- * generated entries and measures. The browser suite drives the same rule end to
- * end; this is where its invariants are searched.
+ * The ceiling rule the count budget's write and check share: its invariants as
+ * properties over generated entries and measures, and as a table what a run
+ * answers for each way a test can differ from its entry. That a page's counts
+ * and the file on disk reach the rule is `count-budget.test.ts`.
  */
 import { describe, expect, test } from "bun:test";
 import {
@@ -34,7 +35,9 @@ import {
   isRaised,
   lowered,
   type Measured,
+  modeIn,
   type Sealed,
+  verdict,
   withEntry,
 } from "../count-ceilings.ts";
 import { check } from "../property.ts";
@@ -306,6 +309,175 @@ describe("the check", () => {
   });
 });
 
+describe("what a run answers", () => {
+  /** A phase whose mutation records are the count that moves. */
+  const load = <Value>(mutationRecords: Value) => ({
+    mutationRecords,
+    requests: 2,
+    bodyBytes: 200,
+    scriptBytes: 20,
+  });
+  const again = { mutationRecords: 1, requests: 0, bodyBytes: 0, scriptBytes: 0 };
+  const raise = { ceiling: 5, was: 3, reason: "the list now shows two more rows" };
+  const where = { key: KEY, spec: "a.spec.ts", ceilings: "a.spec.counts.json" };
+  const lower = "The page does less than its ceiling, so the ceiling comes down to match";
+  const higher = "The page does more of this work than its ceiling allows";
+  const rose = `«load» mutationRecords: measured 5, ceiling 3. ${higher}: find the change that added it. If the extra work is meant, raise the ceiling by hand in a.spec.counts.json to { "ceiling": 5, "was": 3, "reason": "<why the page does more>" }, then run COUNT_BUDGET=write bunx playwright test a.spec.ts so the command keeps it.`;
+  const byHand = `«${KEY}»: its ceilings in a.spec.counts.json were edited by hand`;
+
+  interface Case {
+    /** The phases the command wrote on an earlier run; none where the file has no entry. */
+    readonly wrote?: Readonly<Record<string, Counts>>;
+    /** What was changed in that entry since. */
+    readonly edited?: {
+      readonly browser?: string;
+      readonly phases?: Readonly<Record<string, Ceilings>>;
+    };
+    readonly measured: Readonly<Record<string, Counts>>;
+    /** What each problem the check fails with says, in order; none where it passes. */
+    readonly check: readonly string[];
+    readonly write: readonly string[];
+    /** The phases the command keeps for the test; none where it leaves the file as it was. */
+    readonly kept?: Readonly<Record<string, Ceilings>>;
+  }
+
+  const cases = {
+    "nothing moved": {
+      wrote: { load: load(3) },
+      measured: { load: load(3) },
+      check: [],
+      write: [],
+      kept: { load: load(3) },
+    },
+    "a count rose": {
+      wrote: { load: load(3) },
+      measured: { load: load(5) },
+      check: [rose],
+      write: [rose],
+      kept: { load: load(3) },
+    },
+    "a count dropped": {
+      wrote: { load: load(5) },
+      measured: { load: load(3) },
+      check: [`«load» mutationRecords: measured 3, ceiling 5. ${lower}`],
+      write: [],
+      kept: { load: load(3) },
+    },
+    "a count raised by hand, with its reason": {
+      wrote: { load: load(3) },
+      edited: { phases: { load: load(raise) } },
+      measured: { load: load(5) },
+      check: ["«load» mutationRecords was raised by hand to 5, and the command has not kept"],
+      write: [],
+      kept: { load: load(raise) },
+    },
+    "a count raised above what the page does": {
+      wrote: { load: load(3) },
+      edited: { phases: { load: load({ ...raise, ceiling: 7 }) } },
+      measured: { load: load(3) },
+      check: [`«load» mutationRecords: measured 3, ceiling 7. ${lower}`],
+      write: [],
+      kept: { load: load(3) },
+    },
+    "a number changed in place": {
+      wrote: { load: load(3) },
+      edited: { phases: { load: load(5) } },
+      measured: { load: load(5) },
+      check: [byHand],
+      write: [byHand],
+    },
+    "a number changed in place, and the page below it": {
+      wrote: { load: load(3) },
+      edited: { phases: { load: load(5) } },
+      measured: { load: load(4) },
+      check: [byHand],
+      write: [byHand],
+    },
+    "a phase added": {
+      wrote: { load: load(3) },
+      measured: { load: load(3), again },
+      check: ["«again» has no ceilings"],
+      write: [],
+      kept: { load: load(3), again },
+    },
+    "a phase no longer marked": {
+      wrote: { load: load(3), again },
+      measured: { load: load(3) },
+      check: ["«again» has ceilings, and this test no longer marks a phase of that name"],
+      write: [],
+      kept: { load: load(3) },
+    },
+    // Counts measured on another build compare with nothing, so the check says
+    // that alone, and the command still raises no ceiling.
+    "another browser build, and a count that rose": {
+      wrote: { load: load(3) },
+      edited: { browser: "chromium 1.0.0.0" },
+      measured: { load: load(4) },
+      check: [`the ceilings were measured on chromium 1.0.0.0, and this run is ${BROWSER}`],
+      write: [`«load» mutationRecords: measured 4, ceiling 3. ${higher}`],
+      kept: { load: load(3) },
+    },
+    "a page that stopped being React": {
+      wrote: { load: { reactCommits: 2, ...load(3) } },
+      measured: { load: load(3) },
+      check: ["«load» reactCommits: the ceiling is 2, and no React renderer ran in this phase"],
+      write: [],
+      kept: { load: load(3) },
+    },
+    "a test the file has no entry for": {
+      measured: { load: load(3) },
+      check: ["no ceilings for this test in a.spec.counts.json"],
+      write: [],
+      kept: { load: load(3) },
+    },
+  } satisfies Record<string, Case>;
+
+  test.each(Object.entries<Case>(cases))("%s", (_, { wrote, edited, measured, ...answers }) => {
+    const now = new Map(Object.entries(measured));
+    const written =
+      wrote === undefined
+        ? {}
+        : withEntry({}, KEY, lowered(undefined, new Map(Object.entries(wrote)), BROWSER).entry);
+    const file = Object.fromEntries(
+      Object.entries(written).map(([key, entry]) => [key, Object.assign({}, entry, edited)]),
+    );
+    const stored = entryIn(file, KEY, KEY);
+    for (const mode of ["check", "write"] as const) {
+      const { problems, kept } = verdict(stored, now, BROWSER, mode);
+      const said = problems.map((problem) => described(problem, where));
+      expect(said).toHaveLength(answers[mode].length);
+      for (const [index, part] of answers[mode].entries()) expect(said[index]).toContain(part);
+      const entry = kept === undefined ? undefined : entryJson(kept);
+      expect(entry?.["phases"]).toEqual(mode === "write" ? answers.kept : undefined);
+      expect(entry?.["browser"]).toBe(entry === undefined ? undefined : BROWSER);
+    }
+  });
+});
+
+describe("the mode an environment asks for", () => {
+  test.each([
+    ["nothing", {}, "check"],
+    ["a blank COUNT_BUDGET", { COUNT_BUDGET: " " }, "check"],
+    ["a check in CI", { CI: "true" }, "check"],
+    ["the command", { COUNT_BUDGET: "write" }, "write"],
+    ["the command where CI is blank", { COUNT_BUDGET: "write", CI: "" }, "write"],
+  ] as const)("%s", (_, env, mode) => {
+    expect(modeIn(env)).toBe(mode);
+  });
+
+  test("refuses the command in CI", () => {
+    expect(() => modeIn({ COUNT_BUDGET: "write", CI: "true" })).toThrow(
+      "COUNT_BUDGET=write is refused under CI",
+    );
+  });
+
+  test("refuses a value it does not know", () => {
+    expect(() => modeIn({ COUNT_BUDGET: "yes" })).toThrow(
+      'COUNT_BUDGET is "yes", and the one value it takes is "write"',
+    );
+  });
+});
+
 describe("the seal", () => {
   /** The entry with its first plain count, or its first raise's ceiling, moved up by `by`. */
   const editedInPlace = (entry: Entry, by: number, raise: boolean): Entry => {
@@ -361,6 +533,12 @@ describe("the seal", () => {
 });
 
 describe("the file", () => {
+  test("lists its tests in code-point order, whatever the writer's locale", () => {
+    const { entry } = lowered(undefined, new Map(), BROWSER);
+    const file = ["zeal", "ärlig", "a test"].reduce((held, key) => withEntry(held, key, entry), {});
+    expect(Object.keys(file)).toEqual(["a test", "zeal", "ärlig"]);
+  });
+
   test("holds an entry under a key every object already has, and reads it back", () => {
     check(
       property(

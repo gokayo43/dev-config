@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import {
@@ -10,15 +10,8 @@ import {
   required,
   type Verdict,
 } from "../.github/actions/_lib/gate.ts";
+import { capturedLog } from "./captured-log.ts";
 import { git, history, owning, scratch, type Tree } from "./tree.ts";
-
-function captureLog(): { lines: string[]; restore: () => void } {
-  const lines: string[] = [];
-  const spy = spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
-    lines.push(parts.map(String).join(" "));
-  });
-  return { lines, restore: () => spy.mockRestore() };
-}
 
 /**
  * This process's exit code and environment as one case has them: the code at 0
@@ -44,10 +37,11 @@ describe("annotations", () => {
   // other shape is a log line nobody sees on the file it belongs to.
   test("a problem carrying a file annotates that file", () => {
     using _process = ownProcess();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
     report([{ file: "package.json", message: "packageManager must read bun@<version>" }]);
-    restore();
-    expect(lines).toEqual(["::error file=package.json::packageManager must read bun@<version>"]);
+    expect(log.lines).toEqual([
+      "::error file=package.json::packageManager must read bun@<version>",
+    ]);
   });
 
   // GitHub reads the properties after `::error ` as one comma-separated list,
@@ -55,48 +49,43 @@ describe("annotations", () => {
   // named `file` whose value ends in a space — an annotation on no file at all.
   test("a problem carrying a line annotates that line of that file", () => {
     using _process = ownProcess();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
     report([
       { file: ".oxlintrc.json", line: 5, message: "no-console is turned off with no reason" },
     ]);
-    restore();
-    expect(lines).toEqual([
+    expect(log.lines).toEqual([
       "::error file=.oxlintrc.json,line=5::no-console is turned off with no reason",
     ]);
   });
 
   test("a problem with no file is still an error", () => {
     using _process = ownProcess();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
     report([{ message: "issue #4 carries no state label" }]);
-    restore();
-    expect(lines).toEqual(["::error::issue #4 carries no state label"]);
+    expect(log.lines).toEqual(["::error::issue #4 carries no state label"]);
   });
 
   test("every problem is reported, so one run lists every fix", () => {
     using _process = ownProcess();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
     report([{ message: "one" }, { message: "two" }, { message: "three" }]);
-    restore();
-    expect(lines).toHaveLength(3);
+    expect(log.lines).toHaveLength(3);
     expect(process.exitCode).toBe(1);
   });
 
   test("nothing to report leaves the step passing", () => {
     using _process = ownProcess();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
     report([]);
-    restore();
-    expect(lines).toEqual([]);
+    expect(log.lines).toEqual([]);
     expect(process.exitCode).toBe(0);
   });
 
   test("a notice says something without failing anything", () => {
     using _process = ownProcess();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
     notice("exempt from 'ci-call'");
-    restore();
-    expect(lines).toEqual(["::notice::exempt from 'ci-call'"]);
+    expect(log.lines).toEqual(["::notice::exempt from 'ci-call'"]);
     expect(process.exitCode).toBe(0);
   });
 });
@@ -125,7 +114,7 @@ describe("what publishing a verdict writes", () => {
   test("the log comes before the note, and the note before the errors", async () => {
     using _process = ownProcess();
     await using file = await summaryFile();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
     await publish(
       {
         ...nothing,
@@ -135,12 +124,11 @@ describe("what publishing a verdict writes", () => {
       },
       file.path,
     );
-    restore();
 
     // Joined, because what GitHub reads is the bytes on stdout rather than how
     // many calls wrote them: a blob printed whole and the same blob printed a
     // line at a time are the same log, and the order is what this is about.
-    expect(lines.join("\n")).toBe(
+    expect(log.lines.join("\n")).toBe(
       [
         "stryker said this",
         "and then this",
@@ -153,22 +141,20 @@ describe("what publishing a verdict writes", () => {
   test("a verdict with nothing to say writes nothing and fails nothing", async () => {
     using _process = ownProcess();
     await using file = await summaryFile();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
     await publish(nothing, file.path);
-    restore();
 
-    expect(lines).toEqual([]);
+    expect(log.lines).toEqual([]);
     expect(process.exitCode).toBe(0);
   });
 
   test("the table goes to the run summary rather than to the log", async () => {
     using _process = ownProcess();
     await using file = await summaryFile();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
     await publish({ ...nothing, table: "### Fuzz\n" }, file.path);
-    restore();
 
-    expect(lines).toEqual([]);
+    expect(log.lines).toEqual([]);
     expect(await Bun.file(file.path).text()).toBe("### Fuzz\n");
   });
 
@@ -177,10 +163,9 @@ describe("what publishing a verdict writes", () => {
   test("a second table joins the first rather than replacing it", async () => {
     using _process = ownProcess();
     await using file = await summaryFile();
-    const { restore } = captureLog();
+    using _log = capturedLog();
     await publish({ ...nothing, table: "### Fuzz\n" }, file.path);
     await publish({ ...nothing, table: "### Mutation lane\n" }, file.path);
-    restore();
 
     expect(await Bun.file(file.path).text()).toBe("### Fuzz\n### Mutation lane\n");
   });
@@ -197,7 +182,7 @@ describe("what publishing a verdict writes", () => {
     ["an empty path", ""],
   ])("a table with nowhere to go (%s) is refused rather than dropped", async (_, into) => {
     using _process = ownProcess();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
     // Awaited rather than left as a floating `.rejects` chain: a run that
     // finishes before the assertion resolves reports an unhandled rejection
     // instead of the case that was asked.
@@ -205,14 +190,13 @@ describe("what publishing a verdict writes", () => {
       { ...nothing, table: "### Fuzz\n", problems: [{ message: "the fuzzer failed" }] },
       into,
     ).catch((error: unknown) => error);
-    restore();
 
     expect(failure).toBeInstanceOf(Error);
     expect(String(failure)).toContain("named no step summary to put it in");
     // The half that matters more than the throw: the gate's own findings still
     // reached the log and still failed the step. Thrown first, they were the
     // annotations a run lost to a stack trace about a file path.
-    expect(lines).toEqual(["::error::the fuzzer failed"]);
+    expect(log.lines).toEqual(["::error::the fuzzer failed"]);
     expect(process.exitCode).toBe(1);
   });
 
@@ -222,11 +206,10 @@ describe("what publishing a verdict writes", () => {
   test("an empty note or log is written as the absence it is", async () => {
     using _process = ownProcess();
     await using file = await summaryFile();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
     await publish({ ...nothing, note: "", log: "" }, file.path);
-    restore();
 
-    expect(lines).toEqual([]);
+    expect(log.lines).toEqual([]);
   });
 
   // The run this step is about to fail is exactly the run whose measurement is
@@ -234,12 +217,11 @@ describe("what publishing a verdict writes", () => {
   test("the table is published for a run the step fails", async () => {
     using _process = ownProcess();
     await using file = await summaryFile();
-    const { restore } = captureLog();
+    using _log = capturedLog();
     await publish(
       { ...nothing, table: "### Fuzz\n", problems: [{ message: "half the requests failed" }] },
       file.path,
     );
-    restore();
 
     expect(await Bun.file(file.path).text()).toBe("### Fuzz\n");
     expect(process.exitCode).toBe(1);
@@ -430,12 +412,11 @@ describe("a message that is not the gate author's to trust", () => {
   // be rendered on the step at all.
   test("a newline in a message does not start a second command", () => {
     using _process = ownProcess();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
 
     report([{ message: "row differs: 'para one\n::add-mask::secret\npara two'" }]);
-    restore();
 
-    expect(lines).toEqual(["::error::row differs: 'para one%0A::add-mask::secret%0Apara two'"]);
+    expect(log.lines).toEqual(["::error::row differs: 'para one%0A::add-mask::secret%0Apara two'"]);
   });
 
   // The path is read off the repository being graded, so it is no more the gate
@@ -445,33 +426,30 @@ describe("a message that is not the gate author's to trust", () => {
   // one turns `file=` into a command the runner obeys.
   test("a newline in a path does not start a second command", () => {
     using _process = ownProcess();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
 
     report([{ file: "a\n::add-mask::secret\nb.ts", message: "safe" }]);
-    restore();
 
-    expect(lines).toEqual(["::error file=a%0A%3A%3Aadd-mask%3A%3Asecret%0Ab.ts::safe"]);
+    expect(log.lines).toEqual(["::error file=a%0A%3A%3Aadd-mask%3A%3Asecret%0Ab.ts::safe"]);
   });
 
   test("a comma in a path does not start a second property", () => {
     using _process = ownProcess();
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
 
     report([{ file: "a,line=9,col=1.ts", message: "safe" }]);
-    restore();
 
     // The `=` is left alone deliberately: a property is split on its FIRST `=`,
     // so a later one is part of the value. The comma is what ends the property.
-    expect(lines).toEqual(["::error file=a%2Cline=9%2Ccol=1.ts::safe"]);
+    expect(log.lines).toEqual(["::error file=a%2Cline=9%2Ccol=1.ts::safe"]);
   });
 
   test("a percent is escaped before what the escaping introduces", () => {
-    const { lines, restore } = captureLog();
+    using log = capturedLog();
 
     notice("coverage fell to 80% \r\nof the floor");
-    restore();
 
-    expect(lines).toEqual(["::notice::coverage fell to 80%25 %0D%0Aof the floor"]);
+    expect(log.lines).toEqual(["::notice::coverage fell to 80%25 %0D%0Aof the floor"]);
   });
 });
 

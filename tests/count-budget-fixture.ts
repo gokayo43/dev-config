@@ -137,6 +137,29 @@ function rows(page: number, detail: boolean): string {
 const ADD = `const add = () => document.body.append(document.createElement("div"));`;
 
 /**
+ * A page that registers a service worker, and says when that worker has sent a
+ * fetch of its own. A worker starts when the browser gets to it, which can be
+ * after its page went still, so a spec waits for the words inside its phase.
+ */
+function registering(worker: string): string {
+  return `<script>navigator.serviceWorker.onmessage = () => document.body.append("reached out");
+navigator.serviceWorker.register("${worker}");</script>`;
+}
+
+/** The service worker behind such a page, which fetches `url`. */
+function reaching(url: string): Response {
+  return new Response(
+    `self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => {
+  const answer = fetch("${url}");
+  event.waitUntil(answer.then((response) => response.text()));
+  event.waitUntil(self.clients.matchAll({ includeUncontrolled: true }).then((pages) => pages.forEach((page) => page.postMessage(""))));
+});`,
+    { headers: { "content-type": "text/javascript" } },
+  );
+}
+
+/**
  * The plain pages, none of them React. `other` is an origin the test does not
  * serve, which is what the origin rule is about.
  */
@@ -170,6 +193,18 @@ addEventListener("load", () => {
   };
   channel.port2.postMessage(null);
 });</script>`,
+      ),
+      // The budget's own rounds each ask for an idle callback. Asked to be late,
+      // the page moves on the third, when one round has found nothing moved.
+      "/late": html(
+        "",
+        `<script>${ADD}
+const idle = requestIdleCallback.bind(window);
+let rounds = 0;
+window.requestIdleCallback = (...asked) => {
+  if (++rounds === 3 && location.search.includes("late")) add();
+  return idle(...asked);
+};</script>`,
       ),
       // A click that mutates the document it is about to leave.
       "/leaving": html(
@@ -212,10 +247,7 @@ if (!matchMedia("(prefers-reduced-motion: reduce)").matches) requestAnimationFra
         `<script>new WebSocket("${other.replace(/^http/, "ws")}/").onmessage = (event) => document.body.append(event.data);</script>`,
       ),
       // A service worker whose own fetch reaches the other origin.
-      "/worker": html(
-        "",
-        `<script>navigator.serviceWorker.register("/sw.js").then(() => navigator.serviceWorker.ready).then(() => document.body.append("ready"));</script>`,
-      ),
+      "/worker": html("", registering("/sw.js")),
       // The list behind a page that turns React's DevTools hook off before React loads.
       "/hardened": html(
         "",
@@ -234,10 +266,7 @@ if (typeof hook === "object") {
 }</script><div id="root"></div><script type="module" src="${entry}"></script>`,
       ),
       // A service worker whose own fetch to the other origin outlives the load.
-      "/slow-worker": html(
-        "",
-        `<script>navigator.serviceWorker.register("/slow-sw.js").then(() => navigator.serviceWorker.ready).then(() => document.body.append("ready"));</script>`,
-      ),
+      "/slow-worker": html("", registering("/slow-sw.js")),
       // A fetch to the other origin the page gives up on after 20ms.
       "/impatient": html(
         "",
@@ -305,20 +334,8 @@ export async function serving(): Promise<Serving> {
       const json = { headers: { "content-type": "application/json" } };
       if (path === "/never") return await new Promise<Response>(() => {});
       if (path === "/ping" || path === "/keep") return new Response(null, { status: 204 });
-      if (path === "/sw.js") {
-        return new Response(
-          `self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) => event.waitUntil(fetch("${other.url.origin}/data").then((response) => response.text())));`,
-          { headers: { "content-type": "text/javascript" } },
-        );
-      }
-      if (path === "/slow-sw.js") {
-        return new Response(
-          `self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) => event.waitUntil(fetch("${other.url.origin}/slow").then((response) => response.text())));`,
-          { headers: { "content-type": "text/javascript" } },
-        );
-      }
+      if (path === "/sw.js") return reaching(`${other.url.origin}/data`);
+      if (path === "/slow-sw.js") return reaching(`${other.url.origin}/slow`);
       if (path === "/api/rows") {
         return new Response(
           rows(Number(url.searchParams.get("page")), url.searchParams.has("detail")),
@@ -397,18 +414,13 @@ function outcomeOf(result: ConfigObject): Outcome {
     : { status, ok, said };
 }
 
-/** How the fixture's Playwright config runs its tests. */
-export interface Config {
-  readonly workers: number;
-  /** Tests of one file in parallel, which is what puts two writers on one ceilings file. */
-  readonly fullyParallel?: boolean;
-}
+/** How many workers a fixture's tests are spread over, the tests of one file included: a core each on CI's machine. */
+export const WORKERS = 4;
 
 /** A fixture tree: the config, the specs, and this package installed beside them. */
 export async function fixture(
   origin: string,
   files: Readonly<Record<string, string>>,
-  config: Config,
 ): Promise<Fixture> {
   await using making = new AsyncDisposableStack();
   const { root } = making.use(
@@ -418,8 +430,8 @@ export async function fixture(
 export default defineConfig({
   testDir: ".",
   testMatch: "*.spec.ts",
-  workers: ${config.workers},
-  fullyParallel: ${config.fullyParallel === true},
+  workers: ${WORKERS},
+  fullyParallel: true,
   use: { baseURL: ${JSON.stringify(origin)}, viewport: { width: 800, height: 600 } },
 });
 `,

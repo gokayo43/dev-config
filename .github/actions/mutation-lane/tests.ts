@@ -7,6 +7,7 @@
  */
 import { join, isAbsolute, posix } from "node:path";
 
+import { must } from "../../../narrowing.ts";
 import {
   type ConfigObject,
   isObject,
@@ -83,6 +84,28 @@ export function testsNoted(tests: Tests): string {
 }
 
 /**
+ * The lines of the input, none for an empty one. The whole value is trimmed
+ * first, so the newline a YAML block scalar ends with is not read as a blank
+ * line of the repo's.
+ */
+function patternLines(value: string): string[] {
+  const written = value.trim();
+  return written === "" ? [] : written.split("\n").map((line) => line.trim());
+}
+
+function staysInside(pattern: string): boolean {
+  return !isAbsolute(pattern) && !pattern.split("/").includes("..");
+}
+
+/** The files each pattern of the input matches under `root`, of those that name something inside it. */
+export function matchedBy(root: string, value: string): Map<string, string[]> {
+  const scanned = patternLines(value).filter((line) => line !== "" && staysInside(line));
+  return new Map(
+    scanned.map((pattern) => [pattern, [...new Bun.Glob(pattern).scanSync({ cwd: root })]]),
+  );
+}
+
+/**
  * The tests a repo names, each as its normalised path from the working
  * directory. Normalised before anything is asked of it, because a pattern
  * written `./lib/*.test.ts` scans to `./lib/a.test.ts`, which no ignore pattern
@@ -92,24 +115,27 @@ export function testsNoted(tests: Tests): string {
  * run with nothing said: a pattern that names nothing, one that reaches outside
  * the project the sandbox copies, a blank line between patterns, and a file
  * `bun test` itself skips because `bunfig.toml` ignores its path.
+ *
+ * `matched` is what `matchedBy` answers for the same `value`.
  */
-export function testsFrom(root: string, value: string, bunfig: ConfigObject): Answer<Tests> {
-  // The whole value is trimmed first, so the newline a YAML block scalar ends
-  // with is not read as a blank line of the repo's.
-  const written = value.trim();
-  if (written === "") return { value: { kind: "walked" } };
+export function testsFrom(
+  value: string,
+  matched: ReadonlyMap<string, readonly string[]>,
+  bunfig: ConfigObject,
+): Answer<Tests> {
+  const written = patternLines(value);
+  if (written.length === 0) return { value: { kind: "walked" } };
 
   const problems: Problem[] = [];
   const files = new Set<string>();
-  for (const [index, line] of written.split("\n").entries()) {
-    const pattern = line.trim();
+  for (const [index, pattern] of written.entries()) {
     if (pattern === "") {
       problems.push({
         message: `delete the blank line ${index + 1} of ${TESTS_INPUT}, or write the pattern it was for: every line there is a pattern, one test file or more`,
       });
       continue;
     }
-    if (isAbsolute(pattern) || pattern.split("/").includes("..")) {
+    if (!staysInside(pattern)) {
       problems.push({
         message: `write ${TESTS_INPUT}'s \`${pattern}\` relative to the working directory and inside it: the run copies only that directory, so a test outside it never runs`,
       });
@@ -117,7 +143,7 @@ export function testsFrom(root: string, value: string, bunfig: ConfigObject): An
     }
     // `node_modules` is the one directory a `**` pattern would otherwise walk
     // into, and nothing under it is the repo's own test.
-    const found = [...new Bun.Glob(pattern).scanSync({ cwd: root })]
+    const found = must(matched.get(pattern))
       .map((file) => posix.normalize(file))
       .filter((file) => !file.split("/").includes("node_modules"));
     if (found.length === 0) {

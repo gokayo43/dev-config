@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { join } from "node:path";
 import { constantFrom, integer, nat, property, tuple } from "fast-check";
 
@@ -28,7 +28,7 @@ const FUZZ_MAIN = new URL("../.github/actions/db-gate/fuzz.main.ts", import.meta
 /**
  * The fuzzer, against an app that answers the way apps answer: one route that
  * falls over on an input nobody bounded, one that leaks its own stack, one that
- * stops answering, one that lies about its content type, and two that are
+ * stops answering, two that lie about their content type, and three that are
  * simply correct — including the one that matters most, the route that
  * *refuses* junk properly, since a fuzzer reporting a 400 reports every route
  * in every app and is switched off inside a week.
@@ -44,11 +44,13 @@ const CAREFUL: Route = { method: "POST", path: "/careful/:id" };
 const STRICT: Route = { method: "POST", path: "/strict/:id" };
 const TRACING: Route = { method: "GET", path: "/trace" };
 const LYING: Route = { method: "GET", path: "/lying-json" };
+const LYING_PROBLEM: Route = { method: "GET", path: "/lying-problem" };
+const EMPTY: Route = { method: "GET", path: "/empty" };
 
 /** The route that never answers, kept out of the cases that would only wait for it. */
 const HANGING: Route = { method: "GET", path: "/hang" };
 
-const ROUTES: readonly Route[] = [OK, CAREFUL, STRICT, TRACING, LYING];
+const ROUTES: readonly Route[] = [OK, CAREFUL, STRICT, TRACING, LYING, LYING_PROBLEM, EMPTY];
 
 /** A stack trace as a runtime writes one, which is what a handler leaks when it answers with its own error. */
 const TRACE = [
@@ -78,11 +80,16 @@ interface App extends Disposable {
  * The app, on a port nobody chose. Every route is deliberate: `/strict/:id` is
  * the handler that assumes its parameter parses and `/careful/:id` is the same
  * handler written properly, and the difference between what the fuzzer says
- * about the two is the whole of what it is for.
+ * about the two is the whole of what it is for. `asked` hears each path as its request
+ * arrives, for the case that ends its run on one.
  */
-function serving(): App {
+function serving(asked: (path: string, times: number) => void = () => {}): App {
   const hits = new Map<string, number>();
-  const took = (path: string): void => void hits.set(path, (hits.get(path) ?? 0) + 1);
+  const took = (path: string): void => {
+    const times = (hits.get(path) ?? 0) + 1;
+    hits.set(path, times);
+    asked(path, times);
+  };
   const received: Received[] = [];
   const WHOLE = /^[1-9]\d*$/u;
 
@@ -113,6 +120,20 @@ function serving(): App {
       if (first === "lying-json") {
         took(LYING.path);
         return new Response("<html>gateway timeout</html>", {
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (first === "lying-problem") {
+        took(LYING_PROBLEM.path);
+        return new Response("not a problem document", {
+          headers: { "content-type": "application/problem+json" },
+        });
+      }
+      if (first === "empty") {
+        took(EMPTY.path);
+        // What a framework that sets the type before the handler runs answers.
+        return new Response(null, {
+          status: 204,
           headers: { "content-type": "application/json" },
         });
       }
@@ -181,8 +202,8 @@ const UNTIL_STOPPED: Ending = { budgetMs: 80_000, boundMs: 20_000 };
  */
 const FOR_THE_BUDGET: Ending = { budgetMs: 900, boundMs: UNTIL_STOPPED.boundMs };
 
-/** A run with a route that never answers, which reaches its bound with the budget left for a round over the rest. */
-const UNTIL_THE_HANG: Ending = { budgetMs: FOR_THE_BUDGET.budgetMs, boundMs: 250 };
+/** A run with a route that never answers, whose case ends it by moving the clock past the budget. */
+const PAST_THE_HANG: Ending = { budgetMs: UNTIL_STOPPED.budgetMs, boundMs: 250 };
 
 async function fuzzing(
   app: App,
@@ -402,59 +423,38 @@ describe("the command a failure hands back", () => {
 });
 
 describe("what the fuzzer refuses", () => {
-  test("a handler that falls over on a parameter it did not bound", async () => {
-    using app = serving();
-    expect(against(await fuzzing(app, ROUTES, UNTIL_STOPPED), STRICT)).toContainEqual(
-      containing("answered 500"),
-    );
-  });
-
-  // The case that decides whether this gate is usable at all: junk refused with
-  // a 400 is the app working. A gate that graded any non-2xx would report every
-  // route of every app that validates.
-  test("but not the same handler written properly, which refuses the same junk", async () => {
+  // One run over every route, since each is judged on its own answers.
+  test("the routes that broke an invariant, and none of the correct ones", async () => {
     using app = serving();
     const result = await fuzzing(app, ROUTES, UNTIL_STOPPED);
-    expect(against(result, CAREFUL)).toEqual([]);
+
+    expect(against(result, STRICT)).toContainEqual(containing("answered 500"));
+    expect(against(result, TRACING)).toContainEqual(containing("no stack trace in the body"));
+    expect(against(result, LYING)).toContainEqual(containing("not JSON"));
+    // Kills a match on `application/json` alone, which reads no problem document.
+    expect(against(result, LYING_PROBLEM)).toContainEqual(containing("not JSON"));
+
     expect(against(result, OK)).toEqual([]);
-  });
-
-  test("a handler that answers with its own stack trace", async () => {
-    using app = serving();
-    expect(against(await fuzzing(app, ROUTES, UNTIL_STOPPED), TRACING)).toContainEqual(
-      containing("no stack trace in the body"),
-    );
-  });
-
-  // The other half of that invariant, and the one that decides whether the gate
-  // is usable: `/careful` refuses junk with a 400 whose body says
-  // `Error: … package.json`. Read as a leak, that is every correct API failing
-  // on every request — which is what the `Error:`-beside-a-filename heuristic
-  // did before a frame line was required.
-  test("but not a correct refusal that names an error type and a file", async () => {
-    using app = serving();
-    expect(against(await fuzzing(app, ROUTES, UNTIL_STOPPED), CAREFUL)).toEqual([]);
-  });
-
-  test("a route that says JSON and sends something else", async () => {
-    using app = serving();
-    expect(against(await fuzzing(app, ROUTES, UNTIL_STOPPED), LYING)).toContainEqual(
-      containing("not JSON"),
-    );
-  });
-
-  test("a route that stops answering at all", async () => {
-    using app = serving();
-    const hung = await fuzzing(app, [HANGING, ...ROUTES], UNTIL_THE_HANG);
-    expect(against(hung, HANGING)).toContainEqual(containing("nothing arrived within"));
+    // The case that decides whether this gate is usable at all: junk refused
+    // with a 400 is the app working. A gate that graded any non-2xx would report
+    // every route of every app that validates, and so would one that read
+    // `Error: … package.json` in a refusal as a leaked trace.
+    expect(against(result, CAREFUL)).toEqual([]);
+    // Kills a parse of every body that claims JSON: a 204 has none to parse.
+    expect(against(result, EMPTY)).toEqual([]);
   });
 
   // Round-robin, and this is what it buys: a route that eats the budget cannot
   // keep the routes after it in the table from being fuzzed at all. Route by
-  // route, everything below `/hang` here would never be reached.
-  test("and a route that eats the budget does not starve the rest", async () => {
-    using app = serving();
-    await fuzzing(app, [HANGING, ...ROUTES], UNTIL_THE_HANG);
+  // route, everything below `/hang` here would never be reached: the budget is
+  // over as soon as `/hang` is asked a second time.
+  test("a route that stops answering at all, without starving the rest", async () => {
+    using _ = { [Symbol.dispose]: () => void setSystemTime() };
+    using app = serving((path, times) => {
+      if (path === HANGING.path && times === 2) setSystemTime(Date.now() + PAST_THE_HANG.budgetMs);
+    });
+    const hung = await fuzzing(app, [HANGING, ...ROUTES], PAST_THE_HANG);
+    expect(against(hung, HANGING)).toContainEqual(containing("nothing arrived within"));
     const hits = app.hits();
     for (const { path } of ROUTES) expect(hits.get(path) ?? 0).toBeGreaterThan(0);
   });
@@ -471,30 +471,27 @@ describe("what the fuzzer refuses", () => {
   // What is kept and what is printed are two numbers on purpose. An app broken
   // everywhere produces thousands: annotating all of them reports nothing
   // readable, and keeping only what is annotated would answer "how bad is it"
-  // with the size of the cap — which is what the artifact said before, while
-  // three surfaces called it every failure.
-  test("keeps every failure it found and prints the first twenty-five", async () => {
-    using app = serving();
-    const result = await fuzzing(app, [STRICT], UNTIL_STOPPED);
-    expect(result.failures.length).toBeGreaterThan(25);
-    const { problems } = fuzzVerdict(result);
-    expect(problems.filter(({ message }) => message.includes("replay it with:"))).toHaveLength(25);
-    expect(problems.map(({ message }) => message)).toContainEqual(
-      containing(`${result.failures.length} requests broke an invariant`),
-    );
-  });
-
-  // And it stops rather than spending ten nightly minutes collecting copies of
-  // one bug — which at four thousand requests a second is also gigabytes of
-  // them held on the way to the artifact. The run says it stopped, so the
-  // number is never read as "and no more than these".
-  test("and stops once an app has failed enough to have been answered", async () => {
+  // with the size of the cap. And the run stops rather than spending ten nightly
+  // minutes collecting copies of one bug, which at four thousand requests a
+  // second is also gigabytes of them held on the way to the artifact. It says it
+  // stopped, so the number is never read as "and no more than these".
+  test("a route that always fails, which stops the run and prints its first twenty-five", async () => {
     using app = serving();
     const result = await fuzzing(app, [STRICT], UNTIL_STOPPED);
     expect(result.stopped).toBe(true);
-    expect(fuzzVerdict(result).problems.map(({ message }) => message)).toContainEqual(
-      containing(`stopped at ${result.failures.length} failures`),
+    expect(result.failures.length).toBeGreaterThan(25);
+    const messages = fuzzVerdict(result).problems.map(({ message }) => message);
+    expect(messages.filter((message) => message.includes("replay it with:"))).toHaveLength(25);
+    expect(messages).toContainEqual(
+      containing(`${result.failures.length} requests broke an invariant`),
     );
+    expect(messages).toContainEqual(containing(`stopped at ${result.failures.length} failures`));
+
+    const [first] = result.failures;
+    expect(first?.curl).toContain("-X POST");
+    expect(first?.status).toBe(500);
+    expect(first?.body).toContain("something went wrong");
+    expect(messages[0]).toContain(first?.curl ?? "");
   });
 
   // A route a repo declared destructive, credentialed or outbound is not one to
@@ -534,16 +531,6 @@ describe("what the fuzzer refuses", () => {
     expect(result.requests).toBe(0);
     expect(result.routes).toBe(0);
     expect(fuzzVerdict(result).problems).toEqual([]);
-  });
-
-  test("a failure carries the command that sends it again", async () => {
-    using app = serving();
-    const result = await fuzzing(app, [STRICT], UNTIL_STOPPED);
-    const [first] = result.failures;
-    expect(first?.curl).toContain("-X POST");
-    expect(first?.status).toBe(500);
-    expect(first?.body).toContain("something went wrong");
-    expect(fuzzVerdict(result).problems[0]?.message).toContain(first?.curl ?? "");
   });
 });
 

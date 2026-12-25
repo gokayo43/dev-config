@@ -85,6 +85,16 @@ describe("never passes what it could not judge", () => {
     ["a base there is not", CLEAN, ["--base", "gone"], "the base gone names no commit"],
     ["no default branch", CLEAN, [], "no default branch to hold what is listed against"],
     ["an option there is not", CLEAN, ["--bose", "HEAD"], "usage: test-kinds"],
+    // Each asks for times and leaves out the word: run as the other check, it
+    // would pass with no time read.
+    ...[["--kind", "rule"], ["lane.xml"], ["--all"], ["--", "true"]].map(
+      (words): [string, Tree, string[], string] => [
+        `${words.join(" ")} without --times`,
+        CLEAN,
+        ["--base", "HEAD", ...words],
+        "go with --times",
+      ],
+    ),
   ])("%s", async (_, tree, args, says) => {
     await using repo = await history(tree);
     const { said, status } = await ran([...SOURCE, ...args], repo.root);
@@ -106,10 +116,14 @@ describe("never passes what it could not judge", () => {
 });
 
 describe("--times", () => {
-  const at = async (seconds: number, args: readonly string[]): Promise<Ran> => {
+  const at = async (
+    seconds: number,
+    args: readonly string[],
+    file = "tests/parts/price.test.ts",
+  ): Promise<Ran> => {
     await using repo = await history({
       ...CLEAN,
-      "lane.xml": `<testsuites name="bun test"><testsuite name="tests/parts/price.test.ts" time="${seconds}"/></testsuites>`,
+      "lane.xml": `<testsuites name="bun test"><testsuite name="${file}" time="${seconds}"/></testsuites>`,
     });
     return await ran([...SOURCE, "--times", ...args], repo.root);
   };
@@ -124,6 +138,15 @@ describe("--times", () => {
     expect(said).toEndWith(
       "::notice::test-kinds refuses 1, over the times of 1 of 1 new rule test\n",
     );
+    expect(status).toBe(1);
+  });
+
+  test("--all refuses a new test no report holds, which passes without it", async () => {
+    const lane = ["--kind", "rule", "lane.xml"];
+    const old = "tests/unit/cars.test.ts";
+    expect((await at(0.2, lane, old)).status).toBe(0);
+    const { said, status } = await at(0.2, [...lane, "--all"], old);
+    expect(said).toContain("This rule test is in none of the reports");
     expect(status).toBe(1);
   });
 

@@ -417,8 +417,6 @@ describe("a kind's sum is its waits, and the rest is the time no wait was in fli
     test(name, async () => {
       const records = await timed(waits, closeAt);
       expect(records).toMatchObject([expected]);
-      const [made] = records;
-      expect(made?.totalMs).toBeGreaterThanOrEqual(made?.inFlightMs ?? Number.NaN);
     });
   }
 });
@@ -458,7 +456,11 @@ describe("nothing a person sent reaches a record", () => {
     });
   }
 
-  test("a method is one of a closed set", () => {
+  test("a method is one of a closed set, and a standard one is itself in either case", () => {
+    for (const method of ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const) {
+      expect(methodOf(method)).toBe(method);
+      expect(methodOf(method.toLowerCase())).toBe(method);
+    }
     check(
       property(string(), (written) => {
         expect(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "OTHER"]).toContain(

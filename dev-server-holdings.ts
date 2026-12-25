@@ -29,8 +29,7 @@ import { docker as runDocker, dockerAnswer, DockerUnreachable } from "./docker.t
 import { hasCode, messageOf } from "./errors.ts";
 import { alive, type Holder, ours, procStat, type ProcStat } from "./file-lock.ts";
 
-/** How long a child is given after SIGTERM, and its group after SIGKILL, before the stop is refused. */
-const STOP_TIMEOUT_MS = 10_000;
+/** How long a group is given after SIGKILL before the stop is refused. */
 const KILL_TIMEOUT_MS = 2_000;
 
 export interface Container {
@@ -201,17 +200,18 @@ async function postgresAnswers(port: number): Promise<boolean> {
 /**
  * Retires a boot: ends its child's group, removes its container, and forgets
  * its record. The caller proves the container its own before calling, so a
- * refusal comes before anything is signalled. Answers whether the child was
- * alive.
+ * refusal comes before anything is signalled. A child that has not ended
+ * `graceMs` after SIGTERM is killed. Answers whether the child was alive.
  */
 export async function retire(
   files: Files,
   boot: Boot | null,
   container: Container | null,
   id: string,
+  graceMs = 10_000,
 ): Promise<boolean> {
   const child = boot?.child ?? null;
-  const wasAlive = child === null ? false : await endChild(child, files.record, id);
+  const wasAlive = child === null ? false : await endChild(child, files.record, id, graceMs);
   if (container !== null) await removeContainer(container);
   await forget(files);
   return wasAlive;
@@ -241,7 +241,12 @@ function signalGroup(pid: number, signal: "SIGTERM" | "SIGKILL"): void {
  * dead child's leftovers get no grace. Once the leader is reaped nothing proves
  * that any more, and what outlived it is left alone.
  */
-async function endChild(child: Holder, record: string, boot: string): Promise<boolean> {
+async function endChild(
+  child: Holder,
+  record: string,
+  boot: string,
+  graceMs: number,
+): Promise<boolean> {
   const found = await ours(child, boot);
   if (found?.alive === true) {
     // Every child this tool starts is a session leader, because `setsid` made
@@ -254,7 +259,7 @@ async function endChild(child: Holder, record: string, boot: string): Promise<bo
       );
     }
     signalGroup(child.pid, "SIGTERM");
-    const deadline = Date.now() + STOP_TIMEOUT_MS;
+    const deadline = Date.now() + graceMs;
     while (Date.now() < deadline && (await alive(child, boot))) await Bun.sleep(POLL_MS);
   }
   if ((await ours(child, boot))?.group === child.pid) await endGroup(child.pid);

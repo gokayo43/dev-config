@@ -35,6 +35,7 @@ import { LANES } from "./request-timing-start-app/src/lanes.ts";
 import { builtStartFixture } from "./request-timing-start-build.ts";
 import { scratchPostgres } from "./request-timing-postgres.ts";
 import { startServer } from "./request-timing-start-server.ts";
+import { setting } from "./setting.ts";
 
 type Built = Awaited<ReturnType<typeof builtStartFixture>>;
 type Database = Awaited<ReturnType<typeof scratchPostgres>>;
@@ -76,9 +77,11 @@ beforeAll(async () => {
   setup.databases.push(timedDatabase);
   const bareDatabase = await scratchPostgres();
   setup.databases.push(bareDatabase);
-  // Read once, by the bundle, as it loads.
-  process.env["FIXTURE_DATABASE_URL"] = timedDatabase.url;
-  setup.on = await startServer(setup.built.server);
+  {
+    // Read once, by the bundle, as it loads.
+    using _ = setting("FIXTURE_DATABASE_URL", timedDatabase.url);
+    setup.on = await startServer(setup.built.server);
+  }
   setup.off = await servedOff(setup.built.server, bareDatabase.url);
 });
 

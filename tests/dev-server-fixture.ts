@@ -282,8 +282,6 @@ export interface Scratch extends AsyncDisposable {
     cwd: string,
     ...args: readonly string[]
   ): Promise<Run>;
-  /** Two of them at once, started as close together as this can arrange. */
-  devServerRace(cwd: string, ...args: readonly string[]): Promise<[Run, Run]>;
   /**
    * The same, run under a parent that adopts the server it leaves running and
    * reaps nothing it adopted until disposed of: a server that dies meanwhile
@@ -312,9 +310,8 @@ export interface Scratch extends AsyncDisposable {
 
 /**
  * A record, refusing anything that is not one. The shipped decoder does the
- * narrowing rather than a copy of it: what it accepts is itself under test — a
- * case plants a record with pid 0, pid 1 and an impossible port and requires
- * each to be reported as junk — and every field the writer puts in is asserted
+ * narrowing rather than a copy of it: what it accepts is itself under test, in
+ * `dev-server-derive.test.ts`, and every field the writer puts in is asserted
  * by value in the record-shape case, so neither half is graded by itself.
  */
 function read(value: unknown): Boot {
@@ -515,11 +512,6 @@ export async function scratchRepo(shape: Shape): Promise<Scratch> {
       const run = await invoke(cwd, args, extra);
       await remember();
       return run;
-    },
-    async devServerRace(cwd: string, ...args: readonly string[]): Promise<[Run, Run]> {
-      const both = await Promise.all([invoke(cwd, args), invoke(cwd, args)]);
-      await remember();
-      return both;
     },
     async devServerUnreaped(
       cwd: string,

@@ -20,6 +20,7 @@ import { duplicateCode, normalised } from "../.github/actions/duplicate-code/dup
 import { suppressionHygiene } from "../.github/actions/suppression-hygiene/suppression-hygiene.ts";
 import { check } from "../property.ts";
 import { containing } from "./matchers.ts";
+import { setting } from "./setting.ts";
 import { git, history, owning, scratch, type Tree } from "./tree.ts";
 
 // ---------------------------------------------------------------------------
@@ -427,6 +428,20 @@ describe("the duplicate-code gate", () => {
     );
   });
 
+  // Both copies are the branch's, so each is found from both ends and reported
+  // from the first. The wrong implementation reads the directive at that end.
+  test("of two new copies, a directive on the second keeps the pair", async () => {
+    const reasoned = withFirstLine(
+      block("rate", 15),
+      " // duplicate-code-allow -- the fixture mirrors the wire format",
+    );
+    const copies = { "src/a.ts": block("rate", 15), "src/b.ts": reasoned };
+    const verdict = await gate([BASE, { ...BASE, ...copies }]);
+
+    expect(verdict.problems).toEqual([]);
+    expect(verdict.note).toEqual(containing("1 clone kept by directive"));
+  });
+
   // The shape every other directive here takes: a comment on its own line,
   // which normalising removes, so it sits on no line of the run. The wrong
   // implementations read only the run's first line, which refuses this, or
@@ -613,10 +628,7 @@ async function globalGitConfig(text: string): Promise<{ readonly file: string } 
   await using making = new AsyncDisposableStack();
   const file = join(making.use(await scratch()).root, "gitconfig");
   await Bun.write(file, text);
-  process.env["GIT_CONFIG_GLOBAL"] = file;
-  making.defer(() => {
-    delete process.env["GIT_CONFIG_GLOBAL"];
-  });
+  making.use(setting("GIT_CONFIG_GLOBAL", file));
   return owning(making, { file });
 }
 

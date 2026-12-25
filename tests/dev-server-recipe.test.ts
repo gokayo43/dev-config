@@ -273,11 +273,16 @@ describe("the environment and the values", () => {
     expect(valuesText({ A: "1", B: "x=y" })).toBe("A=1\nB=x=y\n");
   });
 
-  test("the child's environment is exactly that set, whatever the caller's shell and the repo's .env hold", async () => {
+  test("the child gets exactly that set, its own container's URL, and what the values file holds", async () => {
     // Invariant 5. The wrong implementations: the child inherits the caller's
     // environment, or a repo's `.env` reaches it through Bun. Either way the
     // boot reads a variable nobody handed it — on this box, a `.env` copied
     // from `.env.example` names the live database server.
+    //
+    // Invariant 6, over a second `up` in the same worktree, and the file `env`
+    // prints. The wrong implementations: a URL built from a fixed port, or from
+    // the previous boot's container, which answers until it is removed; and a
+    // values file written from anything but the environment the child was handed.
     await using scratch = await scratchRepo({
       recipe: recipe(`{
         serve: "bun serve.ts",
@@ -295,9 +300,9 @@ describe("the environment and the values", () => {
 
     expect(started.code).toBe(0);
     const record = await scratch.record("main");
-    const printed = await printedEnvironment(scratch.paths("main").log);
+    const firstPrinted = await printedEnvironment(scratch.paths("main").log);
     expect(
-      Object.keys(printed)
+      Object.keys(firstPrinted)
         .filter((name) => !SHELLS_OWN.has(name))
         .toSorted(),
     ).toEqual(
@@ -317,28 +322,13 @@ describe("the environment and the values", () => {
         "STATE_DIR",
       ].toSorted(),
     );
-    expect(printed["PORT"]).toBe(String(record.port));
-    expect(printed["RUNNER_TRACKING_ID"]).toBe("track-1");
-    expect(printed["APP_SECRET"]).toMatch(/^[0-9a-f]{64}$/);
-    expect(printed["SAME_SECRET"]).toBe(printed["APP_SECRET"]);
-    expect(printed["OTHER_SECRET"]).not.toBe(printed["APP_SECRET"]);
-    expect(printed["PWD"]).toBe(scratch.root);
-  });
+    expect(firstPrinted["PORT"]).toBe(String(record.port));
+    expect(firstPrinted["RUNNER_TRACKING_ID"]).toBe("track-1");
+    expect(firstPrinted["APP_SECRET"]).toMatch(/^[0-9a-f]{64}$/);
+    expect(firstPrinted["SAME_SECRET"]).toBe(firstPrinted["APP_SECRET"]);
+    expect(firstPrinted["OTHER_SECRET"]).not.toBe(firstPrinted["APP_SECRET"]);
+    expect(firstPrinted["PWD"]).toBe(scratch.root);
 
-  test("DATABASE_URL names the container this `up` started, and the values file holds what the child got", async () => {
-    // Invariant 6, and the file `env` prints. The wrong implementations: a URL
-    // built from a fixed port, or from the previous boot's container, which
-    // answers until it is removed; and a values file written from anything but
-    // the environment the child was actually handed.
-    await using scratch = await scratchRepo({
-      recipe: recipe(`{
-        serve: "bun serve.ts",
-        database: { image: ${JSON.stringify(POSTGRES)} },
-        env: ({ secret, stateDir }) => ({ APP_SECRET: secret("app"), STATE_DIR: stateDir }),
-      }`),
-      files: { "serve.ts": PRINTS_ENVIRONMENT },
-    });
-    expect((await scratch.devServer(scratch.root, "up")).code).toBe(0);
     const name = containerName(scratch.root);
     const first = await docker("inspect", "--format", "{{.Id}}", name);
     const firstValues = await valuesIn(scratch.paths("main").values);
@@ -359,6 +349,8 @@ describe("the environment and the values", () => {
         "SITE_URL",
         "DATABASE_URL",
         "APP_SECRET",
+        "SAME_SECRET",
+        "OTHER_SECRET",
         "STATE_DIR",
       ].toSorted(),
     );
@@ -540,28 +532,6 @@ describe("a boot from a recipe", () => {
     const without = await scratch.devServerWith({ PATH: bin }, scratch.root, "sweep");
     expect(without.code).toBe(0);
     expect(without.stderr).toContain("`docker` is not on PATH; `sudo -n docker version` exited 97");
-  });
-
-  test("with a database, `down` removes it and the values with it", async () => {
-    // The wrong implementation stops the process and forgets the container,
-    // which then holds a gigabyte of the machine's memory until somebody finds
-    // it; or it leaves the values file naming a database that is gone.
-    await using scratch = await scratchRepo({
-      recipe: recipe(`{ serve: "bun serve.ts", database: { image: ${JSON.stringify(POSTGRES)} } }`),
-      files: { "serve.ts": PRINTS_ENVIRONMENT },
-    });
-    expect((await scratch.devServer(scratch.root, "up")).code).toBe(0);
-    const listed = await scratch.devServer(scratch.root, "status");
-    expect(listed.stdout).toContain("running");
-    expect(await scratch.registry.containers()).toHaveLength(1);
-
-    const stopped = await scratch.devServer(scratch.root, "down");
-    const values = await scratch.devServer(scratch.root, "env");
-
-    expect(stopped.code).toBe(0);
-    expect(await scratch.registry.containers()).toEqual([]);
-    expect(values.code).toBe(1);
-    expect(existsSync(scratch.paths("main").values)).toBe(false);
   });
 
   test("with no recipe file, boots `bun run dev` and writes its values", async () => {

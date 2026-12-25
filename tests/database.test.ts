@@ -14,6 +14,7 @@ import {
   textColumn,
 } from "../.github/actions/db-gate/database.ts";
 
+import { capturedLog } from "./captured-log.ts";
 import { SERVER } from "./postgres.ts";
 
 describe("a database beside the one the caller declared", () => {
@@ -254,19 +255,9 @@ describe("giving up the database a gate built", () => {
     return server;
   }
 
-  /* oxlint-disable eslint/no-console -- these do not log: they swap stdout's sink out and back, which is how a case reads what the gate wrote to it */
-  /** Captures what a case writes to stdout, and puts stdout back. */
-  function logged(): { lines: string[]; restore: () => void } {
-    const lines: string[] = [];
-    const wrote = console.log;
-    console.log = (line: unknown) => void lines.push(String(line));
-    return { lines, restore: () => void (console.log = wrote) };
-  }
-  /* oxlint-enable eslint/no-console */
-
   test("a drop that cannot run does not become the error the run reports", async () => {
     const server = await unusable();
-    const captured = logged();
+    using log = capturedLog();
 
     // The shape the gates use it in. `boom` is the failure the author has to
     // read; a `finally` that throws would replace it with one about cleanup.
@@ -280,21 +271,19 @@ describe("giving up the database a gate built", () => {
       () => "no error at all",
       (thrown: unknown) => (thrown instanceof Error ? thrown.message : String(thrown)),
     );
-    captured.restore();
 
     expect(surfaced).toBe("boom: the migration that would not apply");
-    expect(captured.lines.length).toBe(1);
-    expect(captured.lines[0]).toContain("::notice::could not drop backfill_0123456789abcdef");
+    expect(log.lines.length).toBe(1);
+    expect(log.lines[0]).toContain("::notice::could not drop backfill_0123456789abcdef");
   });
 
   test("the database it could not drop is named as reclaimed, not lost", async () => {
     const server = await unusable();
-    const captured = logged();
+    using log = capturedLog();
 
     await discard(server, "upgrade_path_fedcba9876543210");
-    captured.restore();
 
-    expect(captured.lines.join("\n")).toContain(
+    expect(log.lines.join("\n")).toContain(
       "drops it by the same derived name before it creates one",
     );
   });

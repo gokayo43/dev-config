@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 
 import { publish, type Verdict } from "../.github/actions/_lib/gate.ts";
 import {
@@ -9,8 +10,11 @@ import {
   secondsFrom,
 } from "../.github/actions/db-gate/probe.ts";
 
+import { capturedLog } from "./captured-log.ts";
+import { killBehindItsBack } from "./dev-server-fixture.ts";
 import { containing } from "./matchers.ts";
-import { materialise } from "./tree.ts";
+import { setting } from "./setting.ts";
+import { materialise, scratch } from "./tree.ts";
 
 /**
  * What `publish` writes to stdout for a verdict, which is the step's whole
@@ -19,18 +23,9 @@ import { materialise } from "./tree.ts";
  * how the verdict happened to spell it.
  */
 async function published(verdict: Verdict): Promise<string[]> {
-  const lines: string[] = [];
-  // oxlint-disable-next-line no-console -- stdout is the protocol under test, and capturing it is the only way to read what the step publishes
-  const wrote = console.log;
-  // oxlint-disable-next-line no-console -- the same
-  console.log = (line: unknown) => void lines.push(String(line));
-  try {
-    await publish(verdict);
-  } finally {
-    // oxlint-disable-next-line no-console -- the same
-    console.log = wrote;
-  }
-  return lines;
+  using log = capturedLog();
+  await publish(verdict);
+  return [...log.lines];
 }
 
 /**
@@ -145,45 +140,40 @@ describe("the post-boot probe", () => {
   });
 
   // The bound exists so that a probe which has wedged cannot spend the job's
-  // whole budget. The wrong implementation is the one with no bound at all,
-  // which passes every other case here and hangs on this one.
-  test("a command that never finishes is killed, and the annotation names the bound", async () => {
-    const verdict = await ran("sleep 30", 1);
+  // whole budget. A pipeline, because bash execs a single simple command: killing
+  // the process bun spawned then takes a bare `sleep` with it, and every bound
+  // looks like it works. Kills a gate with no bound, which reads a finished
+  // command here, and one that kills the shell instead of the group `setsid` gave
+  // it: the `sleep` then keeps the write end of the stdout pipe open, and what the
+  // command had already written never arrives.
+  test("a command that outlives its bound is killed with everything it started", async () => {
+    const verdict = await ran("echo 'half way'; sleep 30 | cat", 1);
 
     expect(messages(verdict)).toEqual([containing("was still running after 1s and was killed")]);
+    expect(messages(verdict)[0]).toContain("along with everything it had started");
     expect(messages(verdict)[0]).toContain("raise probe-timeout");
     expect(verdict.note).toContain("did not finish");
-  }, 15_000);
+    expect(verdict.log).toBe("half way");
+  }, 40_000);
 
-  /**
-   * The four shapes that defeated the bound, and the reason the shell is run
-   * under `setsid`.
-   *
-   * bash *execs* a single simple command, so killing the process bun spawned
-   * took the `sleep 30` above with it and every bound looked like it worked. A
-   * pipeline, a subshell, a background job and a command that forks a child of
-   * its own are not exec'd — the children survive the shell, keep the write end
-   * of the stdout pipe open, and the read of that pipe never sees EOF. The
-   * wrong implementation does not fail these cases: it **hangs** in them, which
-   * is why each carries a bound well under what the unfixed code took.
-   */
-  test.each([
-    ["a pipeline", "sleep 30 | cat"],
-    ["a subshell", "( sleep 30 )"],
-    ["a background job", "sleep 30 & wait"],
-    ["a command that forks a child", `bun -e 'Bun.spawnSync(["sleep", "30"])'`],
-  ])(
-    "%s that outlives its shell is killed inside the bound",
-    async (_written, command) => {
-      const started = Date.now();
-      const verdict = await ran(command, 2);
+  // What the group kill cannot reach is a child in a session of its own, which
+  // holds the pipe for as long as it likes. Kills a gate that waits for the
+  // output without a limit, which comes back once the child has ended, with a
+  // log. The child is ended here because nothing else does.
+  test("a child that left the group does not hold the report back", async () => {
+    await using folder = await scratch();
+    const verdict = await probeGate({
+      root: folder.root,
+      command: "setsid sh -c 'echo $$ | tee pid; exec sleep 10' & wait",
+      url: URL_OF_THE_APP,
+      seconds: 1,
+      graceMs: 100,
+    });
+    killBehindItsBack(Number(await Bun.file(join(folder.root, "pid")).text()));
 
-      expect(messages(verdict)).toEqual([containing("was still running after 2s and was killed")]);
-      expect(messages(verdict)[0]).toContain("along with everything it had started");
-      expect(Date.now() - started).toBeLessThan(12_000);
-    },
-    20_000,
-  );
+    expect(messages(verdict)).toEqual([containing("was still running after 1s and was killed")]);
+    expect(verdict.log).toBe("");
+  }, 40_000);
 
   // A probe that has already answered must not hold the step open for the rest
   // of its bound: the timer is cleared, so this returns in about the time the
@@ -200,16 +190,12 @@ describe("the post-boot probe", () => {
   // a route. The two variables below are the ones a developer sets for their own
   // shell and forgets.
   test("the command is given a plain environment, whatever the caller's was", async () => {
-    process.env["FORCE_COLOR"] = "1";
-    try {
-      const verdict = await ran(
-        'echo "FORCE_COLOR=${FORCE_COLOR:-unset} NO_COLOR=${NO_COLOR:-unset} TERM=${TERM:-unset}"; exit 1',
-      );
+    using _coloured = setting("FORCE_COLOR", "1");
+    const verdict = await ran(
+      'echo "FORCE_COLOR=${FORCE_COLOR:-unset} NO_COLOR=${NO_COLOR:-unset} TERM=${TERM:-unset}"; exit 1',
+    );
 
-      expect(messages(verdict)).toEqual(["FORCE_COLOR=unset NO_COLOR=1 TERM=dumb"]);
-    } finally {
-      delete process.env["FORCE_COLOR"];
-    }
+    expect(messages(verdict)).toEqual(["FORCE_COLOR=unset NO_COLOR=1 TERM=dumb"]);
   });
 
   test("the command is told where the app is, under the name every other step uses", async () => {

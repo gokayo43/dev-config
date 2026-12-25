@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   type Arbitrary,
   array,
@@ -21,6 +21,7 @@ import { verdict } from "../.github/actions/mutation-lane/report.ts";
 import type { Tests } from "../.github/actions/mutation-lane/tests.ts";
 import { must } from "../narrowing.ts";
 import { check } from "../property.ts";
+import { containing } from "./matchers.ts";
 
 /**
  * Small pools, so that two mutants differing in exactly one field are common.
@@ -276,4 +277,227 @@ test("the findings are listed by file, first line, last line, mutator, replaceme
       );
     }),
   );
+});
+
+/** One file the branch changed, which wrote its lines 5 and 6 and no other. */
+const FILE = "src/domain/pricing.ts";
+const CHANGED = new Map([[FILE, new Set([5, 6])]]);
+
+/** A mutant on one line, unless its span says two. */
+function on(from: number, status: string, more: Partial<Mutant> = {}): Mutant {
+  const mutatorName = "ArithmeticOperator";
+  return {
+    rank: 0,
+    from,
+    span: 0,
+    mutatorName,
+    replacement: "a - b",
+    status,
+    static: false,
+    ...more,
+  };
+}
+
+const AT_LOAD = { static: true };
+
+/** The verdict on a walked run's report of `FILE`. */
+function judged(
+  mutants: readonly Mutant[],
+  { bound, changed = CHANGED }: { bound?: number; changed?: typeof CHANGED } = {},
+): Verdict {
+  const report = text([{ name: FILE, rank: 0, mutants, wrote: [] }]);
+  return verdict(report, changed, bound, { kind: "walked" }, "what Stryker wrote");
+}
+
+/** The value of each row of the summary's table, by the row's name. */
+function measured({ table = "" }: Verdict): Record<string, string> {
+  return Object.fromEntries(
+    [...table.matchAll(/^\| ([^|]+) \| ([^|]+) \|$/gmu)].map((row) => [must(row[1]), must(row[2])]),
+  );
+}
+
+const SAID = "`a - b` (ArithmeticOperator)";
+const SURVIVED = `write the case that fails on ${SAID} at line 5: this branch wrote that line and the suite passes either way`;
+const UNREACHED = `write the test that reaches line 6: this branch wrote it and nothing runs it, so ${SAID} in its place goes unnoticed`;
+const DISABLED = `write the test for line 5 or drop the \`Stryker disable\` above it: this branch wrote that line, and a disabled ${SAID} counts as one nothing caught rather than leaving the score`;
+
+describe("the verdict on a report", () => {
+  test.each<[string, Mutant[], string, string[], Record<string, string>]>([
+    [
+      "holds the branch to what its own lines left undetected",
+      [on(5, "Killed"), on(5, "Survived"), on(6, "NoCoverage")],
+      "mutation score 33.3%",
+      [SURVIVED, UNREACHED],
+      { Caught: "1", Undetected: "2", "Undetected on this branch's own lines": "2" },
+    ],
+    [
+      "counts what another's lines left undetected, and does not fail the branch for it",
+      [on(5, "Killed"), on(1, "Survived"), on(9, "NoCoverage")],
+      "mutation score 33.3%",
+      [],
+      { Undetected: "2", "Undetected on this branch's own lines": "0" },
+    ],
+    // A block around a changed line belongs to whoever wrote the block. Kills
+    // reading "own" as any line in common.
+    [
+      "leaves a mutant that spans a line the branch did not write to its author",
+      [on(4, "NoCoverage", { span: 1 }), on(5, "Killed", { span: 1 })],
+      "mutation score 50.0%",
+      [],
+      { Undetected: "1", "Undetected on this branch's own lines": "0" },
+    ],
+    // `Ignored` leaves both sides of the ratio, so a branch that disabled its
+    // own untested line scored higher than one that only wrote it.
+    [
+      "counts a disabled mutant on the branch's own line as one nothing caught",
+      [on(1, "Killed"), on(5, "Ignored")],
+      "mutation score 50.0%",
+      [DISABLED],
+      { Undetected: "1" },
+    ],
+    [
+      "leaves out what was disabled elsewhere, and what would not compile",
+      [on(1, "Killed"), on(1, "Ignored"), on(5, "CompileError")],
+      "mutation score 100.0%",
+      [],
+      { Caught: "1", Undetected: "0", "Not graded": "0" },
+    ],
+    // The exemption, and the whole of it: a mutant that ends the run as a file
+    // loads leaves no test anyone could write.
+    [
+      "leaves out and counts a mutant that ended the run on import",
+      [on(5, "Killed"), on(5, "RuntimeError", AT_LOAD), on(6, "Pending", AT_LOAD)],
+      "mutation score 100.0%",
+      [],
+      { "Not graded": "2" },
+    ],
+    [
+      "holds the branch to a survivor that runs on import",
+      [on(5, "Survived", AT_LOAD)],
+      "mutation score 0.0%",
+      [SURVIVED],
+      { "Not graded": "0" },
+    ],
+    [
+      "says how much of what was caught a clock caught",
+      [on(5, "Killed"), on(5, "Timeout")],
+      "mutation score 100.0%",
+      [],
+      { Caught: "2", "Caught by timing out": "1" },
+    ],
+  ])("%s", (_, mutants, score, messages, rows) => {
+    const said = judged(mutants);
+
+    expect(said.problems).toEqual(messages.map((message) => ({ file: FILE, message })));
+    expect(said.note).toBe(
+      `${score} over 1 changed domain file${mutants.some(({ status }) => status === "Timeout") ? ", 1 of the 2 caught by timing out" : ""}`,
+    );
+    expect(measured(said)).toMatchObject(rows);
+  });
+
+  test.each<[string, number, string[]]>([
+    [
+      "under the floor is refused with the score",
+      0.51,
+      [
+        "kill the mutants listed in the run summary: 50.0% of the mutants in 1 changed domain file were caught, under the 51.0% floor this repo declares",
+      ],
+    ],
+    ["at the floor passes", 0.5, []],
+  ])("a score %s", (_, bound, messages) => {
+    const said = judged([on(1, "Killed"), on(1, "Survived")], { bound });
+
+    expect(said.problems).toEqual(messages.map((message) => ({ message })));
+    expect(measured(said)["Floor"]).toBe(`${(bound * 100).toFixed(1)}%`);
+  });
+
+  // The count is the change, not the report: Stryker lists only files it found
+  // something to mutate in.
+  test("counts a changed file the run found nothing to mutate in", () => {
+    const changed = new Map([...CHANGED, ["src/domain/kind.ts", new Set([1])]]);
+    expect(judged([on(5, "Killed")], { changed }).note).toBe(
+      "mutation score 100.0% over 2 changed domain files",
+    );
+  });
+
+  // A report that scored nothing says which of two facts it is: said "no
+  // mutants" of a file whose mutants are all disabled, the reader goes to write
+  // tests for it.
+  test.each<[string, Mutant[], string]>([
+    ["no mutants", [], "1 changed domain file held no mutants"],
+    [
+      "none that counts",
+      [on(1, "Ignored"), on(5, "RuntimeError", AT_LOAD)],
+      "no mutant in 1 changed domain file counted toward a score: 1 not graded, 2 outside the ratio",
+    ],
+  ])("passes a report that holds %s, and publishes no score", (_, mutants, note) => {
+    expect(judged(mutants, { bound: 1 })).toEqual({ note, problems: [] });
+  });
+
+  // The summary is markdown, and a replacement is repo source: every template
+  // literal in the tree carries the backticks a code span is delimited by.
+  test("a replacement carrying backticks cannot end the span it is shown in", () => {
+    const { table } = judged([on(5, "Survived", { replacement: "cents - `x`.length" })]);
+    expect(table).toEqual(containing("→ ``cents - `x`.length`` (Survived)"));
+  });
+
+  // A score over the mutants that did get a verdict is a claim about a run that
+  // did not happen. Kills a lane that publishes it and passes, wherever the
+  // ungraded mutant sits and however good the rest looks.
+  test.each<[string, Mutant[], string]>([
+    ["one errored on the branch's own line", [on(5, "RuntimeError")], "1 mutant in 1 file"],
+    ["one errored on another's line", [on(1, "RuntimeError")], "1 mutant in 1 file"],
+    ["one was never run", [on(5, "Pending")], "1 mutant in 1 file"],
+    [
+      "one sits among those that end a run on import",
+      [on(5, "RuntimeError", AT_LOAD), on(6, "RuntimeError"), on(6, "Pending")],
+      "2 mutants in 1 file",
+    ],
+  ])("a run that graded only part of its mutants never passes: %s", (_, ungraded, count) => {
+    expect(judged([on(5, "Killed"), ...ungraded])).toEqual({
+      note: "part of the run over 1 changed domain file was never graded",
+      log: "what Stryker wrote",
+      problems: [
+        { message: containing(`read the run output above: ${count} came back with no verdict`) },
+      ],
+    });
+  });
+
+  // Each is a hole the score would otherwise be computed around.
+  test.each<[string, unknown, string]>([
+    ["with no files", { schemaVersion: "2" }, "the mutation report has no files object"],
+    [
+      "with a file that lists no mutants",
+      { files: { [FILE]: {} } },
+      `the mutation report's ${FILE} has no mutants array`,
+    ],
+    [
+      "with a mutant that is no object",
+      { files: { [FILE]: { mutants: [null] } } },
+      `the mutation report's ${FILE} lists null among its mutants`,
+    ],
+    [
+      "with a status its schema does not name",
+      JSON.parse(text([{ name: FILE, rank: 0, mutants: [on(5, "Skipped")], wrote: [] }])),
+      `a mutant in ${FILE} carries`,
+    ],
+    [
+      "with a mutant that has no last line",
+      {
+        files: {
+          [FILE]: { mutants: [{ status: "Killed", location: { start: { line: 5, column: 1 } } }] },
+        },
+      },
+      `a mutant in ${FILE} has no location.end.line`,
+    ],
+    [
+      "naming a file the lane never asked for",
+      JSON.parse(text([{ name: "src/other.ts", rank: 0, mutants: [on(5, "Killed")], wrote: [] }])),
+      "the mutation report names src/other.ts, which is not a file the lane asked it to mutate",
+    ],
+  ])("a report %s is refused rather than scored", (_, report, says) => {
+    expect(() =>
+      verdict(JSON.stringify(report), CHANGED, undefined, { kind: "walked" }, "log"),
+    ).toThrow(says);
+  });
 });

@@ -114,10 +114,10 @@ async function ran(
 }
 
 /**
- * A `bun` that answers `install` by recording what it was handed and doing
- * nothing, and that is the real one for every other call — the action runs the
- * host-key reader through it too, and faking that would leave the wiring
- * between the two untested.
+ * A `bun` that answers `install` by recording what it was handed and ending with
+ * the status the case gives it, and that is the real one for every other call —
+ * the action runs the host-key reader through it too, and faking that would
+ * leave the wiring between the two untested.
  */
 const BUN_SHIM = `#!/bin/sh
 if [ "$1" = "install" ]; then
@@ -126,7 +126,7 @@ if [ "$1" = "install" ]; then
     cp "$RUNNER_TEMP/git-ssh-key" "$RECORD/key"
     stat -c %a "$RUNNER_TEMP/git-ssh-key" > "$RECORD/key-mode"
   fi
-  exit 0
+  exit "$INSTALL_STATUS"
 fi
 exec "$REAL_BUN" "$@"
 `;
@@ -155,7 +155,7 @@ type Secret = "a real key" | "whitespace" | "none";
  * a server of the fixture's own where `api.github.com` goes, and a scratch
  * `RUNNER_TEMP` where the runner's is.
  */
-async function installed(secret: Secret, published: Meta = META): Promise<Install> {
+async function installed(secret: Secret, installStatus = 0): Promise<Install> {
   await using making = new AsyncDisposableStack();
   const { root: directory } = making.use(await scratch());
   const recordDirectory = join(directory, "record");
@@ -168,7 +168,7 @@ async function installed(secret: Secret, published: Meta = META): Promise<Instal
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch: () => Response.json(published),
+    fetch: () => Response.json(META),
   });
   making.defer(async () => await server.stop(true));
 
@@ -191,6 +191,7 @@ async function installed(secret: Secret, published: Meta = META): Promise<Instal
       PATH: `${bin}:${process.env["PATH"] ?? ""}`,
       REAL_BUN: process.execPath,
       RECORD: recordDirectory,
+      INSTALL_STATUS: String(installStatus),
       RUNNER_TEMP: runnerTemp,
       GITHUB_ACTION_PATH: ACTION_DIRECTORY,
       GIT_SSH_KEY: keys[secret],
@@ -346,6 +347,11 @@ describe("the action, run", () => {
     await using passed = await installed("a real key");
     expect(passed.status).toBe(0);
     expect(await passed.keyRemains()).toBe(false);
+
+    await using failed = await installed("a real key", 3);
+    expect(failed.status).toBe(3);
+    expect(failed.keyAtInstall).toBeDefined();
+    expect(await failed.keyRemains()).toBe(false);
 
     await using refused = await installed("whitespace");
     expect(refused.status).not.toBe(0);

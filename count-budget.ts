@@ -15,7 +15,6 @@ import type {
 
 import {
   always,
-  command,
   COUNTS,
   type Count,
   type Counts,
@@ -24,8 +23,8 @@ import {
   fileIn,
   isWhole,
   type Json,
-  lowered,
-  MODE,
+  modeIn,
+  verdict,
   type Where,
   withEntry,
 } from "./count-ceilings.ts";
@@ -522,10 +521,6 @@ async function ceilingsAt(path: string): Promise<Json> {
   return fileIn(text, path);
 }
 
-function handEdited(where: Where): string {
-  return `count budget refused «${where.key}»: its ceilings in ${where.ceilings} were edited by hand, because their seal no longer matches the ceilings the command accepted. The command lowers a ceiling; a person raises one only as { "ceiling": <new>, "was": <the ceiling the command accepted>, "reason": "<why the page does more>" }, and then runs ${command(where)} to seal it. Put the numbers back as git has them and make the change in that form.`;
-}
-
 const LOCK_PATIENCE_MS = 10_000;
 
 /**
@@ -544,46 +539,22 @@ async function rewrite(path: string, file: Json): Promise<void> {
   await rename(staged, path);
 }
 
-function writing(): boolean {
-  const asked = (process.env[MODE] ?? "").trim();
-  if (asked === "") return false;
-  if (asked !== "write") {
-    throw new Error(
-      `${MODE} is ${JSON.stringify(asked)}, and the one value it takes is "write", which writes and lowers each test's ceilings instead of checking them; unset it, or leave it blank, to check`,
-    );
-  }
-  if ((process.env["CI"] ?? "") !== "") {
-    throw new Error(
-      `${MODE}=write is refused under CI: the command lowers a file a person commits, a CI workspace throws it away, and a write skips the two checks CI is there for, a count below its ceiling and a file measured on another browser build. Run it on your own machine and commit the file.`,
-    );
-  }
-  return true;
-}
+const MODE = modeIn(process.env);
 
-const WRITING = writing();
-
-/** What the test's run owes, decided once it has finished: problems to fail it with, if any. */
-async function verdict(
+/** Holds what a finished test measured to its entry in the file, and answers what to fail it with, if anything. */
+async function settled(
   measured: ReadonlyMap<string, Counts>,
   running: string,
   path: string,
   where: Where,
 ): Promise<string[]> {
-  await using held = WRITING ? await lock(`${path}.lock`, LOCK_PATIENCE_MS) : null;
+  await using held = MODE === "write" ? await lock(`${path}.lock`, LOCK_PATIENCE_MS) : null;
   void held;
   const file = await ceilingsAt(path);
   const stored = entryIn(file, where.key, `${where.ceilings} › ${JSON.stringify(where.key)}`);
-  if (stored?.kind === "hand edited") return [handEdited(where)];
-  const { entry, changes } = lowered(stored, measured, running);
-  if (!WRITING) {
-    // Counts measured on another browser build say nothing about this one.
-    const browser = changes.filter((change) => change.kind === "browser");
-    return (browser.length > 0 ? browser : changes).map((change) => described(change, where));
-  }
-  await rewrite(path, withEntry(file, where.key, entry));
-  return changes
-    .filter((change) => change.kind === "above")
-    .map((change) => described(change, where));
+  const { problems, kept } = verdict(stored, measured, running, MODE);
+  if (kept !== undefined) await rewrite(path, withEntry(file, where.key, kept));
+  return problems.map((problem) => described(problem, where));
 }
 
 /**
@@ -661,7 +632,7 @@ export const test: TestType<
       spec: relative(process.cwd(), testInfo.file),
       ceilings: relative(process.cwd(), ceilingsFor(testInfo.file)),
     };
-    const problems = await verdict(
+    const problems = await settled(
       measured,
       `${browserName} ${browser.version()}`,
       ceilingsFor(testInfo.file),
