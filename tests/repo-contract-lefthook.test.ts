@@ -14,24 +14,53 @@ describe("the git hooks a repo declares", () => {
   // config declaring every hook it asks for while reading none of them.
   test("the jobs form is read, groups and all, which kills a gate reading only the commands map", async () => {
     const jobs =
-      "pre-commit:\n  jobs:\n    - name: staged\n      group:\n        jobs:\n          - run: gitleaks git --staged --redact --no-banner .\n";
+      "pre-commit:\n  jobs:\n    - name: staged\n      group:\n        jobs:\n          - run: bunx --no-install staged-secrets\n";
     expect(await contract({ ...CLEAN, "lefthook.yml": jobs })).toEqual([]);
   });
 
   test("a jobs-form pre-commit that runs the wrong thing is refused, which kills a gate that reads a declared hook as a satisfied one", async () => {
     const wrong = "pre-commit:\n  jobs:\n    - run: echo hi\n";
     expect(await contract({ ...CLEAN, "lefthook.yml": wrong })).toEqual([
-      containing("gitleaks git --staged"),
+      containing("staged-secrets"),
     ]);
   });
 
-  test("the commit hook has to scan the index, and no push hook is asked for, which kills a gate still requiring one", async () => {
-    expect(
-      await contract({
-        ...CLEAN,
-        "lefthook.yml": "pre-commit:\n  commands:\n    secrets:\n      run: gitleaks git .\n",
-      }),
-    ).toEqual([containing("gitleaks git --staged")]);
+  test.each([
+    ["bunx --no-install staged-secrets"],
+    ["npx --no-install staged-secrets"],
+    ["./secret-scan.sh"],
+  ])("a commit hook that runs `%s` passes", async (run) => {
+    const hooks = `pre-commit:\n  commands:\n    secrets:\n      run: ${run}\n`;
+    expect(await contract({ ...CLEAN, "lefthook.yml": hooks })).toEqual([]);
+  });
+
+  // The likeliest wrong gate looks for the command's name in the line and reads
+  // nothing beside it, which each of these but the first two satisfies.
+  test.each([
+    ["gitleaks alone", "commands:\n    secrets:\n      run: gitleaks git --staged ."],
+    ["gitleaks over history", "commands:\n    secrets:\n      run: gitleaks git ."],
+    ["its name", "commands:\n    secrets:\n      run: echo staged-secrets"],
+    [
+      "it, whatever it says",
+      "commands:\n    secrets:\n      run: bunx --no-install staged-secrets || true",
+    ],
+    [
+      "it, skipped",
+      "commands:\n    secrets:\n      skip: true\n      run: bunx --no-install staged-secrets",
+    ],
+    [
+      "it, for some files",
+      'jobs:\n    - glob: "*.ts"\n      run: bunx --no-install staged-secrets',
+    ],
+    [
+      "it, in a skipped group",
+      "jobs:\n    - skip: true\n      group:\n        jobs:\n          - run: bunx --no-install staged-secrets",
+    ],
+    ["it, in a skipped hook", "skip: true\n  jobs:\n    - run: bunx --no-install staged-secrets"],
+  ])("a commit hook that runs %s is refused", async (_, hook) => {
+    expect(await contract({ ...CLEAN, "lefthook.yml": `pre-commit:\n  ${hook}\n` })).toEqual([
+      containing("staged-secrets"),
+    ]);
   });
 
   // The chain runs once, on the state that lands, at landing or in CI, so a

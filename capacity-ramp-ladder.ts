@@ -27,19 +27,20 @@ const DEFAULTS = {
   "max-p95": "1s",
 };
 
-/**
- * How long a request the shipped script sends has to answer before k6 records
- * it as getting no answer, which is k6's own default grace at the end of a step.
- */
-const REQUEST_TIMEOUT_MS = 30_000;
+/** How long a run waits for an answer: never a flag, so every result was measured under the same two. */
+export interface Waits {
+  /** How long a request the shipped script sends has to answer before k6 records it as getting no answer. */
+  readonly requestTimeoutMs: number;
+  /**
+   * How long k6 lets a step's last iterations run past its hold before it cuts
+   * them off. Longer than the request timeout, so k6 has recorded every request
+   * the shipped script sent, answered or not, before it cuts anything off.
+   */
+  readonly graceMs: number;
+}
 
-/**
- * How long k6 lets a step's last iterations run past its hold before it cuts
- * them off. Five seconds over the shipped script's request timeout, so k6 has
- * recorded every request that script sent, answered or not, before it cuts
- * anything off.
- */
-const GRACE_MS = REQUEST_TIMEOUT_MS + 5_000;
+/** The timeout is k6's own default grace at the end of a step. */
+const WAITS: Waits = { requestTimeoutMs: 30_000, graceMs: 35_000 };
 
 export const USAGE = `capacity-ramp --health <url> [--path </path>]... [--script <k6 script>]
               [--start-users ${DEFAULTS["start-users"]}] [--max-users ${DEFAULTS["max-users"]}] [--hold ${DEFAULTS.hold}]
@@ -72,6 +73,7 @@ export interface Plan {
   readonly steps: readonly [number, ...number[]];
   readonly holdMs: number;
   readonly bounds: Bounds;
+  readonly waits: Waits;
 }
 
 function wholeNumber(flag: string, value: string): number {
@@ -176,6 +178,7 @@ export function planFrom(args: readonly string[], cwd: string): Plan {
       failed: share("max-failed", values["max-failed"]),
       p95Ms: durationMs("max-p95", values["max-p95"]),
     },
+    waits: WAITS,
   };
 }
 
@@ -249,7 +252,7 @@ function p95(durations: number[]): number {
 }
 
 /** One path's requests in one step: the durations, and how many of them failed. */
-interface Tally {
+export interface Tally {
   readonly method: string;
   readonly name: string;
   readonly ms: number[];
@@ -257,7 +260,7 @@ interface Tally {
 }
 
 /** What one step's output comes to, before the bounds judge it. */
-interface Tallied {
+export interface Tallied {
   readonly paths: Map<string, Tally>;
   /** Failed requests by status. */
   readonly failures: Record<string, number>;
@@ -343,17 +346,21 @@ async function talliedIn(jsonGz: string): Promise<Tallied> {
   return tallied;
 }
 
-/** What one step's requests come to, judged against the bounds; `null` when it sent none. */
-function stepFrom(
+/**
+ * What one step's requests come to, judged against the bounds; `null` when it
+ * sent none. A step on a bound holds, and one past it breaks.
+ */
+export function stepFrom(
   users: number,
   { paths, failures, started, ended }: Tallied,
   bounds: Bounds,
+  graceMs: number,
 ): StepMeasured | null {
   const tallies = [...paths.values()];
   const cutOff = started - ended;
   const durations = [
     ...tallies.flatMap((tally) => tally.ms),
-    ...Array<number>(cutOff).fill(GRACE_MS),
+    ...Array<number>(cutOff).fill(graceMs),
   ];
   if (durations.length === 0) return null;
   const failed =
@@ -382,6 +389,27 @@ function stepFrom(
   };
 }
 
+/** Where a climb stands: the step to run next, or nothing once the run is decided, and what it has come to. */
+export interface Climb {
+  readonly next: number | null;
+  /** The last step held, or nothing when the first step broke. */
+  readonly held: number | null;
+  /** The step that broke, or nothing while every step held. */
+  readonly broke: { readonly users: number; readonly bounds: readonly Bound[] } | null;
+}
+
+/** The climb after the steps run so far: it goes on until one breaks or there are none left. */
+export function climbAfter(
+  steps: readonly number[],
+  run: readonly Pick<StepMeasured, "users" | "broke">[],
+): Climb {
+  const held = run.findLast((step) => step.broke.length === 0)?.users ?? null;
+  const broken = run.find((step) => step.broke.length > 0);
+  return broken === undefined
+    ? { next: steps[run.length] ?? null, held, broke: null }
+    : { next: null, held, broke: { users: broken.users, bounds: broken.broke } };
+}
+
 export interface Previous {
   /** The result file, relative to the repository root. */
   readonly file: string;
@@ -392,10 +420,8 @@ export interface Result {
   readonly tool: typeof TOOL;
   readonly startedAt: string;
   readonly measurement: Measurement;
-  /** The last step held, or nothing when the first step broke. */
-  readonly held: number | null;
-  /** The step that broke, or nothing when every step held. */
-  readonly broke: { readonly users: number; readonly bounds: readonly Bound[] } | null;
+  readonly held: Climb["held"];
+  readonly broke: Climb["broke"];
   /** Every step run, the last of them the one that decided the run. */
   readonly steps: readonly [StepMeasured, ...StepMeasured[]];
   readonly previous: Previous | null;
@@ -414,6 +440,86 @@ export interface Machine {
 /** The run was stopped, which ends it without a measurement however far it got. */
 function unlessStopped(signal: AbortSignal, when: string): void {
   if (signal.aborted) throw new Unmeasured(`the run was stopped ${when}`);
+}
+
+/** The last lines a child wrote to stderr, kept as they arrive: a failing target makes k6 warn once per request. */
+async function tailOf(stream: ReadableStream<Uint8Array>, keep: number): Promise<string[]> {
+  const kept: string[] = [];
+  const decoder = new TextDecoder();
+  let partial = "";
+  for await (const chunk of stream) {
+    const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
+    partial = lines.pop() ?? "";
+    kept.push(...lines);
+    kept.splice(0, Math.max(0, kept.length - keep));
+  }
+  return [...kept, partial].filter((line) => line !== "").slice(-keep);
+}
+
+/** Kills a process group, which is gone already where the stop comes as its last process ends. */
+function killGroup(leader: number): void {
+  try {
+    process.kill(-leader, "SIGKILL");
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error;
+  }
+}
+
+interface Ended {
+  readonly out: string;
+  /** The last lines of stderr. */
+  readonly said: string;
+  readonly code: number;
+}
+
+/**
+ * Runs a child to its end, or to the stop of the run, which kills it and
+ * throws `Unmeasured`. Every child of the ramp starts here, where the stop is
+ * read, the child started and the listener added with nothing awaited between
+ * them: a stop that came while the caller awaited something would otherwise
+ * never reach the child, since an abort is announced once.
+ *
+ * `withItsOwn` puts the child in a process group and kills the whole of it, for
+ * a child that starts others. A group of its own does not get the hangup of a
+ * closed terminal, so a child that loads the target never has one.
+ */
+async function runChild(
+  command: readonly string[],
+  {
+    signal,
+    when,
+    withItsOwn = false,
+    ...how
+  }: {
+    readonly signal: AbortSignal;
+    /** What the stop's message says the run was doing. */
+    readonly when: string;
+    readonly withItsOwn?: boolean;
+    readonly cwd?: string;
+    readonly env: Readonly<Record<string, string | undefined>>;
+  },
+): Promise<Ended> {
+  unlessStopped(signal, when);
+  const child = Bun.spawn([...command], {
+    ...how,
+    env: { ...how.env },
+    detached: withItsOwn,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const stop = (): void => {
+    if (withItsOwn) killGroup(child.pid);
+    else child.kill("SIGKILL");
+  };
+  signal.addEventListener("abort", stop);
+  const [out, tail, code] = await Promise.all([
+    new Response(child.stdout).text(),
+    tailOf(child.stderr, 20),
+    child.exited,
+  ]);
+  signal.removeEventListener("abort", stop);
+  unlessStopped(signal, when);
+  return { out, said: tail.join("\n"), code };
 }
 
 const K6_LOADER = join(import.meta.dir, ".github/actions/_lib/k6.sh");
@@ -447,7 +553,7 @@ export async function pinnedK6(
 ): Promise<{ k6: string; version: string }> {
   const home = k6HomeIn(env);
   await mkdir(home, { recursive: true });
-  const loader = Bun.spawn(
+  const { out, said, code } = await runChild(
     [
       "bash",
       "-c",
@@ -456,24 +562,16 @@ export async function pinnedK6(
       K6_LOADER,
       home,
     ],
-    { env: { ...env }, stdout: "pipe", stderr: "pipe" },
+    {
+      env,
+      signal,
+      when: "while the pinned k6 was being fetched, before the first step",
+      withItsOwn: true,
+    },
   );
-  const stop = (): void => {
-    loader.kill();
-  };
-  signal.addEventListener("abort", stop);
-  const [out, err, code] = await Promise.all([
-    new Response(loader.stdout).text(),
-    new Response(loader.stderr).text(),
-    loader.exited,
-  ]);
-  signal.removeEventListener("abort", stop);
-  unlessStopped(signal, "while the pinned k6 was being fetched, before the first step");
   const [k6 = "", version = ""] = out.trim().split("\n");
   if (code !== 0 || k6 === "") {
-    throw new Unmeasured(
-      `fetching the pinned k6 failed, its loader exiting ${code}:\n${err.trim()}`,
-    );
+    throw new Unmeasured(`fetching the pinned k6 failed, its loader exiting ${code}:\n${said}`);
   }
   return { k6, version };
 }
@@ -481,20 +579,28 @@ export async function pinnedK6(
 /** The script options that set steps of their own, which would make two owners of the ladder. */
 const STEP_OPTIONS = ["vus", "duration", "iterations", "stages", "scenarios"];
 
+/**
+ * k6 answers a script that imports an extension it does not carry by fetching
+ * another k6 and running that one as its child: not the k6 pinned here, and one
+ * that goes on loading the target when the k6 that started it is killed.
+ */
+const PINNED_ONLY = { K6_AUTO_EXTENSION_RESOLUTION: "false" };
+
 /** The options a repo's script sets that only the ladder may set, by name, as `k6 inspect` reads them. */
 async function stepOptionsIn(
   k6: string,
   script: string,
   named: string,
   cwd: string,
+  signal: AbortSignal,
 ): Promise<string[]> {
-  const inspect = Bun.spawn([k6, "inspect", script], { cwd, stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([
-    new Response(inspect.stdout).text(),
-    new Response(inspect.stderr).text(),
-    inspect.exited,
-  ]);
-  if (code !== 0) throw new WrongArguments(`k6 cannot read --script ${named}:\n${err.trim()}`);
+  const { out, said, code } = await runChild([k6, "inspect", script], {
+    cwd,
+    env: { ...process.env, ...PINNED_ONLY },
+    signal,
+    when: "while the script was read, before the first step",
+  });
+  if (code !== 0) throw new WrongArguments(`k6 cannot read --script ${named}:\n${said}`);
   const options = fieldsOf(JSON.parse(out));
   if (options === undefined) {
     throw new Error(`k6 inspect answered something other than an object of options: ${out}`);
@@ -510,12 +616,12 @@ const SHIPPED_SCRIPT = join(import.meta.dir, "capacity-ramp.js");
  * start of each iteration. The counter is how a step knows what k6 cut off,
  * since an iteration cut off is never counted among those that ended.
  */
-function stepScript(script: string, users: number, holdMs: number): string {
+function stepScript(script: string, users: number, holdMs: number, graceMs: number): string {
   const scenario = {
     executor: "constant-vus",
     vus: users,
     duration: `${holdMs}ms`,
-    gracefulStop: `${GRACE_MS}ms`,
+    gracefulStop: `${graceMs}ms`,
   };
   return [
     'import { Counter } from "k6/metrics";',
@@ -531,20 +637,6 @@ function stepScript(script: string, users: number, holdMs: number): string {
   ].join("\n");
 }
 
-/** The last lines k6 wrote to stderr, kept as they arrive: a failing target makes it warn once per request. */
-async function tailOf(stream: ReadableStream<Uint8Array>, keep: number): Promise<string[]> {
-  const kept: string[] = [];
-  const decoder = new TextDecoder();
-  let partial = "";
-  for await (const chunk of stream) {
-    const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
-    partial = lines.pop() ?? "";
-    kept.push(...lines);
-    kept.splice(0, Math.max(0, kept.length - keep));
-  }
-  return [...kept, partial].filter((line) => line !== "").slice(-keep);
-}
-
 async function runStep(
   plan: Plan,
   users: number,
@@ -553,9 +645,12 @@ async function runStep(
   scratch: string,
 ): Promise<StepMeasured> {
   const script = join(scratch, `${users}.js`);
-  await writeFile(script, stepScript(plan.script ?? SHIPPED_SCRIPT, users, plan.holdMs));
+  await writeFile(
+    script,
+    stepScript(plan.script ?? SHIPPED_SCRIPT, users, plan.holdMs, plan.waits.graceMs),
+  );
   const output = join(scratch, `${users}.json.gz`);
-  const k6 = Bun.spawn(
+  const { said, code } = await runChild(
     [
       machine.k6,
       "run",
@@ -571,28 +666,19 @@ async function runStep(
       cwd,
       env: {
         ...process.env,
+        ...PINNED_ONLY,
         HEALTH_URL: plan.health,
         CAPACITY_PATH: plan.paths.join("\n"),
-        CAPACITY_TIMEOUT: `${REQUEST_TIMEOUT_MS}ms`,
+        CAPACITY_TIMEOUT: `${plan.waits.requestTimeoutMs}ms`,
       },
-      stdout: "ignore",
-      stderr: "pipe",
+      signal: machine.signal,
+      when: `during the step of ${users} users, before it finished`,
     },
   );
-  const stop = (): void => {
-    k6.kill("SIGKILL");
-  };
-  machine.signal.addEventListener("abort", stop);
-  const [tail, code] = await Promise.all([tailOf(k6.stderr, 20), k6.exited]);
-  machine.signal.removeEventListener("abort", stop);
-
-  unlessStopped(machine.signal, `during the step of ${users} users, before it finished`);
   if (code !== 0) {
-    throw new Unmeasured(
-      `k6 exited ${code} during the step of ${users} users:\n${tail.join("\n")}`,
-    );
+    throw new Unmeasured(`k6 exited ${code} during the step of ${users} users:\n${said}`);
   }
-  const step = stepFrom(users, await talliedIn(output), plan.bounds);
+  const step = stepFrom(users, await talliedIn(output), plan.bounds, plan.waits.graceMs);
   if (step === null) {
     throw new Unmeasured(
       `k6 recorded no request in the step of ${users} users: the script sent none`,
@@ -609,10 +695,10 @@ function announced(plan: Plan, root: string): string {
     plan.script === null
       ? [plan.health, ...plan.paths.map((path) => `${origin}${path}`)].join(", ")
       : `${relative(root, plan.script)}, with HEALTH_URL=${plan.health}${plan.paths.length === 0 ? "" : ` and CAPACITY_PATH=${plan.paths.join(" ")}`}`;
-  const longest = (plan.steps.length * (plan.holdMs + GRACE_MS)) / 1000;
+  const longest = (plan.steps.length * (plan.holdMs + plan.waits.graceMs)) / 1000;
   return [
     `capacity-ramp: about to hit ${what}`,
-    `  ${plan.steps.join(", ")} simultaneous users, each step held ${plan.holdMs / 1000}s and given up to ${GRACE_MS / 1000}s more for the requests still running: up to ${longest}s of load, stopping at the first step past ${percent(plan.bounds.failed)} failed requests or a p95 of ${plan.bounds.p95Ms} ms`,
+    `  ${plan.steps.join(", ")} simultaneous users, each step held ${plan.holdMs / 1000}s and given up to ${plan.waits.graceMs / 1000}s more for the requests still running: up to ${longest}s of load, stopping at the first step past ${percent(plan.bounds.failed)} failed requests or a p95 of ${plan.bounds.p95Ms} ms`,
   ].join("\n");
 }
 
@@ -694,8 +780,7 @@ function stampOf(iso: string): string {
 export async function ramp(plan: Plan, machine: Machine, root: string): Promise<Result> {
   if (plan.script !== null) {
     const named = relative(root, plan.script);
-    const owned = await stepOptionsIn(machine.k6, plan.script, named, root);
-    unlessStopped(machine.signal, "while the script was read, before the first step");
+    const owned = await stepOptionsIn(machine.k6, plan.script, named, root, machine.signal);
     if (owned.length > 0) {
       throw new WrongArguments(
         `--script ${named} sets ${owned.join(", ")}, and the steps are this command's: remove ${owned.length === 1 ? "it" : "them"} from the script's options`,
@@ -719,25 +804,14 @@ export async function ramp(plan: Plan, machine: Machine, root: string): Promise<
       machine.log(`    ${verdictOf(step)}`);
       return step;
     };
-    const [first, ...more] = plan.steps;
-    let last = await measured(first, 1);
-    let held: number | null = null;
-    const steps: [StepMeasured, ...StepMeasured[]] = [last];
-    for (const users of more) {
-      if (last.broke.length > 0) break;
-      held = last.users;
-      last = await measured(users, steps.length + 1);
-      steps.push(last);
+    const steps: [StepMeasured, ...StepMeasured[]] = [await measured(plan.steps[0], 1)];
+    let climb = climbAfter(plan.steps, steps);
+    while (climb.next !== null) {
+      steps.push(await measured(climb.next, steps.length + 1));
+      climb = climbAfter(plan.steps, steps);
     }
-    return {
-      tool: TOOL,
-      startedAt,
-      measurement,
-      held: last.broke.length === 0 ? last.users : held,
-      broke: last.broke.length === 0 ? null : { users: last.users, bounds: last.broke },
-      steps,
-      previous,
-    };
+    const { held, broke } = climb;
+    return { tool: TOOL, startedAt, measurement, held, broke, steps, previous };
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

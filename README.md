@@ -119,7 +119,7 @@ and `narrowing` is one import:
 import { must, nth, only, rejectionOf } from "@gokayo43/dev-config/narrowing";
 ```
 
-Seven root modules are **commands** a repo runs rather than imports: installing
+Nine root modules are **commands** a repo runs rather than imports: installing
 this package puts each in `node_modules/.bin`, so `bun run <command>` reaches it
 with no script of the repo's own. `architecture` needs one, since the map at the
 root has its name.
@@ -129,9 +129,11 @@ root has its name.
 | `architecture`          | what the architecture gate refuses, and the list of exceptions it still accepts                  | [docs/gates/architecture.md](docs/gates/architecture.md)           |
 | `bun-tools`             | lint, format and type findings, from one pinned Bun on any runtime                               | [docs/commands/bun-tools.md](docs/commands/bun-tools.md)           |
 | `capacity-ramp`         | how many simultaneous users an address holds, and which path slowed first when it broke          | [docs/commands/capacity-ramp.md](docs/commands/capacity-ramp.md)   |
+| `commit-message`        | what a commit message breaks of Conventional Commits, as the `commit-msg` hook                   | [docs/commands/commit-message.md](docs/commands/commit-message.md) |
 | `dev-server`            | one boot of the checkout's app per worktree, with an empty Postgres of its own                   | [One dev server per worktree](#one-dev-server-per-worktree), below |
 | `duplicate-code`        | what the duplicate-code gate says of HEAD, before the check workflow runs it                     | [docs/commands/duplicate-code.md](docs/commands/duplicate-code.md) |
 | `request-timing-report` | per operation, where a log's requests spent their time                                           | [docs/exports/request-timing.md](docs/exports/request-timing.md)   |
+| `staged-secrets`        | whether what is staged holds a secret, whatever git is set to on the machine                     | [Secret scanning](#secret-scanning), below                         |
 | `test-kinds`            | which new tests are not made the new way or take too long, and whether the list of old ones grew | [docs/gates/test-kinds.md](docs/gates/test-kinds.md)               |
 
 Gate code is deliberately **not** importable by the repos it gates — a gate in
@@ -1531,8 +1533,8 @@ where it is. Its version is this package's, so it moves by hand with the pin.
 
 The `gokayo43/dev-config` and `gokayo43/dev-config-db` pins move in a
 "dev-config" PR of their own, never in the week's group: the branch
-`renovate/dev-config` for every move but a major, which gets a branch of its
-own. Neither merges itself: a pin carries gate code, and moving it is that
+`renovate/by-hand/dev-config` for every move but a major, which gets a branch
+of its own. Neither merges itself: a pin carries gate code, and moving it is that
 repo's own change under its own gates. Each waits for whoever moves the pin,
 who either takes its branch as the start of the change or moves the pin on a
 branch of their own, after which Renovate closes it.
@@ -1547,13 +1549,6 @@ release, which is a major of `expo`, and a major of a dev-config pin open only
 while fewer than three PRs are open. The exempt PRs still count toward those
 three.
 
-A repo's own `renovate.json` that switches self-merge off for a package
-(`"automerge": false`) gives that package a `groupName` of its own. Renovate
-merges a grouped PR only when every update in it may merge itself, so a package
-left in the "non-major dependencies" group stops the whole group merging
-itself. A rule that switches self-merge off for every update type leaves the
-group as one PR to read, which is the same decision for all of it.
-
 The file is named `default.json` because that is the name Renovate resolves for a
 bare `github>owner/repo`; `renovate.json` as a preset name is deprecated.
 
@@ -1566,6 +1561,39 @@ in one "bun-tools" PR that never merges itself: a new Bun can find or format
 what the last one did not, and someone then has to run the formatter on the PR's
 branch and commit what it wrote, which Renovate never does. `@oxlint/plugins`
 moves by hand in the same PR.
+
+### Which PRs wait for a person
+
+A PR the preset does not let merge itself has a branch named
+`renovate/by-hand/<topic>`, and every other PR has `renovate/<topic>`. These
+wait for a person: majors, lockfile maintenance, replacements, rollbacks, the
+first pin of a digest, both dev-config pins, the Expo SDK and `oxfmt`. A
+vulnerability fix waits when its package or its kind is on that list, and
+otherwise merges itself on a branch without the prefix. The text of a `by-hand`
+PR says that Renovate never merges it, and that it may not have been tested.
+
+A repo that tests only what lands reads the name in its workflow
+([Testing only what lands](#testing-only-what-lands)), so a branch that merges
+itself must never carry the prefix. Renovate cannot derive the one from the
+other, so a repo's own `renovate.json` sets the two together, in `packageRules`,
+where its rules come after the preset's, or in `vulnerabilityAlerts`, which
+overrides every rule:
+
+| Self-merge | Set                                                        |
+| ---------- | ---------------------------------------------------------- |
+| off        | `"automerge": false, "additionalBranchPrefix": "by-hand/"` |
+| on         | `"automerge": true, "additionalBranchPrefix": ""`          |
+
+Self-merge switched on without clearing the prefix lands updates that no check
+ran on. Switched off without the prefix, the PR is tested although its landing
+tests it again, and it stops a group it shares from merging itself, because
+Renovate merges a PR only when every update in it may merge itself. With the
+prefix it leaves that group for a branch of its own.
+
+Renovate also opens PRs that are no update, and no rule reaches those: the one
+that first adds `renovate.json` (`renovate/configure`), and one that rewrites it
+(`renovate/migrate-config`) where a repo turns `configMigration` on. They wait
+for a person without the prefix, so they are tested.
 
 ### The pinned-binary custom manager
 
@@ -2207,8 +2235,31 @@ The hook goes in `lefthook.yml`:
 pre-commit:
   commands:
     secrets:
-      run: gitleaks git --staged --redact --no-banner .
+      run: bunx --no-install staged-secrets
 ```
+
+A repository on Node writes `npx --no-install staged-secrets`. The repo contract
+takes those two lines as they stand, with no `skip`, `glob` or other condition.
+
+[`staged-secrets`](secret-scan.sh) is `gitleaks git --staged --redact
+--no-banner .` with an answer that can be relied on. gitleaks reads what `git
+diff` prints, and by itself it passes a key where git colours its output, where
+an attribute hides a file's lines, and where git writes anything at all to
+stderr, such as the warning that `core.fsyncObjectFiles` is deprecated, or dies
+halfway. The
+command holds the settings that change what git prints, and ends with 2 and the
+reason where the scan did not finish or read nothing of the lines that were
+added. The cure is then to remove the setting it names. It needs git 2.41 or
+newer.
+
+It reads a file with a NUL byte in it, and one the repository's own
+`.gitattributes` marks `-diff`. A `.git/info/attributes` that sets how files are
+diffed stops it, since git has no way to leave that file unread. It finds
+nothing in UTF-16 text, in a compressed or encrypted file, or in a file gitleaks'
+own rules skip by its path, such as an image, a PDF or npm's and pnpm's lock
+files. Whatever
+`.gitleaksignore`, a `.gitleaks.toml` or a `gitleaks:allow` comment lets through
+stays let through.
 
 `--staged` scans the index rather than the working tree, which is the whole
 point: every one of these repos keeps a real `.env` gitignored in its working
@@ -2372,6 +2423,9 @@ jobs:
       build: true
       database: postgres
 ```
+
+This one tests every pull request. A repo that pays for its minutes can test
+only what lands: [Testing only what lands](#testing-only-what-lands).
 
 **Declared** is what `check.yml` writes as the input's `default:`, which is not
 always the value that ends up being used: the inputs aimed at the database job
@@ -2610,6 +2664,12 @@ about a second on repos this size. Since the checkout belongs to the caller and
 the scan does not, the action asks git whether the clone is shallow and fails
 with that instruction rather than scanning one commit and reporting nothing.
 
+The action scans through the script behind [`staged-secrets`](#secret-scanning),
+so a warning from git or a `.gitattributes` that marks files `-diff` fails the
+step or changes nothing, where gitleaks alone would report no leaks. What a
+merge commit adds beyond its parents is not read, since `git log` shows no diff
+for a merge. The commit hook reads it.
+
 `working-directory` defaults to the checkout, which is the whole story for a
 repo gating itself. A caller that generates a tree and then gates it — the
 template's scaffolder is the one here — points this at that tree as well: a
@@ -2618,7 +2678,9 @@ read.
 
 `setup-bun` is given no version input on purpose: with none it reads the repo's
 `packageManager` field from `package.json`, so CI and the dev machine never
-drift.
+drift. [The repo contract](docs/gates/repo-contract.md) holds the Bun images named in a
+repo's Dockerfiles, compose files and workflows to the same field, and its page
+lists what it does not read.
 
 A repo whose types depend on generated code that is not committed — a TanStack
 route tree, a codegen client — passes `build: true`, since a clean checkout has
@@ -2626,6 +2688,34 @@ none of it and both the type checker and the type-aware lint rules would report
 the generated symbols as missing. So does an app the boot gate starts, which
 serves from its build; a Next app is that case, and the reason `build-cache`'s
 example is `.next/cache`.
+
+### Testing only what lands
+
+A repo that lands through `bin/land` tests a change on the `land/batch-*` pull
+request that lands it, and gives every job in the workflow this condition, so
+that no other pull request spends minutes:
+
+```yaml
+jobs:
+  check:
+    if: &tested >-
+      github.event_name == 'workflow_dispatch'
+      || startsWith(github.head_ref, 'land/batch-')
+      || (startsWith(github.head_ref, 'renovate/') && !startsWith(github.head_ref, 'renovate/by-hand/'))
+    uses: gokayo43/dev-config/.github/workflows/check.yml@<commit sha> # <release tag>
+  e2e:
+    if: *tested
+```
+
+A job whose `if:` is false ends as `skipped`. Renovate reads `skipped` as
+green, and GitHub shows it as passed, so a Renovate PR that merges itself on a
+branch the condition leaves out lands without a test and without a red mark.
+The condition therefore names the branches it leaves out. The preset puts every
+PR that waits for a person under `renovate/by-hand/`
+([Which PRs wait for a person](#which-prs-wait-for-a-person)), and a kind
+nobody marked is tested once too often instead of never. A `by-hand` PR lands
+with `bin/land` and never with GitHub's merge button, which its skipped checks
+do not hold back.
 
 ### A private git dependency
 

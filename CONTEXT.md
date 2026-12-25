@@ -85,9 +85,10 @@ operations are timed otherwise.
 build, so the deny tier is the whole of what a lint config enforces.
 
 **Repo contract** — the facts a repo declares about itself that the rest of the
-tooling reads: the package manager, the config lineage, the install and coverage
-policy, the preload that repairs `toMatchObject`, the hooks, the shape of its
-secrets, the docs spine, the pinned CI call. Each one is a string that can be
+tooling reads: the package manager, the Bun its container images carry, the
+config lineage, the install and coverage policy, the preload that repairs
+`toMatchObject`, the hooks, the shape of its secrets, the docs spine, the pinned
+CI call. Each one is a string that can be
 deleted, and deleting one turns a gate into a no-op rather than a failure.
 
 **Exemption** — a named contract fact a repo is structurally unable to satisfy,

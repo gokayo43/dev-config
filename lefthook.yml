@@ -25,7 +25,7 @@ pre-commit:
       # them enabled would mean applying them silently on commit.
       run: bun ./dist/bun-tools.js lint --report-unused-disable-directives-severity=error --no-error-on-unmatched-pattern {staged_files}
     secrets:
-      # --staged scans the index, not the working tree: a key that reaches a
+      # It scans the index, not the working tree: a key that reaches a
       # commit is already burned, and a working-tree scan would fail over files
       # that were never going anywhere.
-      run: gitleaks git --staged --redact --no-banner .
+      run: ./secret-scan.sh

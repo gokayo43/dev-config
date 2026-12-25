@@ -16,6 +16,7 @@ import {
 } from "../_lib/gate.ts";
 import { checkPins, isExactVersion } from "../_lib/dependency-specs.ts";
 import { declaredIn } from "../_lib/lifecycle.ts";
+import { checkBunImages } from "./bun-images.ts";
 import { checkHookCalls, checkLint, checkLintSettings, checkReplaced } from "./bun-tools.ts";
 import {
   type Call,
@@ -56,7 +57,8 @@ const KNIP_JSON_CONFIGS = ["knip.json", "knip.jsonc", ".knip.json", ".knip.jsonc
 
 const KNIP_CONFIGS = ["knip.ts", "knip.config.ts", "knip.js", "knip.config.js", "knip.mjs"];
 
-const BUN_PIN = /^bun@(.+)$/;
+/** The version, without the `+sha512.…` hash a pin may carry after it. */
+const BUN_PIN = /^bun@([^+]+)(?:\+.+)?$/;
 
 /**
  * Facts a repo can be structurally unable to satisfy, as opposed to merely not
@@ -385,6 +387,40 @@ const LOCAL_CONFIGS = ["", ".", ".config/"].flatMap((dir) =>
 
 const READ_ALONE = "the gate reads lefthook.yml alone, so the hooks have to be in it";
 
+/** The scan of the index as a hook may call it: installed under bun, under npm, and in the repo that ships it. */
+const STAGED_SCANS = new Set([
+  "bunx --no-install staged-secrets",
+  "npx --no-install staged-secrets",
+  "./secret-scan.sh",
+]);
+
+/** The keys of a hook, a group or a command under which lefthook may pass over it, or run it in another environment. */
+const CONDITIONS = [
+  "skip",
+  "only",
+  "glob",
+  "files",
+  "file_types",
+  "exclude",
+  "exclude_tags",
+  "root",
+  "env",
+];
+
+function scansIndex(node: ConfigObject): boolean {
+  if (CONDITIONS.some((key) => key in node)) return false;
+  const { run, jobs, commands } = node;
+  const held = [
+    ...(isList(jobs) ? jobs : []),
+    ...Object.values(record(commands)),
+    ...("group" in node ? [node["group"]] : []),
+  ];
+  return (
+    (typeof run === "string" && STAGED_SCANS.has(run.trim())) ||
+    held.some((each) => scansIndex(record(each)))
+  );
+}
+
 async function checkLefthook(root: string): Promise<Problem[]> {
   const lefthook = await readConfig(root, "lefthook.yml", "YAML");
   if (lefthook.contents === undefined) return [...lefthook.problems];
@@ -392,15 +428,11 @@ async function checkLefthook(root: string): Promise<Problem[]> {
   const hooks = lefthook.contents;
   const problems: Problem[] = [];
 
-  if (
-    !hookRuns(hooks, "pre-commit").some(
-      (run) => run.includes("gitleaks") && run.includes("--staged"),
-    )
-  ) {
+  if (!scansIndex(record(hooks["pre-commit"]))) {
     problems.push({
       file: "lefthook.yml",
       message:
-        "pre-commit must scan the index with `gitleaks git --staged` — a key that reaches a commit is already burned",
+        "pre-commit must scan the index with a command whose `run` is `bunx --no-install staged-secrets` (`npx` on Node) and nothing more, under no `skip`, `only`, `glob` or other condition — a key that reaches a commit is already burned, and `gitleaks git --staged` alone passes where git warns or colours its output",
     });
   }
 
@@ -564,6 +596,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
   }
 
   const declared = declaredIn(rootManifest.value);
+  const bun = pinnedBun(rootManifest.value["packageManager"]);
 
   // One read of the workflow, four subjects asking about it — and `ci-call`
   // waives two of them, which is a thing to be able to see rather than to
@@ -616,6 +649,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     docs,
     live,
     requestTiming,
+    bunImages,
   ] = await Promise.all([
     // Nothing else in this batch reads the base ref, and it is the one entry
     // that spawns a process per question — so it runs beside them rather than
@@ -658,6 +692,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
               contract.operationsTimedOtherwise.trim(),
             ),
         ),
+    checkBunImages(root, bun),
   ]);
 
   // Spelled out rather than flattened from the batch, because the order is the
@@ -666,7 +701,8 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
   // takes its place in that order like anything else.
   return [
     ...checkRoot(rootManifest.value, contract),
-    ...checkTypecheck(pinnedBun(rootManifest.value["packageManager"]), all.read),
+    ...checkTypecheck(bun, all.read),
+    ...bunImages,
     ...checkLint(all.read),
     ...checkReplaced(all.read),
     ...checkLifecycle(declared, base, exempt("lifecycle-retire")),
