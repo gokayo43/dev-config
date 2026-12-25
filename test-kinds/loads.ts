@@ -49,7 +49,7 @@ export function judgeLoads(
       }),
     ),
     ...simulated(fresh.all, sources.read),
-    ...lost(fresh.all, linksOf(loads), judgeReading(loads)),
+    ...lost(heldBack(fresh, never), linksOf(loads), judgeReading(loads)),
   ];
 }
 
@@ -116,6 +116,13 @@ const simulated = (tests: readonly string[], read: Sources["read"]): Finding[] =
           },
         ]
       : [];
+  });
+
+/** The tests that `never` keeps from anything: only out of their reach can what is not followed hide a refusal. */
+const heldBack = (fresh: Fresh, never: Settings["never"]): string[] =>
+  KINDS.flatMap((kind) => {
+    const exceptions = never[kind].map(({ except }) => matcher(except));
+    return fresh[kind].filter((test) => exceptions.some((isExcepted) => !isExcepted(test)));
   });
 
 /** Each place the trail of a test ends because what stands there cannot be followed. */
