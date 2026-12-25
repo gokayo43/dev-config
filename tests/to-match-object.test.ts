@@ -86,6 +86,8 @@ const LATE = new Error("late");
 const lateWith = (detail: { readonly n: number }) => Object.assign(new Error("late"), { detail });
 const FILE = new File(["a"], "a");
 const FOUND = /a/u.exec("a");
+const BYTES = new Uint8Array([1, 2, 3]);
+const NONE = new Uint8Array();
 
 /* Each pair is one Bun's own `toMatchObject` calls a match. The last column is
    where the failure says they differ. */
@@ -109,6 +111,27 @@ const DIFFERENT = [
   ["sets", { skus: new Set(["A"]) }, { skus: new Set(["B"]) }, "skus"],
   ["sets of dates", { days: new Set([DAY]) }, { days: new Set([NEXT]) }, "days"],
   ["kinds, an object and a date", { at: {} }, { at: DAY }, "At at:"],
+  ["lengths of a byte array", { label: BYTES }, { label: BYTES.slice(0, 2) }, "At label:"],
+  ["byte arrays, one empty", { label: BYTES }, { label: new Uint8Array() }, "At label:"],
+  ["buffers of text", { label: Buffer.from("abc") }, { label: Buffer.from("ab") }, "At label:"],
+  ["kinds, a list and a byte array", { label: [1, 2, 3] }, { label: BYTES }, "At label:"],
+  ["byte arrays, one received twice", { a: BYTES, b: BYTES }, { a: BYTES, b: NONE }, "At b:"],
+  ["kinds of byte array", { of: new Uint8Array([1]) }, { of: new Uint16Array([1]) }, "At of:"],
+  ["`ArrayBuffer`s", { of: BYTES.buffer }, { of: new Uint8Array([1, 2, 4]).buffer }, "At of:"],
+  [
+    "`SharedArrayBuffer`s",
+    { of: new SharedArrayBuffer(2) },
+    { of: new SharedArrayBuffer(1) },
+    "of:",
+  ],
+  [
+    "views of a buffer",
+    { of: new DataView(BYTES.buffer) },
+    { of: new DataView(BYTES.buffer, 1) },
+    "At of:",
+  ],
+  ["regular expressions", { by: /a/u }, { by: /b/u }, "At by:"],
+  ["flags of a regular expression", { by: /a/u }, { by: /a/iu }, "At by:"],
   ["objects, one received twice", { a: ONE, b: ONE }, { a: { n: 1 }, b: { n: 2 } }, "At b.n:"],
   ["objects, one expected twice", { a: { n: 1 }, b: { n: 2 } }, { a: ONE, b: ONE }, "At b.n:"],
   [
@@ -253,9 +276,35 @@ describe("toMatchObject under the preload", () => {
       parcel: new Parcel(new Date(at)),
       loop: cyclic(new Date(at)),
       handler: carrying(new Date(at)),
+      label: new Uint8Array([1, 2]),
+      stored: new Uint8Array([1, 2]).buffer,
+      by: /a/gu,
     });
     expect({ ...held(DAY), units: 3 }).toMatchObject(held(DAY));
     expect({ of: Daily, f: carrying(DAY) }).toMatchObject({ of: { at: DAY }, f: { at: DAY } });
+  });
+
+  // `toEqual` refuses the first two. Kills a repair that hands it bytes or an expression.
+  test("matches bytes and expressions that hold the same", () => {
+    expect({ by: new RegExp("^/a") }).toMatchObject({ by: /^\/a/ });
+    expect({ of: new Float64Array([Number.NaN]) }).toMatchObject({ of: new Float64Array([NaN]) });
+    expect({ label: Buffer.from("a") }).toMatchObject({ label: new Uint8Array([97]) });
+    expect({ label: BYTES.subarray(1) }).toMatchObject({ label: new Uint8Array([2, 3]) });
+    const sent = new ArrayBuffer(1);
+    const view = new DataView(sent);
+    structuredClone(sent, { transfer: [sent] });
+    expect({ sent, view }).toMatchObject({ sent, view });
+  });
+
+  // Listing the keys of 3 MB takes ten seconds. `.not` leaves Bun's own out, which does it too.
+  test("expected bytes are read and their keys are not listed", () => {
+    let walked = 0;
+    const content = Object.defineProperty(new Uint8Array([1]), "field", {
+      enumerable: true,
+      get: () => (walked += 1),
+    });
+    expect({ content, at: DAY }).not.toMatchObject({ content, at: NEXT });
+    expect(walked).toBe(0);
   });
 
   // Kills a walk that remembers only the values around the one it is at.
@@ -409,6 +458,8 @@ const cases = {
   "a difference under not": () => expect(plain).not.toMatchObject({ a: 2 }),
   "a number": () => expect(1).toMatchObject({}),
   "a number under not": () => expect(1).not.toMatchObject({}),
+  "null for bytes under not": () => expect(null).not.toMatchObject(new Uint8Array([1])),
+  "text for a pattern under not": () => expect("x").not.toMatchObject(/x/),
   "null under not": () => expect(null).not.toMatchObject({ at: new Date(1) }),
   "null for a pattern under not": () => expect({}).not.toMatchObject(null),
   "an error's other field": () => expect({ e: failed(1) }).toMatchObject({ e: failed(2) }),
@@ -458,6 +509,8 @@ test("cases", () => {
 const MISSED = [
   ["two dates", "At at:"],
   ["one object at two places", "At [1].n:"],
+  ["more bytes", "At a:"],
+  ["an object for a pattern of text", "At a:"],
 ] as const;
 
 /** The cases as a consuming repo's own `bun test` answers them, under the bunfig given. */
@@ -489,10 +542,12 @@ const BUNS_OWN = "[test]\n";
 const REPAIRED = '[test]\npreload = ["./node_modules/@gokayo43/dev-config/to-match-object.ts"]\n';
 
 describe("a consuming repo's suite", () => {
-  // Bun's two defects, held here so that their repair is noticed. RED MEANS BUN
-  // HAS REPAIRED ONE: the dates of oven-sh/bun#44405, or the object at two
-  // places. Its row goes, and what to-match-object.ts does for it alone. With
-  // the second of them these go together, in one change:
+  // Bun's defects, held here so that their repair is noticed. RED MEANS BUN HAS
+  // REPAIRED ONE: the dates of oven-sh/bun#44405, the object at two places, the
+  // byte array that matches a longer one, or the regular expression that matches
+  // any object. Its row goes, and what
+  // to-match-object.ts does for it alone. With the last of them these go
+  // together, in one change:
   // - to-match-object.ts, its `exports` and `files` entries in package.json, its
   //   line in bunfig.toml, its page, and this file;
   // - the repo contract's test-preload.ts, its wiring in repo-contract.ts, its

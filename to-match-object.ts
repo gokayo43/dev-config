@@ -1,10 +1,11 @@
 // oxlint-disable anti-slop/no-reflect-get, anti-slop/no-object-parameters -- a matcher is handed whatever a case compares, and walks it without knowing its type
 /**
  * Loading this file repairs `toMatchObject` for the `bun test` run that
- * preloads it. Bun's own calls any two dates, maps or sets a match, and any
- * two errors whose own fields match, whatever their message or cause
- * (oven-sh/bun#44405, #15673). It also passes over a place whose object it met
- * before, received at one place and at another, or expected at both.
+ * preloads it. Bun's own compares fields alone, so any two dates, maps, sets,
+ * regular expressions or `ArrayBuffer`s match, a byte array matches a longer
+ * one, and so do any two errors whose own fields match, whatever their message
+ * or cause (oven-sh/bun#44405, #15673). It also passes over a place whose object
+ * it met before, received at one place and at another, or expected at both.
  * `docs/exports/to-match-object.md` is its page.
  *
  * Two ways that look simpler do not hold. Putting a matcher in each date's
@@ -43,8 +44,41 @@ function failureOf(assert: () => void): string | undefined {
 const isMatcher = (value: unknown) =>
   holdsFields(value) &&
   !types.isProxy(value) &&
-  Object.prototype.toString.call(value).startsWith("[object Expect") &&
+  tagOf(value).startsWith("[object Expect") &&
   Reflect.ownKeys(value).length === 0;
+
+const tagOf = (value: unknown) => Object.prototype.toString.call(value);
+
+/** What a byte array holds, or what lies in a buffer. A buffer handed to another thread is empty here, and refuses a view. */
+function elementsOf(value: unknown): ArrayLike<number | bigint> | undefined {
+  if (types.isAnyArrayBuffer(value)) return value.byteLength === 0 ? [] : new Uint8Array(value);
+  if (types.isDataView(value)) {
+    const { buffer } = value;
+    return buffer.byteLength === 0
+      ? []
+      : new Uint8Array(buffer, value.byteOffset, value.byteLength);
+  }
+  return types.isTypedArray(value) ? value : undefined;
+}
+
+/**
+ * Whether bytes or a regular expression are the ones expected, and undefined
+ * where `expected` is neither. Not by `toEqual`, which on 1.4.4 calls any two
+ * `DataView`s equal, and tells `new RegExp("/")` apart from `/\//`.
+ */
+function sameContents(received: unknown, expected: unknown): boolean | undefined {
+  if (types.isRegExp(expected)) {
+    return types.isRegExp(received) && String(received) === String(expected);
+  }
+  const wanted = elementsOf(expected);
+  if (wanted === undefined) return undefined;
+  const held = elementsOf(received);
+  if (held?.length !== wanted.length || tagOf(received) !== tagOf(expected)) return false;
+  for (let index = 0; index < wanted.length; index += 1) {
+    if (!Object.is(held[index], wanted[index])) return false;
+  }
+  return true;
+}
 
 const at = (path: string, failure: string) => (path === "" ? failure : `At ${path}: ${failure}`);
 
@@ -141,7 +175,11 @@ function differenceHere({ received, expected, passedOver }: Place, walk: Walk) {
   if (isMatcher(expected)) {
     return passedOver && !walk.matches(received, expected) ? unlike(received, expected) : undefined;
   }
-  if (isMisread(expected) && (passedOver || holdsFields(received))) {
+  // Bun's own refuses a received value that is no object, also under `.not`.
+  if (!passedOver && !holdsFields(received)) return undefined;
+  const same = sameContents(received, expected);
+  if (same !== undefined) return same ? undefined : unlike(received, expected);
+  if (isMisread(expected)) {
     return failureOf(() => {
       expect(received).toEqual(expected);
     });
@@ -151,8 +189,9 @@ function differenceHere({ received, expected, passedOver }: Place, walk: Walk) {
 
 /**
  * The first difference that Bun's own does not see, as the failure to report: a
- * date, error, map or set of `expected` that `received` holds a different one
- * of, or anything at a place that it passes over. The rest is left to Bun's own.
+ * date, error, map, set, run of bytes or regular expression of `expected` that
+ * `received` holds a different one of, or anything at a place that it passes
+ * over. The rest is left to Bun's own.
  */
 function difference(place: Place, walk: Walk): string | undefined {
   const { received, expected, path, passedOver } = place;
@@ -160,6 +199,8 @@ function difference(place: Place, walk: Walk): string | undefined {
   if (here !== undefined) return at(path, here);
   if (!holdsFields(expected) || !holdsFields(received)) return undefined;
   if (isMatcher(expected) || isMatcher(received)) return undefined;
+  // Each byte is a key, and listing those of a large array takes seconds.
+  if (ArrayBuffer.isView(expected)) return undefined;
   const settled = place.settled || isMisread(expected);
   if ((walk.repeats(received, expected) || settled) && passedOver) return undefined;
   for (const key of keysOf(expected)) {
