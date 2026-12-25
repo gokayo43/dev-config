@@ -36,24 +36,33 @@ await using database = await startRunContainer({
 const pool = createPool({ socketPath: database.socket, user: "root", password });
 ```
 
-| Input        | What it is                                                                                                                                    |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`      | the image, pulled first where the machine does not have it, and pulled again for some two minutes while its registry refuses for now          |
-| `socket`     | the path inside the container where the server makes its socket; its folder is mounted from this machine, so it holds nothing the image needs |
-| `scratch`    | an existing folder on this machine that is the caller's own; the disk under it holds the container's output until it ends                     |
-| `ready`      | handed the socket's path on this machine; resolves once the server answers, rejects while it does not yet                                     |
-| `command`    | the arguments after the image's own entrypoint; the image's own arguments where absent                                                        |
-| `env`        | the container's variables, handed over through docker's environment, so no value is on a command line                                         |
-| `tmpfs`      | container path to size: the data of a test database belongs in memory                                                                         |
-| `files`      | container path to host path, each bind-mounted read-only with the mode it has, so the image's user must be allowed to read it                 |
-| `prepared`   | data that is built once on a machine and kept for later runs ([below](#prepared-data))                                                        |
-| `deadlineMs` | how long the container may take to be ready, two minutes where absent; a pull of the image does not count                                     |
+| Input        | What it is                                                                                                                                                                                                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `image`      | the image, pulled first where the machine does not have it, and pulled again for some two minutes while its registry refuses for now; an official image of Docker Hub named by its digest is also asked of Amazon's and Google's copies ([below](#where-the-image-comes-from)) |
+| `socket`     | the path inside the container where the server makes its socket; its folder is mounted from this machine, so it holds nothing the image needs                                                                                                                                  |
+| `scratch`    | an existing folder on this machine that is the caller's own; the disk under it holds the container's output until it ends                                                                                                                                                      |
+| `ready`      | handed the socket's path on this machine; resolves once the server answers, rejects while it does not yet                                                                                                                                                                      |
+| `command`    | the arguments after the image's own entrypoint; the image's own arguments where absent                                                                                                                                                                                         |
+| `env`        | the container's variables, handed over through docker's environment, so no value is on a command line                                                                                                                                                                          |
+| `tmpfs`      | container path to size: the data of a test database belongs in memory                                                                                                                                                                                                          |
+| `files`      | container path to host path, each bind-mounted read-only with the mode it has, so the image's user must be allowed to read it                                                                                                                                                  |
+| `prepared`   | data that is built once on a machine and kept for later runs ([below](#prepared-data))                                                                                                                                                                                         |
+| `deadlineMs` | how long the container may take to be ready, two minutes where absent; a pull of the image does not count                                                                                                                                                                      |
 
 It answers `{ name, socket, folder }`, and disposes with `await using`. `name` is
 the container's name and `socket` the socket's path on this machine. `folder` is
 the run's own folder, which `socket` stands under: a program that is handed the
 address of a server can check there that it is one of its own run. Disposal
 returns once the container, its volumes and that folder are gone.
+
+## Where the image comes from
+
+Docker Hub and Amazon's registry ration pulls without an account per address,
+and hosted machines share theirs with strangers. So an image such as
+`mysql@sha256:…`, whether named at Docker Hub, `public.ecr.aws/docker/library`
+or `mirror.gcr.io/library`, is pulled from the next of these three where one
+refuses it. A digest names the same bytes in each. An image named by a tag
+alone, or that is no official one, has the one place it names.
 
 ## How it ends
 
