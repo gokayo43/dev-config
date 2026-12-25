@@ -2618,7 +2618,8 @@ read.
 
 `setup-bun` is given no version input on purpose: with none it reads the repo's
 `packageManager` field from `package.json`, so CI and the dev machine never
-drift.
+drift. [The repo contract](docs/gates/repo-contract.md) holds every Bun image the
+repo builds or runs to the same field.
 
 A repo whose types depend on generated code that is not committed — a TanStack
 route tree, a codegen client — passes `build: true`, since a clean checkout has

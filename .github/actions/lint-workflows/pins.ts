@@ -3,7 +3,11 @@ import { imageOf, servicesIn, unmounted, type VolumesOf } from "./services.ts";
 
 /** GitHub accepts both spellings for every one of these, so both are read. */
 export const ACTION_FILES = [".github/actions/*/action.yml", ".github/actions/*/action.yaml"];
-const OWN = [".github/workflows/*.yml", ".github/workflows/*.yaml", ...ACTION_FILES];
+export const WORKFLOW_FILES = [
+  ".github/workflows/*.yml",
+  ".github/workflows/*.yaml",
+  ...ACTION_FILES,
+];
 
 const COMMIT = /@[0-9a-f]{40}$/;
 const DIGEST = /@sha256:[0-9a-f]{64}$/;
@@ -93,7 +97,7 @@ export async function workflowGate(
   extraPaths: readonly string[],
   volumesOf: VolumesOf,
 ): Promise<Problem[]> {
-  const own = await repoFiles(root, OWN);
+  const own = await repoFiles(root, WORKFLOW_FILES);
   // An extra path that matches nothing is a problem in its own right: it is how
   // a renamed file quietly stops being checked.
   const extra = await Promise.all(extraPaths.map(async (path) => await repoFiles(root, [path])));

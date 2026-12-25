@@ -16,6 +16,7 @@ import {
 } from "../_lib/gate.ts";
 import { checkPins, isExactVersion } from "../_lib/dependency-specs.ts";
 import { declaredIn } from "../_lib/lifecycle.ts";
+import { checkBunImages } from "./bun-images.ts";
 import { checkHookCalls, checkLint, checkLintSettings, checkReplaced } from "./bun-tools.ts";
 import {
   type Call,
@@ -564,6 +565,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
   }
 
   const declared = declaredIn(rootManifest.value);
+  const bun = pinnedBun(rootManifest.value["packageManager"]);
 
   // One read of the workflow, four subjects asking about it — and `ci-call`
   // waives two of them, which is a thing to be able to see rather than to
@@ -616,6 +618,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
     docs,
     live,
     requestTiming,
+    bunImages,
   ] = await Promise.all([
     // Nothing else in this batch reads the base ref, and it is the one entry
     // that spawns a process per question — so it runs beside them rather than
@@ -658,6 +661,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
               contract.operationsTimedOtherwise.trim(),
             ),
         ),
+    checkBunImages(root, bun),
   ]);
 
   // Spelled out rather than flattened from the batch, because the order is the
@@ -666,7 +670,8 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
   // takes its place in that order like anything else.
   return [
     ...checkRoot(rootManifest.value, contract),
-    ...checkTypecheck(pinnedBun(rootManifest.value["packageManager"]), all.read),
+    ...checkTypecheck(bun, all.read),
+    ...bunImages,
     ...checkLint(all.read),
     ...checkReplaced(all.read),
     ...checkLifecycle(declared, base, exempt("lifecycle-retire")),

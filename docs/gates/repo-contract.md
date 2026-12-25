@@ -8,6 +8,7 @@ fail — it stops existing. `repo-contract` reads them and says so.
 | Fact                                                                                                                                                                     | Why it is load-bearing                                                                                                                                          |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `packageManager` reads `bun@<version>`, one exact version, and 1.4.4 or later where `typecheck` runs `bun check --no-script`                                             | `setup-bun` takes the runner's Bun from it, so CI and the dev machine cannot drift, and no Bun before 1.4.4 has the flag                                        |
+| every `oven/bun` image a Dockerfile, a compose file or a workflow names carries the version `packageManager` names                                                       | nothing in Docker reads `packageManager`, so a tag left behind deploys a Bun the checks never ran on                                                            |
 | No `package-lock.json` / `pnpm-lock.yaml` / `yarn.lock`                                                                                                                  | a second lockfile installs a second dependency tree                                                                                                             |
 | Every spec outside `peerDependencies` resolves to one thing                                                                                                              | a lockfile refresh must not be able to change what is installed                                                                                                 |
 | Every `peerDependencies` range refuses some version                                                                                                                      | a range that accepts everything says what declaring no peer says, and `bun add` writes one                                                                      |
@@ -54,6 +55,36 @@ threshold applied to nothing at all. The second is the one worth refusing
 loudly: that repo passes this gate, reports a floor, and is graded by nothing.
 [test-suite](test-suite.md) has the argument and the flag that applies the floor
 instead.
+
+**A Bun image names the version `packageManager` names, whole.** The files read
+are every `Dockerfile` and `Containerfile` (`Dockerfile.web` and
+`web.Dockerfile` too), every `compose` and `docker-compose` file with its
+overrides, at any depth, and the workflows and composite actions under
+`.github`. Any `oven/bun` outside a comment is graded, wherever it stands: a
+`FROM`, a `COPY --from`, an `image:`, a `container:`, a `docker run` in a step.
+Under `bun@1.5.0`, `oven/bun:1.5.0`, `oven/bun:1.5.0-alpine` and
+`oven/bun:1.5.0@sha256:…` pass. `latest`, `1.5`, no tag and a digest with no
+version before it are refused, because none of them says which Bun it is. So an
+image [the workflow lint](../../README.md#gating-this-repo) wants pinned by digest carries both.
+A repo with none of these files passes.
+
+A version held in a variable is resolved from the default the repo writes: a
+build argument above the first `FROM`, which is the only place Docker lets a
+`FROM` read one from, or `${BUN_VERSION:-1.5.0}` in a compose file. One with no
+default is refused, a workflow's `${{ }}` included. A compose or workflow line
+that passes the argument to a build, such as `args: BUN_VERSION: 1.4.4` or
+`--build-arg BUN_VERSION=1.4.4`, replaces that default, so the Dockerfile is read
+again with the passed value.
+
+**What this cannot catch.** A value given on the machine that builds, through its
+environment, an `.env` or a script outside a workflow, wins over the default and
+is in none of these files. A digest wins over the tag before it, and only the
+registry knows which Bun it holds. A job that gives `setup-bun` a `bun-version`
+of its own runs its checks on that one.
+
+Renovate moves the field and the tags together in its weekly non-major PR. A
+major of Bun arrives as two PRs, one for `packageManager` and one for the image,
+and each is refused here until one branch carries both.
 
 **The pin is `exact`, and `saveExact` is not a spelling of it.** Bun reads the
 first and ignores the second — probed as a matched pair on both ends of the

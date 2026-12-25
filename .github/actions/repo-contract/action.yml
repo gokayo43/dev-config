@@ -1,8 +1,8 @@
 name: Repo contract
 description: >-
   Asserts the facts a repo has to declare about itself: the package manager and
-  its pins, the config lineage back to this repo, the install and coverage
-  policy, the preload that repairs toMatchObject, the hooks, the shape of its
+  its pins, the Bun its container images carry, the config lineage back to this
+  repo, the install and coverage policy, the preload that repairs toMatchObject, the hooks, the shape of its
   secrets, the docs spine, a CI call pinned by commit SHA, and whether it is
   carrying real people. Every one of them is a string a repo can drift out of
   silently, and each one that drifts turns another gate into a no-op.
