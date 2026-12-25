@@ -1,0 +1,255 @@
+/**
+ * The secret scan as a commit hook runs it, over the gitleaks this repo pins and
+ * git repositories set up to hide a key from it.
+ */
+import { describe, expect, test } from "bun:test";
+import { chmod, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+
+import { readConfig, record } from "../.github/actions/_lib/gate.ts";
+import { type Fixture, git, IDENTITY, materialise, scratch, type Tree } from "./tree.ts";
+
+const REPO = dirname(import.meta.dir);
+const COMMAND = join(REPO, "secret-scan.sh");
+
+interface Ran {
+  readonly status: number;
+  readonly said: string;
+}
+
+async function run(argv: string[], cwd: string, env = process.env): Promise<Ran> {
+  const ran = Bun.spawn(argv, { cwd, env, stdout: "pipe", stderr: "pipe" });
+  const [out, err, status] = await Promise.all([
+    new Response(ran.stdout).text(),
+    new Response(ran.stderr).text(),
+    ran.exited,
+  ]);
+  return { status, said: out + err };
+}
+
+/** The environment with the gitleaks the secret-scan action pins first on PATH, fetched as that action fetches it. */
+const WITH_GITLEAKS = await (async (): Promise<NodeJS.ProcessEnv> => {
+  const action = (await readConfig(REPO, ".github/actions/secret-scan/action.yml", "YAML"))
+    .contents;
+  const steps = record(action?.["runs"])["steps"];
+  const pin = record(record(Array.isArray(steps) ? steps[0] : undefined)["env"]);
+  const version = String(pin["GITLEAKS_VERSION"]);
+  const bin = join(tmpdir(), `pinned-tools-${process.getuid?.() ?? 0}`);
+  await mkdir(bin, { recursive: true });
+  const url = `https://github.com/gitleaks/gitleaks/releases/download/${version}/gitleaks_${version.slice(1)}_linux_x64.tar.gz`;
+  const fetched = await run(
+    [
+      "bash",
+      "-c",
+      '. "$1" && pinned_tool "$2" "$3" "$4" gitleaks',
+      "bash",
+      join(REPO, ".github/actions/_lib/pinned-tool.sh"),
+      bin,
+      url,
+      String(pin["GITLEAKS_SHA256"]),
+    ],
+    REPO,
+  );
+  if (fetched.status !== 0) throw new Error(`the pinned gitleaks did not arrive: ${fetched.said}`);
+  return { ...process.env, PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` };
+})();
+
+/** Shaped as a GitHub token, and made here, so that no file of this repo holds one. */
+const KEY = `ghp_${new Bun.CryptoHasher("sha256").update("made up").digest("hex").slice(0, 36)}`;
+const LEAK: Tree = { "src/app.env": `KEY=${KEY}\n` };
+
+type Settings = Readonly<Record<string, string>>;
+
+/** A repository with `tree` staged and git set as `settings`. */
+async function staged(tree: Tree, settings: Settings = {}): Promise<Fixture> {
+  const repo = await materialise(tree);
+  await git(repo.root, ["add", "--all"]);
+  for (const [name, value] of Object.entries(settings)) {
+    await git(repo.root, ["config", name, value]);
+  }
+  return repo;
+}
+
+/** The command in `root`, started by a git given `flags`, as a commit's hook is, with `variables` set. */
+async function scan(
+  root: string,
+  variables: Settings = {},
+  flags: readonly string[] = [],
+): Promise<Ran> {
+  const argv = ["git", ...flags, "-c", `alias.committing=!${COMMAND}`, "committing"];
+  return await run(argv, root, { ...WITH_GITLEAKS, ...variables });
+}
+
+/** A git first on PATH that runs `special` where its arguments match `pattern`, and is git itself otherwise. */
+async function standInGit(root: string, pattern: string, special: string): Promise<Settings> {
+  const real = Bun.which("git");
+  const path = join(root, "git");
+  await Bun.write(
+    path,
+    `#!/bin/sh\ncase "$*" in ${pattern}) ${special} ;; esac\nexec ${real} "$@"\n`,
+  );
+  await chmod(path, 0o755);
+  // git puts its own folder of programs first on the PATH of what an alias runs.
+  return { PATH: `${root}${delimiter}${WITH_GITLEAKS["PATH"] ?? ""}`, GIT_EXEC_PATH: root };
+}
+
+describe("a staged key is found", () => {
+  const FROM_FILE = { "core.attributesFile": "attributes" };
+
+  // The likeliest wrong command is the bare `gitleaks git --staged`, which
+  // passes each of these but the first; the next is one that sets `color.ui`
+  // alone, which `color.diff` wins over.
+  test.each<[string, Tree, Settings]>([
+    ["git's own defaults", LEAK, {}],
+    ["color.ui", LEAK, { "color.ui": "always" }],
+    ["color.diff", LEAK, { "color.diff": "always" }],
+    ["core.bigFileThreshold", LEAK, { "core.bigFileThreshold": "1" }],
+    ["core.attributesFile", { ...LEAK, attributes: "* -diff\n" }, FROM_FILE],
+    [
+      "a textconv from core.attributesFile",
+      { ...LEAK, attributes: "* diff=quiet\n" },
+      { ...FROM_FILE, "diff.quiet.textconv": "true" },
+    ],
+    ["a .gitattributes", { ...LEAK, ".gitattributes": "* -diff\n" }, {}],
+    ["diff.default.binary", LEAK, { "diff.default.binary": "true" }],
+    ["diff.default.textconv", LEAK, { "diff.default.textconv": "true" }],
+    ["git's own defaults, beside a NUL", { "src/app.env": `\0\nKEY=${KEY}\n` }, {}],
+  ])("under %s", async (_, tree, settings) => {
+    await using repo = await staged(tree, settings);
+    const { status, said } = await scan(repo.root);
+    expect(said).toContain("leaks found: 1");
+    expect(said).not.toContain(KEY);
+    expect(status).toBe(1);
+  });
+
+  // The likeliest wrong command sets GIT_CONFIG_COUNT, which a `-c` wins over.
+  test("under a commit that sets a colour itself", async () => {
+    await using repo = await staged(LEAK);
+    const { status, said } = await scan(repo.root, {}, ["-c", "color.diff=always"]);
+    expect(said).toContain("leaks found: 1");
+    expect(status).toBe(1);
+  });
+
+  // The likeliest wrong command sets `attr.tree`, which this variable wins over.
+  test("under a GIT_ATTR_SOURCE that hides it", async () => {
+    await using repo = await staged({ ...LEAK, ".gitattributes": "* -diff\n" });
+    const tree = (await git(repo.root, ["write-tree"])).trim();
+    const { status, said } = await scan(repo.root, { GIT_ATTR_SOURCE: tree });
+    expect(said).toContain("leaks found: 1");
+    expect(status).toBe(1);
+  });
+
+  // In a mount namespace, since git reads no other path for the machine's file.
+  test("under the machine's own /etc/gitattributes", async () => {
+    await using repo = await staged({ ...LEAK, attributes: "* -diff\n" });
+    const { status, said } = await run(
+      [
+        "bwrap",
+        "--dev-bind",
+        "/",
+        "/",
+        "--tmpfs",
+        "/etc",
+        "--ro-bind",
+        join(repo.root, "attributes"),
+        "/etc/gitattributes",
+        COMMAND,
+      ],
+      repo.root,
+      WITH_GITLEAKS,
+    );
+    expect(said).toContain("leaks found: 1");
+    expect(status).toBe(1);
+  });
+});
+
+// gitleaks drops its findings and ends with 0 once git writes to stderr, so the
+// likeliest wrong command is one that ends as gitleaks does.
+describe("a scan that did not finish is refused, and the reason named", () => {
+  test.each<[string, Settings, Settings, string]>([
+    ["git warns", { "core.fsyncObjectFiles": "true" }, {}, "core.fsyncObjectFiles is deprecated"],
+    ["git traces", {}, { GIT_TRACE: "1" }, "trace:"],
+    ["git stops", { "diff.orderFile": "/none" }, {}, "failed to read orderfile"],
+    ["git refuses a setting", { "diff.renames": "bogus" }, {}, "bad boolean config value"],
+  ])("where %s", async (_, settings, variables, why) => {
+    await using repo = await staged(LEAK, settings);
+    const { status, said } = await scan(repo.root, variables);
+    expect(said).toMatch(new RegExp(`secret-scan: this was no clean scan.*${why}`));
+    expect(status).toBe(2);
+  });
+
+  test("where .git/info/attributes sets how a file is diffed, which no option leaves unread", async () => {
+    await using repo = await staged({ ...LEAK, ".git/info/attributes": "* -diff\n" });
+    const { status, said } = await scan(repo.root);
+    expect(said).toContain("info/attributes sets how git diffs a file");
+    expect(status).toBe(2);
+  });
+
+  test("where git prints nothing of what is staged, and says nothing of it", async () => {
+    await using bin = await scratch();
+    await using repo = await staged(LEAK);
+    const mute = await standInGit(bin.root, "*-U0*", "exit 0");
+    const { status, said } = await scan(repo.root, mute);
+    expect(said).toContain("lines were added and gitleaks read none");
+    expect(status).toBe(2);
+  });
+
+  test("where git is too old to leave a .gitattributes unread", async () => {
+    await using bin = await scratch();
+    await using repo = await staged(LEAK);
+    const old = await standInGit(bin.root, "*--attr-source*", "exit 129");
+    const { status, said } = await scan(repo.root, old);
+    expect(said).toContain("git 2.41 or newer");
+    expect(status).toBe(2);
+  });
+});
+
+describe("a commit passes", () => {
+  const passes = async (root: string): Promise<void> => {
+    const { status, said } = await scan(root);
+    expect(said).toContain("no leaks found");
+    expect(status).toBe(0);
+  };
+
+  test("with no key in it, and with one that is not staged", async () => {
+    await using repo = await staged({
+      "src/app.ts": "export const held = 1;\n",
+      ".gitignore": ".env\n",
+      ".env": `KEY=${KEY}\n`,
+    });
+    await passes(repo.root);
+  });
+
+  // Each of these makes gitleaks call the file by another path, so a command
+  // that leaves it alone refuses a commit over a finding the repo has pinned.
+  test.each<[string, Settings]>([
+    ["diff.noprefix", { "diff.noprefix": "true" }],
+    ["prefixes of two folders", { "diff.srcPrefix": "x/y/", "diff.dstPrefix": "x/y/" }],
+  ])("with a finding .gitleaksignore names, under %s", async (_, settings) => {
+    const pinned = { ...LEAK, ".gitleaksignore": "src/app.env:github-pat:1\n" };
+    await using repo = await staged(pinned, settings);
+    await passes(repo.root);
+  });
+
+  // gitleaks reads nothing here and nothing is there to read, so the likeliest
+  // wrong command is one that refuses every scan of 0 bytes.
+  test("that adds no line: a rename, a deletion and an empty file", async () => {
+    await using repo = await staged({ "a.txt": "one\ntwo\nthree\n", "b.txt": "four\n" });
+    await git(repo.root, [...IDENTITY, "commit", "--quiet", "--message", "first"]);
+    await git(repo.root, ["mv", "a.txt", "c.txt"]);
+    await git(repo.root, ["rm", "--quiet", "b.txt"]);
+    await Bun.write(join(repo.root, "empty.txt"), "");
+    await git(repo.root, ["add", "empty.txt"]);
+    await passes(repo.root);
+  });
+
+  // `diff.submodule = log` prints no line for a new submodule, which reads as a
+  // scan that missed one.
+  test("that adds a submodule, under diff.submodule", async () => {
+    await using repo = await staged({}, { "diff.submodule": "log" });
+    const commit = "1".repeat(40);
+    await git(repo.root, ["update-index", "--add", "--cacheinfo", `160000,${commit},module`]);
+    await passes(repo.root);
+  });
+});

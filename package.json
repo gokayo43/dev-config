@@ -14,7 +14,7 @@
     "dev-server": "./dev-server.ts",
     "duplicate-code": "./duplicate-code.ts",
     "request-timing-report": "./request-timing-report.ts",
-    "staged-secrets": "./staged-secrets.sh",
+    "staged-secrets": "./secret-scan.sh",
     "test-kinds": "./dist/test-kinds-command.js"
   },
   "files": [
@@ -54,7 +54,7 @@
     "request-timing-report.ts",
     "request-timing-route.ts",
     "request-timing-summary.ts",
-    "staged-secrets.sh",
+    "secret-scan.sh",
     "bun-test.d.ts",
     "css-custom-properties.d.ts",
     "anti-slop"
