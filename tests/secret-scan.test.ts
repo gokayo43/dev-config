@@ -3,7 +3,7 @@
  * the gitleaks this repo pins and git repositories set up to hide a key from it.
  */
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 
@@ -95,10 +95,9 @@ async function standInGit(root: string, pattern: string, special: string): Promi
   const path = join(root, "git");
   await Bun.write(
     path,
-    `#!/bin/sh\ncase "$*" in ${pattern}) ${special} ;; esac\nexec ${real} "$@"\n`,
+    `#!/bin/sh\ngit=${real}\ncase "$*" in ${pattern}) ${special} ;; esac\nexec $git "$@"\n`,
   );
   await chmod(path, 0o755);
-  // git puts its own folder of programs first on the PATH of what an alias runs.
   return { PATH: `${root}${delimiter}${WITH_GITLEAKS["PATH"] ?? ""}`, GIT_EXEC_PATH: root };
 }
 
@@ -203,6 +202,21 @@ describe("a scan that did not finish is refused, and the reason named", () => {
     expect(status).toBe(2);
   });
 
+  // gitleaks reads what a git that died had printed, and ends as if it were all.
+  test.each([
+    ["is killed", "kill -9 $$", "Killed"],
+    ["is told to stop", "kill -15 $$", "Terminated"],
+    ["fails without a word", "exit 1", "git did not finish (1)"],
+  ])("where git %s after the first of two files", async (_, end, why) => {
+    await using bin = await scratch();
+    await using repo = await staged({ "a.txt": "a\n", ...LEAK });
+    const dying = await standInGit(bin.root, "*-U0*", `$git "$@" | head -n 7; ${end}`);
+    const ran = await scan(repo.root, dying);
+    expect(ran.said).toContain("secret-scan: this was no clean scan");
+    expect(ran.said).toContain(why);
+    expect(ran.status).toBe(2);
+  });
+
   test("where git is too old to leave a .gitattributes unread", async () => {
     await using bin = await scratch();
     await using repo = await staged(LEAK);
@@ -212,6 +226,19 @@ describe("a scan that did not finish is refused, and the reason named", () => {
     expect(status).toBe(2);
   });
 });
+
+// Either names rules that find nothing, and gitleaks takes them over its own.
+test.each([["GITLEAKS_CONFIG"], ["GITLEAKS_CONFIG_TOML"]])(
+  "a staged key is found whatever %s names",
+  async (name) => {
+    const rules = '[[rules]]\nid = "none"\nregex = "z{9}"\n';
+    await using repo = await staged({ ...LEAK, "rules.toml": rules });
+    const value = name === "GITLEAKS_CONFIG" ? join(repo.root, "rules.toml") : rules;
+    const { status, said } = await scan(repo.root, { [name]: value });
+    expect(said).toContain("leaks found: 1");
+    expect(status).toBe(1);
+  },
+);
 
 describe("a commit passes", () => {
   const passes = async (root: string): Promise<void> => {
@@ -225,6 +252,14 @@ describe("a commit passes", () => {
       "src/app.ts": "export const held = 1;\n",
       ".gitignore": ".env\n",
       ".env": `KEY=${KEY}\n`,
+    });
+    await passes(repo.root);
+  });
+
+  test("with a comment on diffs in .git/info/attributes", async () => {
+    await using repo = await staged({
+      "a.txt": "a\n",
+      ".git/info/attributes": "# how we diff files\n",
     });
     await passes(repo.root);
   });
@@ -268,10 +303,11 @@ describe("the action over a history", () => {
   const PIN = Object.fromEntries(
     Object.entries(record(STEP["env"])).map(([name, value]) => [name, String(value)]),
   );
-  const act = async (root: string): Promise<Ran> =>
+  const act = async (root: string, variables: Settings = {}): Promise<Ran> =>
     await run(["bash", "-c", String(STEP["run"])], root, {
       ...process.env,
       ...PIN,
+      ...variables,
       RUNNER_TEMP: TOOLS,
       GITHUB_ACTION_PATH: join(REPO, ACTION),
     });
@@ -285,6 +321,39 @@ describe("the action over a history", () => {
     expect(said).toContain("leaks found: 1");
     expect(said).not.toContain(KEY);
     expect(status).toBe(1);
+  });
+
+  test("finds a key in the first commit under log.showRoot = false", async () => {
+    await using repo = await history(LEAK, { ...LEAK, "a.txt": "a\n" });
+    await git(repo.root, ["config", "log.showRoot", "false"]);
+    const { status, said } = await act(repo.root);
+    expect(said).toContain("leaks found: 1");
+    expect(status).toBe(1);
+  });
+
+  test("finds a key in a file that took the place of a symlink", async () => {
+    await using repo = await history({ "a.txt": "a\n" });
+    const commit = async (): Promise<void> => {
+      await git(repo.root, ["add", "--all"]);
+      await git(repo.root, [...IDENTITY, "commit", "--quiet", "--message", "next"]);
+    };
+    await symlink("a.txt", join(repo.root, "b.txt"));
+    await commit();
+    await rm(join(repo.root, "b.txt"));
+    await Bun.write(join(repo.root, "b.txt"), `KEY=${KEY}\n`);
+    await commit();
+    const { status, said } = await act(repo.root);
+    expect(said).toContain("leaks found: 1");
+    expect(status).toBe(1);
+  });
+
+  test("fails where git dies halfway", async () => {
+    await using bin = await scratch();
+    await using repo = await history({ "a.txt": "a\n" }, { ...LEAK, "a.txt": "a\n" });
+    const dying = await standInGit(bin.root, "*-U0*", '$git "$@" --reverse | head -n 13; exit 1');
+    const { status, said } = await act(repo.root, dying);
+    expect(said).toContain("git did not finish (1)");
+    expect(status).toBe(2);
   });
 
   test("fails where git warns, and names the warning", async () => {
