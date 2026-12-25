@@ -78,6 +78,10 @@ const VALIDATION = await (async (): Promise<string> => {
   return script;
 })();
 
+/** A step that runs the caller's setup command, which the guard only reads. */
+const isSetup = (step: unknown): boolean =>
+  scriptOf(step) !== VALIDATION && scriptOf(step).includes("$SETUP_COMMAND");
+
 /** The guard step's own `env:`, found by the script it carries. */
 const GUARD_ENV = record(record(STEPS.find((step) => scriptOf(step) === VALIDATION))["env"]);
 
@@ -510,10 +514,6 @@ describe("the runner a caller names, and the machine setup it hands the static j
     ]),
   ] as const;
 
-  /** A step that runs the command, which the guard only reads. */
-  const isSetup = (step: unknown): boolean =>
-    scriptOf(step) !== VALIDATION && scriptOf(step).includes("$SETUP_COMMAND");
-
   /** Where a step of the static job sits, found by the action it names. */
   const indexOfAction = (name: string): number =>
     STEPS.findIndex((step) => textAt(record(step), "uses").includes(`/actions/${name}@`));
@@ -645,17 +645,24 @@ describe("the suite on a machine of its own", () => {
   // package or a generated file, and a checkout that keeps the job's token hands it
   // to every dependency the install runs.
   test("the job makes the machine ready in the order the static job does, and keeps no token", () => {
-    const [checkout, , setup, install, build, suite] = SUITE_STEPS.map((step) => record(step));
-    expect(SUITE_STEPS).toHaveLength(6);
-    expect(textAt(checkout, "uses")).toStartWith("actions/checkout@");
-    expect(record(checkout?.["with"])).toEqual({ "persist-credentials": false });
     const inStatic = STEPS.map((step) => record(step));
-    const setupInStatic = inStatic.find((step) => step["run"] === setup?.["run"]);
-    expect(setup).toEqual({ ...setupInStatic, if: "inputs['setup-command'] != ''" });
-    expect(inStatic).toContainEqual(install);
-    expect(inStatic.find((step) => step["run"] === build?.["run"])?.["if"]).toBe(build?.["if"]);
-    expect([build?.["run"], build?.["if"]]).toEqual(["bun run build", "inputs.build"]);
-    expect([suite]).toEqual(suiteOf(SUITE_STEPS));
+    const like = (match: (step: ConfigObject) => boolean, over: ConfigObject) => ({
+      ...inStatic.find(match),
+      ...over,
+    });
+    const uses = (action: string) => (step: ConfigObject) => textAt(step, "uses").includes(action);
+    const [checkout, bun, ...ready] = SUITE_STEPS.map((step) => record(step));
+    expect(checkout).toEqual({
+      uses: expect.stringMatching(/^actions\/checkout@/),
+      with: { "persist-credentials": false },
+    });
+    expect(bun).toEqual(like(uses("oven-sh/setup-bun@"), {}));
+    expect(ready).toEqual([
+      like(isSetup, { if: "inputs['setup-command'] != ''" }),
+      like(uses("/actions/install@"), {}),
+      { if: "inputs.build", run: "bun run build" },
+      ...suiteOf(SUITE_STEPS),
+    ]);
   });
 
   // A suite that passed is what the lane's score stands on, and a job sees no
