@@ -38,7 +38,7 @@ const pool = createPool({ socketPath: database.socket, user: "root", password })
 
 | Input        | What it is                                                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`      | the image, pulled first where the machine does not have it                                                                                    |
+| `image`      | the image, pulled first where the machine does not have it, and pulled again for some two minutes while its registry refuses for now          |
 | `socket`     | the path inside the container where the server makes its socket; its folder is mounted from this machine, so it holds nothing the image needs |
 | `scratch`    | an existing folder on this machine that is the caller's own; the disk under it holds the container's output until it ends                     |
 | `ready`      | handed the socket's path on this machine; resolves once the server answers, rejects while it does not yet                                     |

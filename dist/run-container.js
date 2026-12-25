@@ -61,8 +61,37 @@ async function docker(args, program) {
 	if (code !== 0) throw new Error(`\`docker ${args[0]}\` exited ${code}: ${[stderr, stdout].find((said) => said !== "") ?? "(no output)"}`);
 	return stdout;
 }
+/**
+* What is said when a later pull may go well: the registry refuses an address that asks too often, and GitHub's machines
+* share theirs with strangers, or it could not be reached. An image that is not there is said in other words.
+*/
+const PASSES = /toomanyrequests|rate exceeded|too many requests|\b50[0234]\b|timeout|timed out|connection re(?:set|fused)|\bEOF\b/i;
+/** Milliseconds before each further pull, some two minutes in all. */
+const PAUSES = [
+	3e3,
+	8e3,
+	2e4,
+	4e4,
+	6e4
+];
+async function pull(image, pauses) {
+	try {
+		await docker([
+			"pull",
+			"--quiet",
+			image
+		]);
+	} catch (error) {
+		const [pause, ...later] = pauses;
+		if (pause === void 0 || !(error instanceof Error) || !PASSES.test(error.message)) throw error;
+		const wait = pause * (.5 + Math.random());
+		process.stderr.write(`${error.message}\nPulling it again in ${Math.round(wait / 1e3)} s\n`);
+		await setTimeout$1(wait);
+		await pull(image, later);
+	}
+}
 /** What `docker image inspect` answers in `format`, the image pulled first where this machine does not have it. */
-async function inspectedImage(image, format) {
+async function inspectedImage(image, format, pauses = PAUSES) {
 	const inspect = [
 		"image",
 		"inspect",
@@ -73,11 +102,7 @@ async function inspectedImage(image, format) {
 	const held = await dockerAnswer(inspect);
 	if (held.code === 0) return held.stdout;
 	process.stderr.write(`Pulling ${image}, which this machine does not have yet\n`);
-	await docker([
-		"pull",
-		"--quiet",
-		image
-	]);
+	await pull(image, pauses);
 	return await docker(inspect);
 }
 // run-folder.ts

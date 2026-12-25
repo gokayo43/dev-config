@@ -39,3 +39,30 @@ test("an image is pulled once, only where this machine does not have it", async 
     "image inspect\npull --quiet\nimage inspect\nimage inspect\n",
   );
 });
+
+// Kills a pull that gives up at the first refusal, one that never gives up, and one that asks again for an image that is not there.
+test.each([
+  ["refused twice", "toomanyrequests: Rate exceeded", 2, "held", 3],
+  ["refused each time", "toomanyrequests: Rate exceeded", 9, "exited 1: toomanyrequests", 4],
+  ["of an image that is not there", "manifest unknown", 1, "exited 1: manifest unknown", 1],
+])("a pull %s", async (_, says, refusals, end, pulls) => {
+  await using fake = await standIn(`
+    case "$1" in
+      image) if [ -e pulled ]; then echo held; else exit 1; fi ;;
+      pull)
+        echo pull >> asked
+        if [ "$(wc -l < asked)" -le ${refusals} ]; then echo "${says}" >&2; exit 1; fi
+        touch pulled ;;
+    esac
+  `);
+  const asking = `
+    import { inspectedImage } from ${JSON.stringify(join(import.meta.dir, "..", "docker.ts"))};
+    console.log(await inspectedImage("some:image", "x", [0, 0, 0]).catch((error) => error.message));
+  `;
+  const child = Bun.spawn([process.execPath, "-e", asking], {
+    env: { ...process.env, PATH: fake.PATH },
+    stderr: "pipe",
+  });
+  expect(await new Response(child.stdout).text()).toContain(end);
+  expect(await Bun.file(join(fake.folder, "asked")).text()).toBe("pull\n".repeat(pulls));
+});
