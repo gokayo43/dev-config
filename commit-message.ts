@@ -9,7 +9,7 @@ export interface Judgement {
   readonly errors: readonly Fault[];
   /** What is said and refuses nothing. */
   readonly warnings: readonly Fault[];
-  /** The first line as it should read, where one rewrite of it breaks no rule and changes no word. */
+  /** The first line with its spaces, the case of its type and its full stop put right, where that breaks no rule. */
   readonly corrected?: string;
 }
 
@@ -46,9 +46,14 @@ const SCISSORS = "# ------------------------ >8 ------------------------";
 
 const FOOTER = /^(?:BREAKING CHANGE|[\w-]+)(?::\s+|\s+#).|^(?:\*\s+)?BREAKING[ -]CHANGE:/i;
 
-/** Judges the text of git's message file by the rules of Conventional Commits. */
-export function judge(text: string): Judgement {
-  const [header, ...rest] = linesOf(text);
+/**
+ * Judges the text of git's message file by the rules of Conventional Commits.
+ * `edited` says the message went through an editor: only then does git leave
+ * the lines that start with `#` out of the commit.
+ */
+export function judge(text: string, edited: boolean): Judgement {
+  const lines = text.split(/\r?\n/);
+  const [header, ...rest] = fromFirstWord(edited ? withoutComments(lines) : lines);
   if (header === undefined || WRITTEN_BY_A_TOOL.some((shape) => shape.test(header))) {
     return { errors: [], warnings: [] };
   }
@@ -61,11 +66,12 @@ export function judge(text: string): Judgement {
   };
 }
 
-/** The lines git will commit, from the first that says something. */
-function linesOf(text: string): string[] {
-  const all = text.split(/\r?\n/);
-  const cut = all.indexOf(SCISSORS);
-  const lines = (cut === -1 ? all : all.slice(0, cut)).filter((line) => !line.startsWith("#"));
+function withoutComments(lines: readonly string[]): string[] {
+  const cut = lines.indexOf(SCISSORS);
+  return (cut === -1 ? lines : lines.slice(0, cut)).filter((line) => !line.startsWith("#"));
+}
+
+function fromFirstWord(lines: readonly string[]): readonly string[] {
   const first = lines.findIndex((line) => line.trim() !== "");
   return first === -1 ? [] : lines.slice(first);
 }
@@ -113,10 +119,13 @@ function endsInFullStop(header: string): boolean {
 }
 
 function correctedOf(header: string): string | undefined {
-  const trimmed = header.trim();
-  const corrected = (endsInFullStop(trimmed) ? trimmed.replace(/\s*\.+$/, "") : trimmed)
+  const corrected = header
+    .trim()
+    .replace(/(?<=\p{L}{2}|\d|[)\]`'"])\.$/u, "")
     .replace(/^\w+/, (type) => type.toLowerCase())
-    .replace(/^(\w+(?:\([^()]*\))?!?)\s*:\s*/, "$1: ");
+    .replace(/^(\w+(?:\([^()]*\))?!?) +: /, "$1: ")
+    // `build:web` and `test::unit` may be names, so a bare type is no sign of a space left out.
+    .replace(/^(\w+(?:\([^()]*\)!?|!)):(?=[^\s:])/, "$1: ");
   return errorsOf(corrected).length === 0 ? corrected : undefined;
 }
 

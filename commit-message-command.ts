@@ -33,7 +33,9 @@ if (path === undefined || more.length > 0) {
   stop("takes the message file and nothing else\n\nusage: commit-message <file>");
 }
 
-const { errors, warnings, corrected } = judge(textOf(path));
+// git sets GIT_EDITOR to `:` for the hook of a commit whose message no editor opened (githooks(5)).
+const edited = process.env["GIT_EDITOR"] !== ":";
+const { errors, warnings, corrected } = judge(textOf(path), edited);
 const say = (kind: string, faults: readonly Fault[]): string[] =>
   faults.map(({ rule, message }) => `commit-message: ${kind} ${rule}: ${message}\n`);
 process.stderr.write(
