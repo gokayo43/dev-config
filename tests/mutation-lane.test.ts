@@ -316,6 +316,11 @@ describe("the mutation lane short of a run", () => {
       "apps/group/api/src/domain/fee.ts",
       "no domain file changed",
     ],
+    [
+      "that is a fixture in the domain",
+      "apps/api/src/domain/fee.fixture.ts",
+      "no domain file changed",
+    ],
   ])("a file changed %s", async (_, file, note) => {
     // README asks a repo to write the reason for an override beside it, so the
     // declaration arrives in a dialect JSON.parse refuses.
