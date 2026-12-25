@@ -31,6 +31,19 @@ export async function reaches(pid: number, state: string): Promise<void> {
 }
 
 /**
+ * Waits until a process no longer runs, reaped or not. A process closes its
+ * files before the kernel lists it as exited, so whoever read its pipes to
+ * their end can still find it running.
+ */
+export async function stops(pid: number): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if ((await procStat(pid))?.alive !== true) return;
+    await Bun.sleep(25);
+  }
+  throw new Error(`process ${pid} never stopped`);
+}
+
+/**
  * Waits until every thread of a process has exited, as the kernel lists its
  * threads under `/proc/<pid>/task`. A killed process shows `Z` while its other
  * threads are still exiting, so the state letter alone comes too early.

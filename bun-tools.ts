@@ -7,8 +7,8 @@
  * `node_modules/.bin`, which every package script would then run in place of
  * the repo's own.
  */
-import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
@@ -40,6 +40,7 @@ const PASSED_ON = [
 ] as const;
 
 const WRONG_ARGUMENTS = 2;
+const SHARED_FILE = 125;
 const CANNOT_RUN = 126;
 const NOT_INSTALLED = 127;
 
@@ -113,6 +114,51 @@ function versionIn(manifest: string): string {
   return held.version;
 }
 
+/** What makes `lint` write. */
+const FIXES = /^--fix(-suggestions|-dangerously)?(=|$)/u;
+/** What makes a run answer and write nothing, whatever else it was asked. */
+const ANSWERS =
+  /^--(check|debug-check|doctor|fix-dry-run|help|list-different|list-files|version)$|^--(find-config-path|stdin-filepath)(=|$)/u;
+/** The same for `fmt`, in the short flags, which can stand together: `-lu`. */
+const SHORT_ANSWERS = /^-[a-z]*[chl]/u;
+
+/** Whether the command was asked to change files, which `fmt` does unless told otherwise. */
+function writes(command: string, args: readonly string[]): boolean {
+  if (args.some((arg) => ANSWERS.test(arg))) return false;
+  if (command === "lint") return args.some((arg) => FIXES.test(arg));
+  return command === "fmt" && !args.some((arg) => SHORT_ANSWERS.test(arg));
+}
+
+/**
+ * Ends the run where it would write a file that has a second name on the disk.
+ * An installer hard-links a package to its store, and so to every other install
+ * of it, and a tool that writes one writes them all. The tool itself says which
+ * files it would write, since what it skips is its own to know.
+ */
+function keepShared(program: string, asked: readonly string[], args: readonly string[]): void {
+  // Ahead of the caller's own, since after a `--` it would be the name of a file.
+  const listed = spawnSync(program, [...asked, "--list-files", ...args], {
+    encoding: "utf8",
+    maxBuffer: Infinity,
+  });
+  if (listed.error !== undefined) stop(`${program}: ${listed.error.message}`, CANNOT_RUN);
+  if (listed.status !== 0) stop(`it could not list its files\n${listed.stderr}`, SHARED_FILE);
+  const files = listed.stdout.split("\n").filter((line) => line !== "");
+  const unseen = files.find((file) => !existsSync(file));
+  if (unseen !== undefined) {
+    stop(
+      `nothing was written: it would write ${unseen}, which is not to be found from here, so nothing says whether other installs share it. Run it from that file's own folder, without --cwd.`,
+      SHARED_FILE,
+    );
+  }
+  const shared = files.filter((file) => statSync(file).nlink > 1);
+  if (shared.length === 0) return;
+  stop(
+    `nothing was written: ${String(shared.length)} of the files it would write have a second name on this disk, which would change too, the first ${String(shared[0])}. An installed package is linked like that: move its folder out of the repository, or name it in .gitignore. A file of the repository's own comes loose by putting a copy in its place.`,
+    SHARED_FILE,
+  );
+}
+
 const [command = "", ...args] = process.argv.slice(2);
 const flags = COMMANDS.get(command);
 if (flags === undefined) {
@@ -126,6 +172,7 @@ if (flags === undefined) {
 const manifest = manifestOf(packageHere());
 const program = join(dirname(manifest), "bin", process.platform === "win32" ? "bun.exe" : "bun");
 process.stderr.write(`bun ${command} ${versionIn(manifest)}\n`);
+if (writes(command, args)) keepShared(program, [command, ...flags], args);
 
 // Before the program is started, or a signal between the two would end this
 // process alone and leave the program running.
