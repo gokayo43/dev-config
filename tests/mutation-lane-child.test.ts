@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { GRACE_MS, ran } from "../.github/actions/mutation-lane/child.ts";
-import { procStat } from "../file-lock.ts";
+import { stops } from "./proc-reading.ts";
 import { scratch } from "./tree.ts";
 
 const DRIVER = join(import.meta.dir, "mutation-lane-child-driver.ts");
@@ -117,8 +117,6 @@ describe("the child the lane runs", () => {
 
     expect(run.ended).toBe(true);
     expect(finished).toBeLessThan(deadline + GRACE_MS);
-    // Whatever adopted the grandchild reaps it on its own time, so it may still
-    // be listed, dead.
-    expect((await procStat(await pidIn(dir.root)))?.alive === true).toBe(false);
+    await stops(await pidIn(dir.root));
   });
 });
