@@ -46,21 +46,31 @@ on:
         default: 15
       runner:
         description: >-
-          The one runner label every job of this workflow runs on, naming an x64 Linux
-          runner: the gates download x64 Linux builds of their tools. Empty runs on the
+          The one runner label every job of this workflow runs on, the `suite` job
+          apart, naming an x64 Linux runner: the gates download x64 Linux builds of
+          their tools. Empty runs on the
           two labels the fleet's own runners carry, `self-hosted` and `linux`.
           README's "Where it runs" says what a runner that starts empty for every job
           gives up.
         type: string
         default: ""
+      suite-runner:
+        description: >-
+          Runs the test suite in a job of its own, `suite`, beside the static job and
+          on this runner label, for a suite that uses every processor of a larger
+          machine. Empty runs the suite in the static job. Refused beside
+          `mutation-lane`, which needs the suite passed in its own job.
+        type: string
+        default: ""
       setup-command:
         description: >-
-          Shell code the static job runs right before it installs the repo's
-          dependencies, for a runner that starts empty of what the suite needs from
-          the machine, such as an apt package. A rerun runs it again, so it has to be
-          safe to run twice. Needs a runner of the caller's own: refused when `runner`
-          is empty or is `self-hosted`, `linux` or `x64` in any case, the labels the
-          fleet's own runners carry.
+          Shell code the job that runs the suite runs right before it installs the
+          repo's dependencies, for a runner that starts empty of what the suite needs
+          from the machine, such as an apt package. A rerun runs it again, so it has to
+          be safe to run twice. Needs a runner of the caller's own: refused when the
+          label that job runs on, `suite-runner` or else `runner`, is empty or is
+          `self-hosted`, `linux` or `x64` in any case, the labels the fleet's own
+          runners carry.
         type: string
         default: ""
       database:
@@ -269,7 +279,8 @@ env:
 jobs:
   static:
     # Empty `runner` is the two labels the fleet's own runners carry, and the
-    # database job reads the same input. A label no runner carries queues the
+    # database job reads the same input. `suite` alone names another. A label no
+    # runner carries queues the
     # job until GitHub cancels it after a day rather than failing it. That, what
     # a shared persistent machine changes about service ports and the workspace,
     # and what a fresh machine per job gives up: README, "Where it runs".
@@ -372,6 +383,7 @@ jobs:
           AFFECTED: ${{ inputs.affected }}
           STATIC_TIMEOUT_MINUTES: ${{ inputs['static-timeout-minutes'] }}
           RUNNER: ${{ inputs.runner }}
+          SUITE_RUNNER: ${{ inputs['suite-runner'] }}
           SETUP_COMMAND: ${{ inputs['setup-command'] }}
         run: |
           set -euo pipefail
@@ -452,12 +464,16 @@ jobs:
           if [ "$MUTATION_LANE" != true ] && [ -n "$MUTATION_FLOOR" ]; then
             refuse "mutation-floor needs mutation-lane: true — the score it bounds is measured by that step"
           fi
+          if [ "$MUTATION_LANE" = true ] && [ -n "$SUITE_RUNNER" ]; then
+            refuse "suite-runner needs mutation-lane: false — the lane scores a suite that passed in its own job, and suite-runner moves the suite to another"
+          fi
           # Empty and the three labels the fleet's runners carry, lowered,
           # because GitHub matches a label without regard to case.
-          case ${RUNNER,,} in
+          machine=${SUITE_RUNNER:-$RUNNER}
+          case ${machine,,} in
             "" | self-hosted | linux | x64)
               if [ -n "$SETUP_COMMAND" ]; then
-                refuse "setup-command needs a runner of the caller's own — runner reads \"$RUNNER\", and empty, self-hosted, linux or x64, in any case, names the fleet's own runners, which are shared and persistent, provisioned by their operator, and give a job no sudo"
+                refuse "setup-command needs a runner of the caller's own — the suite's job reads \"$machine\", and empty, self-hosted, linux or x64, in any case, names the fleet's own runners, which are shared and persistent, provisioned by their operator, and give a job no sudo"
               fi
               ;;
           esac
@@ -506,7 +522,7 @@ jobs:
       # command reaches the shell as data, the way db-gate hands start-command
       # to one.
       - name: The caller's machine setup
-        if: inputs['setup-command'] != ''
+        if: inputs['setup-command'] != '' && inputs['suite-runner'] == ''
         timeout-minutes: 5
         env:
           SETUP_COMMAND: ${{ inputs['setup-command'] }}
@@ -541,7 +557,8 @@ jobs:
           bun run typecheck ${TURBO_AFFECTED:-}
       - run: bun run knip
 
-      - uses: gokayo43/dev-config/.github/actions/test-suite@83ed183cc948eb47050b4f235edd94a35d897603 # v0.69.0
+      - if: inputs['suite-runner'] == ''
+        uses: gokayo43/dev-config/.github/actions/test-suite@83ed183cc948eb47050b4f235edd94a35d897603 # v0.69.0
         with:
           nightly: ${{ inputs.nightly }}
           test-network: ${{ inputs['test-network'] }}
@@ -564,6 +581,44 @@ jobs:
         uses: gokayo43/dev-config/.github/actions/mutation-lane@83ed183cc948eb47050b4f235edd94a35d897603 # v0.69.0
         with:
           mutation-floor: ${{ inputs['mutation-floor'] }}
+
+  # The suite apart from the static job, for a caller whose suite uses every
+  # processor of a machine while everything else in that job uses one: a managed
+  # runner is paid per processor, so the two on one large machine pay for
+  # processors that wait. The static job's steps that run the suite stand aside
+  # on the same input, so a run has the suite once.
+  suite:
+    if: inputs['suite-runner'] != ''
+    runs-on: ${{ inputs['suite-runner'] }}
+    timeout-minutes: ${{ inputs.nightly && 60 || inputs['static-timeout-minutes'] }}
+    steps:
+      # One commit: the gates that read history are the static job's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: The caller's machine setup
+        if: inputs['setup-command'] != ''
+        timeout-minutes: 5
+        env:
+          SETUP_COMMAND: ${{ inputs['setup-command'] }}
+        run: bash -eo pipefail -c "$SETUP_COMMAND"
+
+      - uses: gokayo43/dev-config/.github/actions/install@83ed183cc948eb47050b4f235edd94a35d897603 # v0.69.0
+        with:
+          git-ssh-key: ${{ secrets['git-ssh-key'] }}
+
+      # A suite may read what the build generates.
+      - if: inputs.build
+        run: bun run build
+
+      - uses: gokayo43/dev-config/.github/actions/test-suite@83ed183cc948eb47050b4f235edd94a35d897603 # v0.69.0
+        with:
+          nightly: ${{ inputs.nightly }}
+          test-network: ${{ inputs['test-network'] }}
+          test-suite-evidence: ${{ inputs['test-suite-evidence'] }}
 
   database:
     if: inputs.database == 'postgres'
