@@ -30,7 +30,7 @@ const WINDOW = 12;
  * commits its build — this one does — holds as a second copy of its source.
  */
 function isGraded(path: string): boolean {
-  return !path.endsWith(".d.ts") && !path.split("/").includes("dist");
+  return !/\.d\.[cm]?ts$/.test(path) && !path.split("/").includes("dist");
 }
 
 const READS_THE_BASE_REF =

@@ -176,7 +176,7 @@ describe("a run of the mutation lane", () => {
 
     expect(messages(verdict)).toEqual([]);
     expect(verdict.note).toBe(
-      "mutation score 57.1% over 1 changed domain file, 2 mutants on this branch's own lines taken out by a `Stryker disable`",
+      "mutation score 57.1% over 1 changed domain file, 2 mutants taken out by a `Stryker disable`, 2 of them on this branch's own lines",
     );
     expect(verdict.table).toEqual(
       containing("- `src/domain/pricing.ts:11` `the fee is a product decision, not arithmetic`"),

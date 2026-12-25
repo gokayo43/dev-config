@@ -12,6 +12,7 @@ import {
   directivesIn,
   DISABLE_MUTANTS,
   type Event,
+  opening,
   plural,
   type Problem,
   type Verdict,
@@ -451,8 +452,6 @@ export async function mutationLane({
   }
 }
 
-const DISABLES = new RegExp(String.raw`(?:\/\/|\/\*)\s*${DISABLE_MUTANTS}\b`);
-
 /**
  * Every `Stryker disable` of these files, with its reason. Read from the source,
  * because Stryker takes a reason only after a colon: of one written after ` -- `,
@@ -464,7 +463,10 @@ async function disablesIn(
 ): Promise<Map<string, Directive[]>> {
   const found = new Map<string, Directive[]>();
   for (const file of files) {
-    found.set(file, directivesIn(await Bun.file(join(root, file)).text(), DISABLES));
+    found.set(
+      file,
+      directivesIn(await Bun.file(join(root, file)).text(), opening(DISABLE_MUTANTS)),
+    );
   }
   return found;
 }

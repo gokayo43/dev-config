@@ -4,6 +4,7 @@ import {
   directivesIn,
   DISABLE_MUTANTS,
   KEEP_CLONE,
+  opening,
   type Problem,
   REASON,
   repoFiles,
@@ -24,8 +25,10 @@ import {
  * `Stryker restore` is not here. It ends a disabled region rather than opening
  * one, and the reason it is asking for was owed at the `disable` above it.
  */
-const DIRECTIVE = new RegExp(
-  String.raw`(?:\/\/|\/\*)\s*(?:(?:oxlint|eslint)-disable(?:-next-line|-line)?|${DISABLE_MUTANTS}|${KEEP_CLONE})\b`,
+const DIRECTIVE = opening(
+  String.raw`(?:oxlint|eslint)-disable(?:-next-line|-line)?`,
+  DISABLE_MUTANTS,
+  KEEP_CLONE,
 );
 
 /**

@@ -335,8 +335,13 @@ export function directivesIn(source: string, pattern: RegExp): Directive[] {
   });
 }
 
+/** What opens a comment that names one of these directives, each a regular expression. */
+export function opening(...directives: readonly string[]): RegExp {
+  return new RegExp(String.raw`(?:\/\/|\/\*)\s*(?:${directives.join("|")})\b`);
+}
+
 /** The extensions source is written in, as pathspecs: every gate that reads a repo's code reads these. */
-export const SOURCE = ["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"];
+export const SOURCE = ["*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"];
 
 /**
  * The directive that keeps a clone the duplicate-code gate would refuse, which

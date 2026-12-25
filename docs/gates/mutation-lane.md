@@ -160,8 +160,8 @@ different things:
 | `Survived`   | tests ran the line and all passed | a case that fails on the replacement |
 | `NoCoverage` | no test reached the line at all   | a test that reaches it               |
 
-`Killed` and `Timeout` are caught. A mutant that would not compile, and one the
-`Stryker disable` took out, is neither caught nor missed: outside the ratio rather than a
+`Killed` and `Timeout` are caught. A mutant that would not compile, and a disabled
+one, is neither caught nor missed: outside the ratio rather than a
 zero in it — Stryker's own definition of the score, kept rather than reinvented.
 
 **A mutant the run produced no verdict for is the third thing**, and the one
@@ -208,9 +208,11 @@ and what a later branch writes there. So it is for a file that holds only
 wording or looks, and a rule that decides something moves out of it.
 
 What it costs is that an untested rule can be disabled as easily as a label, and
-no gate can tell the two apart. The review does. The summary counts the mutants
-the branch took out on its own lines and lists every `Stryker disable` of the
-files that hold them, with its reason. That there is a reason, in the
+no gate can tell the two apart. The review does. It reads each new directive in
+the change itself, since the lane may run only once the review is over. The
+run's note counts the mutants taken out, and its summary lists every `Stryker
+disable` of the files that hold them, with its reason, so new lines under a
+directive that stood there already are seen too. That there is a reason, in the
 ` -- reason` form every other suppression in this house pays, is [suppression
 hygiene](suppression-hygiene.md)'s to refuse.
 
@@ -422,7 +424,7 @@ At the default that is a minute a hang, where Stryker's defaults ended one at
 ## The score, and the floor
 
 The mutation score over the files the branch touched goes to the run summary
-whenever at least one mutant counts toward it, passing or failing, with the
+whenever at least one mutant counts toward it or was disabled, passing or failing, with the
 undetected mutants on the branch's own lines listed under it and a **Not
 graded** row counting the mutants the run produced no verdict for — which, on
 any run that reaches the summary at all, are exactly the static ones, because the run's suite passed unmutated and every other
@@ -448,7 +450,8 @@ red CI run that teaches everyone to ignore red CI runs.
 The floor and the containment rule cover each other. Containment lets a mutant
 past when a branch edits one line of a block it did not write; the floor is
 still measured over every mutant in every file the branch touched, so a file
-whose score is falling says so whoever wrote the lines.
+whose score is falling says so whoever wrote the lines. A disabled mutant is the
+exception, and the note counts it.
 
 ## Turning it on
 

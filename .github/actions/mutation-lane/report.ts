@@ -290,16 +290,14 @@ export function verdict(
     };
   }
 
-  const takenOut = graded
-    .filter((each) => each.own && each.mutant.status === "Ignored")
-    .map((each) => each.mutant);
+  const takenOut = graded.filter((each) => each.mutant.status === "Ignored");
   const reasons = reasonsGiven(takenOut, disables);
 
   const counted = tally(graded);
   if (counted === undefined) {
     const outside = graded.filter((each) => each.worth === "outside").length;
     return {
-      note: `${heldNothing(mutants.length, noVerdict.length, outside, files)}${testsNoted(tests)}`,
+      note: `${heldNothing(mutants.length, noVerdict.length, outside, files)}${takenOutNoted(takenOut)}${testsNoted(tests)}`,
       ...(reasons.length > 0 && { table: [HEADING, "", ...reasons].join("\n") }),
       problems: [],
     };
@@ -318,7 +316,7 @@ export function verdict(
   }
 
   return {
-    note: `mutation score ${percent(counted.score)} over ${files}${timeoutsNoted(counted)}${takenOutNoted(takenOut.length)}${testsNoted(tests)}`,
+    note: `mutation score ${percent(counted.score)} over ${files}${timeoutsNoted(counted)}${takenOutNoted(takenOut)}${testsNoted(tests)}`,
     table: table(counted, surviving, noVerdict.length, bound, reasons),
     problems,
   };
@@ -329,27 +327,26 @@ function timeoutsNoted({ timedOut, detected }: Tally): string {
   return timedOut === 0 ? "" : `, ${timedOut} of the ${detected} caught by timing out`;
 }
 
-/** How many mutants of its own lines the branch took out of the run, said wherever it took any. */
-function takenOutNoted(takenOut: number): string {
-  return takenOut === 0
-    ? ""
-    : `, ${plural(takenOut, "mutant")} on this branch's own lines taken out by a \`Stryker disable\``;
+/** How many mutants a `Stryker disable` took out of the run, said wherever one took any. */
+function takenOutNoted(takenOut: readonly Graded[]): string {
+  if (takenOut.length === 0) return "";
+  const own = takenOut.filter((each) => each.own).length;
+  return `, ${plural(takenOut.length, "mutant")} taken out by a \`Stryker disable\`, ${own} of them on this branch's own lines`;
 }
 
 /**
- * Why the branch took mutants of its own lines out of the run, for the review to
- * read: every `Stryker disable` in the files that hold them. All of a file's and
- * not the one that took each mutant out, because the report does not name it.
+ * Why mutants left the run, for the review to read: every `Stryker disable` in
+ * the files that hold them, wherever the mutants sit. A branch can write one
+ * over lines it did not write, and can write lines under one that stood there.
  */
 function reasonsGiven(
-  takenOut: readonly Mutant[],
+  takenOut: readonly Graded[],
   disables: ReadonlyMap<string, readonly Directive[]>,
 ): string[] {
   if (takenOut.length === 0) return [];
-  const files = [...new Set(takenOut.map((mutant) => mutant.file))].toSorted(byCodeUnit);
+  const files = [...new Set(takenOut.map((each) => each.mutant.file))].toSorted(byCodeUnit);
   return [
-    `${plural(takenOut.length, "mutant")} on this branch's own lines left the run by a \`Stryker disable\`.`,
-    "Read whether each reason says that nobody loses anything by the mistake:",
+    "Taken out of the run. Read whether each reason says that nobody loses anything by the mistake:",
     "",
     ...files.flatMap((file) =>
       (disables.get(file) ?? []).map(
@@ -363,7 +360,7 @@ function reasonsGiven(
 /**
  * What a report holding no score says instead, which is two different facts. A
  * file of types has no mutants at all; a file whose every mutant left the ratio
- * — disabled elsewhere, or running at module load — has mutants and no score,
+ * — disabled, or running at module load — has mutants and no score,
  * and calling that "no mutants" is the lane stating something untrue about a
  * report it is holding.
  */
