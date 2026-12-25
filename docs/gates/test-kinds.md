@@ -117,7 +117,7 @@ it with 2.
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`     | a new test file with another name than the three                                                                                                                                                                       |
 | `place`    | a new test file outside `places`, where the settings name those                                                                                                                                                        |
-| `reach`    | a chain of run-time imports from a new test file to what `never` names for its kind, printed whole, the shortest one; and a chain to a place it cannot follow                                                          |
+| `reach`    | a chain of run-time imports from a new test file to what `never` names for its kind, printed whole, the shortest one; and a chain to a place it cannot follow, from a test that an entry of `never` holds for          |
 | `page`     | in every kind, a new test file that loads `jsdom`, `happy-dom` or a package under `@happy-dom/`, or asks for one by Vitest's `@vitest-environment` comment                                                             |
 | `old`      | a test file that the base's `old` did not name: one a new pattern brings in, a new one written there, and a new-made test moved there                                                                                  |
 | `walks`    | a test file that was no walk at the base: one a new pattern brings in, and one moved in among the walks                                                                                                                |
@@ -150,7 +150,9 @@ file where `tsconfig.json`, or a config it extends, sets `verbatimModuleSyntax`.
 There `import type` is what takes a type alone. A chain ends where the check
 cannot follow it at a file that does not parse, an import that lands on no file
 git tracks, and an `import()` or `require` whose module is worked out as the
-program runs. Out of every new test's reach these are let be.
+program runs. These are let be out of every new test's reach, and in the reach of
+one that no entry of `never` holds for, since they hide nothing there but a page
+made without a browser.
 
 **`old` and `walks` only shrink.** Both are held against the lists at the merge
 base of HEAD and the base. A pattern may be written finer, and a file may move
