@@ -1758,7 +1758,8 @@ be whom Docker's root is mapped to.
 The invariant sweep's suite and the count budget's browser suite drive a real
 browser against a real server, because what those fixtures claim is a browser
 fact. The count budget's ceiling rule is not, and its properties run without a
-browser. Both need Playwright's chromium, which CI installs and a machine gets
+browser. Nor is what the sweep decides once it holds the facts, whose cases run
+without one too. Both need Playwright's chromium, which CI installs and a machine gets
 with:
 
 ```sh
