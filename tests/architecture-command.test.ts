@@ -83,9 +83,9 @@ async function branch(...trees: readonly Tree[]): Promise<Fixture> {
   return owning(making, { root });
 }
 
-/** A clone two commits deep of the merge GitHub tests a pull request on: `change` merged into `CLEAN`. */
+/** A clone two commits deep of the merge GitHub tests a pull request on: `change` merged into `CLEAN`, whose list is empty. */
 async function pullRequest(change: Tree): Promise<Fixture> {
-  await using from = await history(CLEAN, change);
+  await using from = await history({ ...CLEAN, [LIST]: listed([]) }, change);
   const [base = "", head = ""] = from.revs;
   const merge = await git(from.root, [
     ...IDENTITY,
@@ -361,11 +361,11 @@ describe("the command never passes what it could not judge", () => {
     await using from = await branch(CLEAN, { ...CLEAN, "src/desk/c.ts": "export {};\n" });
     await using clone = await scratch();
     await rm(clone.root, { recursive: true });
-    // The branch and main as they stand, each without its parent.
-    await git(from.root, ["branch", "main", "refs/remotes/origin/main"]);
+    // Two branches as they stand, each without its parent.
+    await git(from.root, ["branch", "base", "refs/remotes/origin/main"]);
     const url = pathToFileURL(from.root).href;
     await git(from.root, ["clone", "--quiet", "--depth=1", "--no-single-branch", url, clone.root]);
-    const { said, status } = await command(clone.root, "--base", "origin/main");
+    const { said, status } = await command(clone.root, "--base", "origin/base");
     expect(said).toContain("too shallow");
     expect(status).toBe(2);
   });
