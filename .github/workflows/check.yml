@@ -18,12 +18,20 @@ on:
           serves from its build.
         type: boolean
         default: false
+      build-boot:
+        description: >-
+          Build before the boot gate alone: for an app that gate starts from its build, in a
+          repo whose checks and suite read nothing a build writes, so that the static job
+          does not wait for one. `build: true` builds there too, so the two are not passed
+          together.
+        type: boolean
+        default: false
       build-cache:
         description: >-
           Paths the build tool caches in, one per line and relative to the repository
           root, such as `.next/cache` for a Next app. Restored from the runner's tool
           cache before the build and saved there after one that passed, keyed on
-          bun.lock. Needs `build: true`, and is refused without it.
+          bun.lock. Needs `build: true` or `build-boot: true`, and is refused without either.
         type: string
         default: ""
       affected:
@@ -398,7 +406,7 @@ jobs:
       # once about the job and once about the input it rides on. Then the
       # mutation lane's floor and tests, which bound a score and name a run only
       # that step makes, the build cache, which is kept around a build only
-      # `build: true` runs, the setup command and the seal's setup, which are for
+      # `build: true` and `build-boot: true` run, the setup command and the seal's setup, which are for
       # a runner other than the fleet's own, the latter also for a suite that
       # runs sealed, and `affected`, which needs a turbo to hand the flag
       # to — the one condition here that is a fact about the tree rather than
@@ -433,6 +441,7 @@ jobs:
           MUTATION_TESTS: ${{ inputs['mutation-tests'] }}
           MUTATION_CASE_TIMEOUT: ${{ inputs['mutation-case-timeout'] }}
           BUILD: ${{ inputs.build }}
+          BUILD_BOOT: ${{ inputs['build-boot'] }}
           BUILD_CACHE: ${{ inputs['build-cache'] }}
           AFFECTED: ${{ inputs.affected }}
           STATIC_TIMEOUT_MINUTES: ${{ inputs['static-timeout-minutes'] }}
@@ -490,6 +499,9 @@ jobs:
             if [ "$UPGRADE_GATE" = true ]; then
               refuse "upgrade-gate: true needs database: postgres — the upgrade path is replayed by the database job"
             fi
+            if [ "$BUILD_BOOT" = true ]; then
+              refuse "build-boot: true needs database: postgres — the build is for the app the database job boots"
+            fi
             needs_postgres db-gate-evidence "$DB_GATE_EVIDENCE" "it names the artifact the database job uploads"
             needs_postgres route-allowlist "$ROUTE_ALLOWLIST" "the fuzzer it exempts routes from runs against the app the database job boots"
             needs_postgres fuzz-seed "$FUZZ_SEED" "the fuzzer generates from it against the app the database job boots"
@@ -524,8 +536,11 @@ jobs:
           needs_lane mutation-floor "$MUTATION_FLOOR" "the score it bounds is measured by that step"
           needs_lane mutation-tests "$MUTATION_TESTS" "the tests it names are run by that step"
           needs_lane mutation-case-timeout "$MUTATION_CASE_TIMEOUT" "the cases it bounds are run by that step"
-          if [ "$BUILD" != true ] && [ -n "$BUILD_CACHE" ]; then
-            refuse "build-cache needs build: true; the paths it names are kept around the build that input runs"
+          if [ "$BUILD" = true ] && [ "$BUILD_BOOT" = true ]; then
+            refuse "build-boot: true beside build: true — build: true builds before the boot gate as well, so pass one of the two"
+          fi
+          if [ "$BUILD" != true ] && [ "$BUILD_BOOT" != true ] && [ -n "$BUILD_CACHE" ]; then
+            refuse "build-cache needs build: true or build-boot: true; the paths it names are kept around the build those inputs run"
           fi
           # An input for a machine the caller provisions, refused on the
           # fleet's own runners: its name and the value that says a caller set
@@ -594,7 +609,10 @@ jobs:
 
       # Directly before the caller's setup, so it too runs after the read-only
       # gates and before the install, and the caller's command already finds
-      # bwrap. Each apt call gets five tries ten seconds apart, for an apt job
+      # bwrap. The first try installs by the package list the machine holds,
+      # since reading it anew took eight of the step's twelve seconds on
+      # GitHub's ubuntu-24.04 (2026-12-26), and a list too old or absent fails
+      # it. Each apt call after it gets five tries ten seconds apart, for an apt job
       # of the machine's own holding a lock. apt's DPkg::Lock::Timeout waits
       # for dpkg's lock alone, while update fails at once on a held lists lock
       # and install on a held archives lock (apt 2.8.4), so the retry is the
@@ -617,8 +635,12 @@ jobs:
             done
             "$@"
           }
-          retried sudo -n apt-get update
-          retried sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
+          install=(sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap)
+          if ! "${install[@]}"; then
+            echo "the package list this machine holds does not serve, so it is read anew"
+            retried sudo -n apt-get update
+            retried "${install[@]}"
+          fi
           sudo -n tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
           abi <abi/4.0>,
           include <tunables/global>
@@ -776,7 +798,7 @@ jobs:
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
-      - if: inputs.build
+      - if: inputs.build || inputs['build-boot']
         uses: gokayo43/dev-config/.github/actions/build@adcf5240f270b6eaf35d38e56fef966963314ee3 # v0.102.0
         with:
           cache: ${{ inputs['build-cache'] }}

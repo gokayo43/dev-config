@@ -2334,7 +2334,9 @@ and a caller's machine gets both from `seal-setup: true` rather than from its
 `setup-command`. The static job then runs one step of its own directly before
 the caller's setup: under `sudo -n`, it installs the `bubblewrap` package with
 apt, writes the AppArmor profile `/etc/apparmor.d/bwrap`, which lets
-`/usr/bin/bwrap` create a user namespace, and loads it. Each of the two apt
+`/usr/bin/bwrap` create a user namespace, and loads it. The install goes by the
+package list the machine already holds. Where that fails, because the list is
+too old or absent, the step reads it anew and installs again. Each of those two
 calls is tried five times, ten seconds apart, so an apt job of the machine's
 own that holds one of apt's locks is waited out for up to forty seconds per
 call; whether Ubicloud's image runs such a job at first boot is unmeasured. The
@@ -2439,7 +2441,8 @@ it runs. Effect says which, per input.
 | Input                        | Declared | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ---------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `build`                      | `false`  | Runs `bun run build` before the static gate and before the boot gate.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `build-cache`                | `""`     | Paths the build tool caches in, one per line, relative to the repository root, such as `.next/cache` for Next. Restored from the runner's tool cache before the build and saved after one that passed, keyed on `bun.lock`, one key per repository per runner. A store failure warns and builds cold. Refused: an absolute path, a `..` segment, the root itself, a path named twice or inside another, no `bun.lock`. Needs `build: true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `build-boot`                 | `false`  | Runs `bun run build` before the boot gate alone, for an app that gate starts from its build in a repo whose checks and suite read nothing a build writes: the static job then waits for no build. Needs `database: postgres`. Refused beside `build: true`, which builds there too.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `build-cache`                | `""`     | Paths the build tool caches in, one per line, relative to the repository root, such as `.next/cache` for Next. Restored from the runner's tool cache before the build and saved after one that passed, keyed on `bun.lock`, one key per repository per runner. A store failure warns and builds cold. Refused: an absolute path, a `..` segment, the root itself, a path named twice or inside another, no `bun.lock`. Needs `build: true` or `build-boot: true`.                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `nightly`                    | `false`  | The run nobody is waiting on: property tests get fifty times the runs they ask for, with no new run of any one property started after two minutes, the fuzzer gets ten minutes instead of twenty seconds, and both jobs get a timeout that fits. The caller supplies the schedule, and a second job of its own files what a red one leaves behind — [The nightly run](#the-nightly-run).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `static-timeout-minutes`     | `15`     | How many minutes the static job gets on a run somebody waits for, for a suite whose ordinary run does not fit in fifteen on a loaded runner. A whole number from 15 to 60, the nightly's hour; anything else is refused on every run, the nightly's included. Under `nightly: true` the job gets the hour whatever this says.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `runner`                     | `""`     | The one runner label every job runs on, for an x64 Linux runner. Empty runs every job on `[self-hosted, linux]`, the fleet's own runners. Pass the same value to `nightly-issue.yml`'s `runner`. What a caller naming its own gives up: [Where it runs](#where-it-runs).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -2532,12 +2535,12 @@ anything but `database: postgres`, saying which: being quietly ignored is how a
 gate somebody asked for turns out never to have run. `external` refuses them
 exactly as `none` does, because the job they configure does not run here either
 way — the wrapper that took that job over declares its own. All but
-`upgrade-gate` are empty until a caller says otherwise, which is what makes the
+`upgrade-gate` and `build-boot` are empty until a caller says otherwise, which is what makes the
 check possible: "the caller passed this" is spelled "the value is non-empty",
 and an input carrying a YAML default is one the workflow cannot tell an unset
 caller from — which is why the two with a default to their name have it applied
-by the database job instead. `upgrade-gate` is the exception because it is the
-one boolean of the set: it is graded on reading `true` rather than on being
+by the database job instead. `upgrade-gate` and `build-boot` are the exception
+because they are the booleans of the set: they are graded on reading `true` rather than on being
 non-empty, since `false` is what a caller who asked for nothing sends. Two of
 them ride on another input rather
 than on the job, and are asked a second question for the same reason:
@@ -2547,7 +2550,8 @@ into the replay that input adds, and `probe-timeout` is refused without
 `mutation-tests` and `mutation-case-timeout` are refused without
 `mutation-lane: true` on the same argument,
 `build-cache` without
-`build: true`, since the paths it names are kept around that build, and
+`build: true` or `build-boot: true`, since the paths it names are kept around
+that build, and
 `setup-command` and `seal-setup: true` without a `runner` other than the fleet's
 own, since both are for a machine the caller provisions, and `seal-setup: true`
 beside a `test-network` reason, since that suite runs unsealed.
@@ -2702,7 +2706,10 @@ route tree, a codegen client — passes `build: true`, since a clean checkout ha
 none of it and both the type checker and the type-aware lint rules would report
 the generated symbols as missing. So does an app the boot gate starts, which
 serves from its build; a Next app is that case, and the reason `build-cache`'s
-example is `.next/cache`.
+example is `.next/cache`. Where that app is the only thing that needs the build,
+because the generated code is committed and no test starts the app, the repo
+passes `build-boot: true` instead, and its static job starts checking that much
+sooner.
 
 ### Testing only what lands
 
