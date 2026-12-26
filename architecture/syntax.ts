@@ -584,14 +584,15 @@ export function calledName(written: Node, scope: Scope): string | undefined {
   return from === undefined || from.name === "*" || from.name === "default" ? node.name : from.name;
 }
 
-/** Where each line of the last text asked about ends. A file is asked about at each of its calls, one file after another. */
-let lastAsked: { readonly text: string; readonly ends: readonly number[] } | undefined;
+/** Where each line of a text ends. A file is asked about at each of its calls. */
+const endsOf = new Map<string, readonly number[]>();
 
 function lineEnds(text: string): readonly number[] {
-  if (lastAsked?.text === text) return lastAsked.ends;
+  const known = endsOf.get(text);
+  if (known !== undefined) return known;
   const ends: number[] = [];
   for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) ends.push(at);
-  lastAsked = { text, ends };
+  endsOf.set(text, ends);
   return ends;
 }
 

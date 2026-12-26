@@ -461,16 +461,14 @@ function calledName(written, scope) {
 	const from = scope.find(node.name)?.from;
 	return from === void 0 || from.name === "*" || from.name === "default" ? node.name : from.name;
 }
-/** Where each line of the last text asked about ends. A file is asked about at each of its calls, one file after another. */
-let lastAsked;
+/** Where each line of a text ends. A file is asked about at each of its calls. */
+const endsOf = /* @__PURE__ */ new Map();
 function lineEnds(text) {
-	if (lastAsked?.text === text) return lastAsked.ends;
+	const known = endsOf.get(text);
+	if (known !== void 0) return known;
 	const ends = [];
 	for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) ends.push(at);
-	lastAsked = {
-		text,
-		ends
-	};
+	endsOf.set(text, ends);
 	return ends;
 }
 /** The line of an offset, from 1. */

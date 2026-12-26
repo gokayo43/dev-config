@@ -69,8 +69,9 @@ name is **new**, and has one of four names:
 
 A check is about the repository and its machine, such as a deploy script, the
 compiler or a rule over every file. It waits for programs, so its times say nothing
-about those of the rules, and `--times --kind check` counts them apart. One that needs
-the database is a database test.
+about those of the rules. The lane that runs a repository's first check file therefore
+gets a step of its own, `--times --kind check`: without it nothing holds a check to its
+time. One that needs the database is a database test.
 
 ## The settings
 
@@ -107,7 +108,8 @@ it with 2.
 - `old` is where the tests are still made the old way. It holds one pattern a
   line, sorted, since many branches take lines out of it at once. Without it
   every test is new.
-- `never` is what no test of a kind may load. An entry names a `file` or a
+- `never` is what no test of a kind may load. A check is held to what is written for
+  `rule`, until `check` has a list of its own. An entry names a `file` or a
   `package`, and says `why`. `except` names the test files it does not hold for.
   A `package` covers what lies under it: `@radix-ui` is every package of that
   scope, `node:fs` is also `fs`, and `node:*` is every module of Node's by either

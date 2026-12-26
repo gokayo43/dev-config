@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { A as filesAt, F as reaching, G as plural, K as report, M as trackedFiles, N as chains, O as baseOf, U as isObject, V as DEPENDENCY_FIELDS, W as notice, a as linksOf, c as isSource, d as resolver, g as opened, i as judgeReading, j as renamesSince, k as fileAt, l as keepsImports, o as reachOver, r as isPackage, s as graphOf, t as BREAK_THE_CHAIN, u as packageName, z as problemOf } from "./import-rules-E8F3FF_r.js";
-import { a as Unable, h as loadParser, i as slashed, n as matcher } from "./map-D4GSLQod.js";
+import { A as filesAt, F as reaching, G as plural, K as report, M as trackedFiles, N as chains, O as baseOf, U as isObject, V as DEPENDENCY_FIELDS, W as notice, a as linksOf, c as isSource, d as resolver, g as opened, i as judgeReading, j as renamesSince, k as fileAt, l as keepsImports, o as reachOver, r as isPackage, s as graphOf, t as BREAK_THE_CHAIN, u as packageName, z as problemOf } from "./import-rules-DuqQnaAk.js";
+import { a as Unable, h as loadParser, i as slashed, n as matcher } from "./map-C6tfgFlk.js";
 import { n as messageOf } from "./errors-GgzA-H3D.js";
-import { r as timesIn, t as longest } from "./reports-DgVQrSCT.js";
+import { r as timesIn, t as longest } from "./reports-DkTSOiSA.js";
 import { must } from "./narrowing.js";
 import { join } from "node:path";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -71,6 +71,9 @@ function byKind(tests) {
 // test-kinds/settings.ts
 /** `test-kinds.json`: what a repository says of its own tests, and how it is read. */
 const SETTINGS = "test-kinds.json";
+/** What each kind is held to: a check, where the settings do not name it, to what a rule is, so that no test gets out of
+a rule's reach by its name alone. */
+const heldTo = (never) => eachKind((kind) => never[kind] ?? (kind === "check" ? never.rule : void 0) ?? []);
 /** The settings a text holds. A key it does not know is refused, since a misspelt one would switch its rule off. */
 function settingsIn(text, where) {
 	let value;
@@ -109,7 +112,7 @@ function patterns(value, where) {
 	return value.map(slashed);
 }
 function neverOf(value, where) {
-	if (value === void 0) return [];
+	if (value === void 0) return void 0;
 	if (!Array.isArray(value)) throw new Unable(`${where} is no list`);
 	return value.map((each, at) => {
 		const entry = `entry ${at + 1} of ${where}`;
@@ -167,7 +170,7 @@ function deadIn({ walks, places, old, never, slower }, { files, read }, { all, f
 	return [
 		...unmatched(walks, all).map((each) => `\`${each}\` in \`walks\` matches no test file`),
 		...unmatched(old, others).map((each) => `\`${each}\` in \`old\` matches no test file outside \`walks\` and \`places\``),
-		...KINDS.flatMap((kind) => never[kind].flatMap((entry) => [...isMissing(entry) ? ["file" in entry ? `no source file git tracks matches \`${entry.file}\` in \`never.${kind}\`` : `no package.json names \`${entry.package}\` in \`never.${kind}\``] : [], ...unmatched(entry.except, fresh[kind]).map((each) => `\`${each}\` in an \`except\` of \`never.${kind}\` matches no new test of that kind`)])),
+		...KINDS.flatMap((kind) => (never[kind] ?? []).flatMap((entry) => [...isMissing(entry) ? ["file" in entry ? `no source file git tracks matches \`${entry.file}\` in \`never.${kind}\`` : `no package.json names \`${entry.package}\` in \`never.${kind}\``] : [], ...unmatched(entry.except, fresh[kind]).map((each) => `\`${each}\` in an \`except\` of \`never.${kind}\` matches no new test of that kind`)])),
 		...slower.flatMap(({ file }) => fresh.all.includes(file) ? [] : [`\`${file}\` in \`slower\` is no new test file`])
 	].map((why) => ({
 		rule: "settings",
@@ -270,15 +273,16 @@ function judgeLoads(parser, sources, fresh, never) {
 	if (fresh.all.length === 0) return [];
 	const loads = loadsOf(parser, sources, fresh.all);
 	const reach = reachOver(loads);
+	const held = heldTo(never);
 	return [
 		...reach(fresh.all, PAGES).map(reached("page", PAGE, PAGE_FIX)),
-		...KINDS.flatMap((kind) => never[kind].flatMap(({ why, except, but, ...target }) => {
+		...KINDS.flatMap((kind) => held[kind].flatMap(({ why, except, but, ...target }) => {
 			const isExcepted = matcher(except);
-			const held = fresh[kind].filter((test) => !isExcepted(test));
-			return reach(held, [target]).filter(({ to }) => !but.some((path) => isPackage(path, to))).map(reached("reach", why, BREAK_THE_CHAIN));
+			const tests = fresh[kind].filter((test) => !isExcepted(test));
+			return reach(tests, [target]).filter(({ to }) => !but.some((path) => isPackage(path, to))).map(reached("reach", why, BREAK_THE_CHAIN));
 		})),
 		...simulated(fresh.all, sources.read),
-		...lost(heldBack(fresh, never), linksOf(loads), judgeReading(loads))
+		...lost(heldBack(fresh, held), linksOf(loads), judgeReading(loads))
 	];
 }
 const reached = (rule, why, fix) => ({ start, to, line, chain }) => ({
@@ -339,8 +343,8 @@ const simulated = (tests, read) => tests.flatMap((file) => {
 	}] : [];
 });
 /** The tests that `never` keeps from anything: only out of their reach can what is not followed hide a refusal. */
-const heldBack = (fresh, never) => KINDS.flatMap((kind) => {
-	const exceptions = never[kind].map(({ except }) => matcher(except));
+const heldBack = (fresh, held) => KINDS.flatMap((kind) => {
+	const exceptions = held[kind].map(({ except }) => matcher(except));
 	return fresh[kind].filter((test) => exceptions.some((isExcepted) => !isExcepted(test)));
 });
 /** Each place the trail of a test ends because what stands there cannot be followed. */
