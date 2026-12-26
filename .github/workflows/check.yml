@@ -368,19 +368,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Four steps here read history. gitleaks: the default shallow
-          # checkout hands it one commit, so a secret committed and later
-          # deleted on the same branch would go unreported even though pushing
-          # it had already burned the key. repo-contract: `lifecycle` is
-          # compared with the base ref's, and on a pull request the base branch
-          # has to be in the clone — a ref this run names and the checkout lacks
-          # is refused outright. The mutation lane and the duplicate-code gate:
-          # what each grades is what this branch changed against that same base
-          # ref, and each is refused the same way.
-          fetch-depth: 0
+          # A pull request's own steps read what it brings and what it is compared
+          # with, so GitHub's merge of it with both its parents is enough, and the
+          # step after this one fetches the history behind them. Everything else
+          # takes all of it: gitleaks reads every commit there, and a push is
+          # compared with the tip before it. So does the fleet's own runner, whose
+          # next job finds this checkout and would take its commits for whole.
+          fetch-depth: ${{ github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner) && 2 || 0 }}
           # Nothing in this job pushes, and it installs and runs the repo's
           # dependencies in the same workspace the token would sit in.
           persist-credentials: false
+
+      # Here and not later, because it is the last step that may hold a token of
+      # this repository: what follows runs the repo's own dependencies. A gate that
+      # meets a shallow clone, or a base ref it lacks, refuses.
+      - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
+        uses: gokayo43/dev-config/.github/actions/change-history@adcf5240f270b6eaf35d38e56fef966963314ee3 # v0.102.0
 
       # Every input named below is aimed at a step of something the caller may
       # not have asked to run, so passing one is a request that would otherwise
@@ -554,7 +557,7 @@ jobs:
           fi
           exit "$wrong"
 
-      - uses: gokayo43/dev-config/.github/actions/secret-scan@5ece6abbb2c8e1b00383b8e11e8788e4e615a2be # v0.90.6
+      - uses: gokayo43/dev-config/.github/actions/secret-scan@adcf5240f270b6eaf35d38e56fef966963314ee3 # v0.102.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
@@ -754,17 +757,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The upgrade gate replays the base ref's migrations, which are in the
-          # history — and this job cannot fetch them later, because it holds no
-          # credentials and every repo here is private. Unconditional rather
-          # than keyed to the input: an expression that has to produce 0 rides
-          # on how GitHub casts it, and the failure mode of getting that wrong
-          # is a gate that reports nothing rather than one that says so. The
-          # static job already pays for the same history in the same run.
-          fetch-depth: 0
+          # The static job's expression, for its reason: the upgrade gate replays the
+          # base ref's migrations out of the history.
+          fetch-depth: ${{ github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner) && 2 || 0 }}
           # Nothing in this job pushes, and it installs and runs the repo's
           # dependencies in the same workspace the token would sit in.
           persist-credentials: false
+
+      - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
+        uses: gokayo43/dev-config/.github/actions/change-history@adcf5240f270b6eaf35d38e56fef966963314ee3 # v0.102.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
