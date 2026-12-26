@@ -22,8 +22,8 @@ export type Subject = {
 
 /** A subject whose files lie in the parts the check names. */
 interface Cut {
-  /** One folder, which holds the parts. */
-  readonly paths: readonly [PathPattern];
+  /** One folder, which holds the parts, or none where the subject has tables and no code. */
+  readonly paths: readonly [PathPattern] | readonly [];
   // `never` here leaves a program without strict null checks no way to tell this kind from the next.
   readonly uncut?: false;
   readonly fronts?: never;
@@ -390,7 +390,7 @@ function subjectErrors(map: Architecture, name: string, subject: Subject): MapEr
   }
   if (subject.uncut) return errors;
   const [folder] = subject.paths;
-  if (kindOf(slashed(folder)) !== "folder") {
+  if (folder !== undefined && kindOf(slashed(folder)) !== "folder") {
     errors.push({
       message: `the subject ${name} is cut, so its \`paths\` is one folder and no pattern; mark it \`uncut: true\` until it lies in one`,
     });
