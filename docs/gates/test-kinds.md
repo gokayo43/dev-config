@@ -56,15 +56,22 @@ runs every file whose path holds it.
 
 A **test file** is a source file whose name holds `.test.` or `.spec.` right
 before its extension, outside the places `walks` names. One that `old` does not
-name is **new**, and has one of three names:
+name is **new**, and has one of four names:
 
-| Name                                     | Kind                                    | Time |
-| ---------------------------------------- | --------------------------------------- | ---- |
-| `<capability>.test.ts`                   | rule: a plain function handed its facts | 1 s  |
-| `<capability>.db.test.ts`                | database                                | 5 s  |
-| `<capability>.browser.test.ts` or `.tsx` | browser                                 | 10 s |
+| Name                                     | Kind                                                         | Time |
+| ---------------------------------------- | ------------------------------------------------------------ | ---- |
+| `<capability>.test.ts`                   | rule: a plain function handed its facts                      | 1 s  |
+| `<capability>.db.test.ts`                | database                                                     | 5 s  |
+| `<capability>.browser.test.ts` or `.tsx` | browser                                                      | 10 s |
+| `<capability>.check.test.ts`             | check: starts another program, or reads the whole repository | 10 s |
 
 `<capability>` holds no dot. Any other name is refused.
+
+A check is about the repository and its machine, such as a deploy script, the
+compiler or a rule over every file. It waits for programs, so its times say nothing
+about those of the rules. The lane that runs a repository's first check file therefore
+gets a step of its own, `--times --kind check`: without it nothing holds a check to its
+time. One that needs the database is a database test.
 
 ## The settings
 
@@ -101,7 +108,8 @@ it with 2.
 - `old` is where the tests are still made the old way. It holds one pattern a
   line, sorted, since many branches take lines out of it at once. Without it
   every test is new.
-- `never` is what no test of a kind may load. An entry names a `file` or a
+- `never` is what no test of a kind may load. A check is held to what is written for
+  `rule`, until `check` has a list of its own. An entry names a `file` or a
   `package`, and says `why`. `except` names the test files it does not hold for.
   A `package` covers what lies under it: `@radix-ui` is every package of that
   scope, `node:fs` is also `fs`, and `node:*` is every module of Node's by either
@@ -115,7 +123,7 @@ it with 2.
 
 | Rule       | Refuses                                                                                                                                                                                                                |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`     | a new test file with another name than the three                                                                                                                                                                       |
+| `name`     | a new test file with another name than the four                                                                                                                                                                        |
 | `place`    | a new test file outside `places`, where the settings name those                                                                                                                                                        |
 | `reach`    | a chain of run-time imports from a new test file to what `never` names for its kind, printed whole, the shortest one; and a chain to a place it cannot follow, from a test that an entry of `never` holds for          |
 | `page`     | in every kind, a new test file that loads `jsdom`, `happy-dom` or a package under `@happy-dom/`, or asks for one by Vitest's `@vitest-environment` comment                                                             |

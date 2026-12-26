@@ -25,7 +25,7 @@ import type { Finding } from "./test-kinds/findings.ts";
 import { KINDS } from "./test-kinds/names.ts";
 
 const USAGE =
-  "usage: test-kinds [--base <revision>], or test-kinds --times --kind rule|database|browser <report.xml>... [--all] [-- <command with {file} and {report}>]";
+  "usage: test-kinds [--base <revision>], or test-kinds --times --kind rule|database|browser|check <report.xml>... [--all] [-- <command with {file} and {report}>]";
 
 function wordsOf(args: string[]) {
   try {

@@ -43,7 +43,7 @@ export function deadIn(
       (each) => `\`${each}\` in \`old\` matches no test file outside \`walks\` and \`places\``,
     ),
     ...KINDS.flatMap((kind) =>
-      never[kind].flatMap((entry) => [
+      (never[kind] ?? []).flatMap((entry) => [
         ...(isMissing(entry)
           ? [
               "file" in entry
