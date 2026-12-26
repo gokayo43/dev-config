@@ -1,3 +1,4 @@
+import { nth } from "../../../narrowing.ts";
 import { EVERY_METHOD, type Route } from "../../../route-log.ts";
 import type { Allowlist, Problem, Verdict } from "../_lib/gate.ts";
 import { key, waivedBy } from "./route-table.ts";
@@ -44,17 +45,25 @@ import { key, waivedBy } from "./route-table.ts";
  * What every run gets, and what a nightly gets, as wall clock rather than a
  * request count: a request count is a different amount of work on every app and
  * on every runner, and what this step must not do is decide how long a job
- * takes. Twenty seconds is the largest number that disappears into a job that
- * has already replayed a schema and booted an app; ten minutes is what the
- * nightly has, and is the difference between brushing each route and searching
- * it.
+ * takes. Fifteen seconds disappear into a job that has already replayed a schema and
+ * booted an app; ten minutes is what the nightly has, and is the difference
+ * between brushing each route and searching it.
  *
  * There is no input for either: an app the database job can boot is an app
  * that answers, and a repo cannot be in the position of having this available
  * and switched off.
  */
-const SHORT_BUDGET_MS = 20_000;
+const SHORT_BUDGET_MS = 15_000;
 const LONG_BUDGET_MS = 600_000;
+
+/**
+ * How many requests are under way together. One at a time, the app stands idle
+ * while the next request is made and this step while it is answered. On one
+ * runner of two processors that was 30,571 requests in twenty seconds, and four
+ * at once are 20,000 to 22,000 in ten (2026-12-26). No more, because a request
+ * that gets no answer is then one of four.
+ */
+const AT_ONCE = 4;
 
 /**
  * Which of the two this run gets. A spelling this does not know is refused
@@ -455,6 +464,8 @@ interface Failure {
   /** Which invariant this broke, in the words the report uses. */
   readonly broke: string;
   readonly drawn: string[];
+  /** Whether the same request, sent once more with none beside it, was answered well. */
+  readonly passesAlone?: boolean;
 }
 
 /** Everything the run established, which is both what is published and what the artifact holds. */
@@ -597,7 +608,7 @@ async function attempt(sending: Attempt, boundMs: number): Promise<Failure | und
     // the app is a local process this job started, so a refused connection or a
     // request that ran out of time is the app having stopped answering.
     return failed(
-      `${ANSWERED}: nothing arrived within ${boundMs}ms, or the app stopped answering altogether — every later request in this run is measuring the same failure`,
+      `${ANSWERED}: nothing arrived within ${boundMs}ms, or the app stopped answering altogether, to this request or one of the ${AT_ONCE - 1} under way beside it — every later request in this run is measuring the same failure`,
       error instanceof Error ? error.message : String(error),
     );
   }
@@ -638,18 +649,16 @@ export function allowlisted(routes: readonly Route[], allowlist: Allowlist): All
 }
 
 /**
- * The run: round-robin over the routes, one request at a time, until the budget
- * is spent.
+ * The run: round-robin over the routes, `AT_ONCE` requests under way together,
+ * until the budget is spent.
  *
  * Round-robin rather than route by route, so that a budget that runs out has
  * still asked every route the same number of questions — a slow route otherwise
  * spends the whole budget and every route after it in the table is never fuzzed
  * at all, which is a floor that silently covers the first half of an app.
  *
- * Sequential rather than concurrent, because this is not a load generator —
- * dev-config's `capacity-ramp` command measures what an app holds — and
- * requests in flight together would make "the app stopped answering" ambiguous
- * about which request did it.
+ * This is no load generator: dev-config's `capacity-ramp` command measures what an
+ * app holds.
  */
 export async function fuzz({
   origin,
@@ -676,21 +685,39 @@ export async function fuzz({
 
   const deadline = Date.now() + budgetMs;
   const failures: Failure[] = [];
+  const sent: Attempt[] = [];
   let requests = 0;
 
-  for (let index = 0; Date.now() < deadline; index++) {
-    for (const route of fuzzing) {
-      if (Date.now() >= deadline) break;
-      requests++;
-      const failure = await attempt(attemptFor(origin, route, seed, index), boundMs);
+  const enough = () => failures.length >= ENOUGH_FAILURES;
+
+  async function sendInTurn(): Promise<void> {
+    while (Date.now() < deadline && !enough()) {
+      const at = requests++;
+      const route = nth(fuzzing, at % fuzzing.length);
+      const sending = attemptFor(origin, route, seed, Math.floor(at / fuzzing.length));
+      const failure = await attempt(sending, boundMs);
       if (failure === undefined) continue;
       failures.push(failure);
-      if (failures.length >= ENOUGH_FAILURES) return answer(requests, failures, true);
+      sent.push(sending);
     }
   }
+  await Promise.all(Array.from({ length: AT_ONCE }, sendInTurn));
 
-  return answer(requests, failures, false);
+  // What is printed names one request as the way to see the failure again. One
+  // that got no answer is left out: it would cost its whole bound once more.
+  for (const [at, sending] of sent.slice(0, MOST_PRINTED).entries()) {
+    const failure = nth(failures, at);
+    if (failure.status === undefined) continue;
+    const passesAlone = (await attempt(sending, boundMs)) === undefined;
+    failures[at] = { ...failure, passesAlone };
+  }
+
+  return answer(requests, failures, enough());
 }
+
+/** What is said of a failure that its own request does not show. */
+const BESIDE_OTHERS =
+  "sent again alone it was answered well, so look for what it shares with a request under way beside it";
 
 /**
  * One failure as the lines a reader needs: what broke, what it was drawn from,
@@ -704,6 +731,7 @@ function statedIn(failure: Failure): string {
     `${failure.method} ${failure.path} ${failure.broke}`,
     `  drawn from: ${failure.drawn.join("; ")}`,
     `  replay:     ${failure.curl}`,
+    ...(failure.passesAlone === true ? [`  but:        ${BESIDE_OTHERS}`] : []),
     `  answered:   ${failure.status === undefined ? "nothing" : String(failure.status)}`,
     `  body:       ${failure.body}`,
   ].join("\n");
@@ -734,7 +762,7 @@ export function fuzzVerdict(fuzzed: Fuzzed): Verdict {
   ].join("\n");
 
   const problems: Problem[] = printed.map((failure) => ({
-    message: `${failure.method} ${failure.path} ${failure.broke} — replay it with: ${failure.curl}`,
+    message: `${failure.method} ${failure.path} ${failure.broke} — replay it with: ${failure.curl}${failure.passesAlone === true ? ` — ${BESIDE_OTHERS}` : ""}`,
   }));
   if (fuzzed.failures.length > printed.length) {
     problems.push({

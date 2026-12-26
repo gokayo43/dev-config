@@ -231,7 +231,7 @@ runs:
             cat "$RUNNER_TEMP/server.log"
             exit 1
           fi
-          sleep 2
+          sleep 0.2
         done
 
     # After the boot, which is the only place it can ask what it asks. Health

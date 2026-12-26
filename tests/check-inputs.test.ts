@@ -82,6 +82,7 @@ const NOTHING_SET = {
   RUNNER: "",
   SETUP_COMMAND: "",
   SEAL_SETUP: "false",
+  SUITE_IMAGES_FROM: "",
   TEST_NETWORK: "",
 };
 
@@ -543,35 +544,41 @@ describe("the runner a caller names, and its machine setup", () => {
     expect(record(INPUTS["seal-setup"])).toMatchObject({ type: "boolean", default: false });
   });
 
-  // Wrong implementations: the step after the caller's setup, whose command
+  /** The step that waits for it. */
+  const WAITS = PLACED.filter(({ step }) => scriptOf(step).startsWith("until "));
+
+  // Wrong implementations: the wait after the caller's setup, whose command
   // then finds no bwrap, or after the install; or a copy in the database job,
   // which runs no sealed suite.
-  test("the seal's setup is the static job's alone, directly before the caller's setup", () => {
+  test("the seal's setup is the static job's alone, and over directly before the caller's", () => {
     expect(SEALS.map(({ id }) => id)).toEqual(["static"]);
-    expect(only(SEALS).at).toBe(only(SETUPS).at - 1);
+    expect(WAITS.map(({ id }) => id)).toEqual(["static"]);
+    expect(only(WAITS).at).toBe(only(SETUPS).at - 1);
+    expect(only(SEALS).at).toBeLessThan(only(WAITS).at);
   });
 
   // Skipped unless asked; bounded, since a stuck apt would otherwise spend the
   // suite's share of the job; and under bash's -e and pipefail, which a bare
   // `run:` does not set.
   test("the seal's setup runs only when asked, bounded, failing loudly", () => {
-    const { step } = only(SEALS);
-    expect(step["if"]).toBe("inputs['seal-setup']");
-    expect(step["timeout-minutes"]).toBe(5);
-    expect(step["shell"]).toBe("bash");
-    expect(step["continue-on-error"]).toBeUndefined();
+    for (const { step } of [only(SEALS), only(WAITS)]) {
+      expect(step["if"]).toBe("inputs['seal-setup']");
+      expect(step["shell"]).toBe("bash");
+      expect(step["continue-on-error"]).toBeUndefined();
+    }
+    expect(only(WAITS).step["timeout-minutes"]).toBe(5);
   });
 
   /**
-   * The step's script run as `shell: bash` runs it, on a PATH holding nothing
+   * Both steps' scripts run as `shell: bash` runs them, on a PATH holding nothing
    * but stand-ins: a `sudo` that logs what it was asked and fails an apt verb
    * as many times as the case says, with apt's words for a held lock, and a
    * `sleep` that only logs. The script is first held to name no program by
    * path, so the real sudo, apt-get and apparmor_parser are out of its reach.
    */
   async function sealRun(fails: { update: number; install: number }) {
-    const script = scriptOf(only(SEALS).step);
-    expect(script).not.toMatch(/\/(sudo|apt-get|apparmor_parser|env|sleep|tee)\b/u);
+    const scripts = [scriptOf(only(SEALS).step), scriptOf(only(WAITS).step)];
+    expect(scripts.join("\n")).not.toMatch(/\/(sudo|apt-get|apparmor_parser|env|sleep|tee)\b/u);
     await using bin = await scratch();
     const log = join(bin.root, "calls.log");
     await Bun.write(
@@ -603,23 +610,33 @@ describe("the runner a caller names, and its machine setup", () => {
     await Bun.write(join(bin.root, "sleep"), '#!/bin/bash\necho "sleep $*" >> "$LOG"\n');
     await chmod(join(bin.root, "sudo"), 0o755);
     await chmod(join(bin.root, "sleep"), 0o755);
-    const proc = Bun.spawn(["/bin/bash", "-c", `set -eo pipefail\n${script}`], {
-      env: {
-        PATH: bin.root,
-        LOG: log,
-        FAIL_UPDATE: String(fails.update),
-        FAIL_INSTALL: String(fails.install),
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [out, err] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-    ]);
-    const status = await proc.exited;
-    const calls = (await Bun.file(log).text()).trimEnd().split("\n");
-    return { status, output: out + err, calls };
+    let ended = { status: 0, output: "" };
+    // A step runs once the one before it has ended well.
+    for (const script of scripts) {
+      if (ended.status !== 0) break;
+      const proc = Bun.spawn(["/bin/bash", "-c", `set -eo pipefail\n${script}`], {
+        env: {
+          PATH: bin.root,
+          LOG: log,
+          RUNNER_TEMP: bin.root,
+          FAIL_UPDATE: String(fails.update),
+          FAIL_INSTALL: String(fails.install),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ]);
+      ended = { status: await proc.exited, output: ended.output + out + err };
+    }
+    const calls = (await Bun.file(log).text())
+      .trimEnd()
+      .split("\n")
+      // The second step's own, for as long as the first one's work takes.
+      .filter((call) => call !== "sleep 0.2");
+    return { ...ended, calls };
   }
 
   const count = (calls: readonly string[], word: string): number =>

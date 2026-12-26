@@ -468,6 +468,58 @@ describe("what the fuzzer refuses", () => {
     expect(fuzzVerdict(result).table).toContain("4242");
   });
 
+  // Wrong implementation: one that sends each route the same request again and
+  // again, or one no seed repeats, and reports as many of them.
+  test("every route is asked what the seed says, each question once", async () => {
+    const questions = (count: number) =>
+      Array.from({ length: count }, (_, index) => {
+        const { url, method } = attemptFor(app.origin, OK, 4242, index);
+        const { pathname, search } = new URL(url);
+        return `${method} ${pathname}${search}`;
+      });
+    using app = serving();
+    await fuzzing(app, [OK, CAREFUL], FOR_THE_BUDGET, 4242);
+    const asked = app
+      .received()
+      .filter(({ path }) => path.startsWith("/ok"))
+      .map(({ method, path, search }) => `${method} ${path}${search}`);
+    expect(asked.length).toBeGreaterThan(20);
+    expect(asked.toSorted()).toEqual(questions(asked.length).toSorted());
+  });
+
+  // Wrong implementation: one that prints the request as the way to see it again
+  // and leaves a reader with a command that answers well.
+  test("a failure that needs another request beside it is reported as one", async () => {
+    let underWay = 0;
+    using server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        underWay += 1;
+        const beside = underWay > 1;
+        await request.arrayBuffer();
+        await fetch(new URL("/", other.url));
+        underWay -= 1;
+        return new Response(null, { status: beside ? 500 : 204 });
+      },
+    });
+    using other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+    const origin = `http://127.0.0.1:${server.port}`;
+    const found = await fuzz({
+      origin,
+      routes: [OK],
+      waived: new Set(),
+      seed: 1,
+      ...UNTIL_STOPPED,
+    });
+    expect(fuzzVerdict(found).problems[0]?.message).toContain(
+      "sent again alone it was answered well",
+    );
+    using app = serving();
+    const strict = await fuzzing(app, [STRICT], UNTIL_STOPPED);
+    expect(fuzzVerdict(strict).problems[0]?.message).not.toContain("sent again alone");
+  });
+
   // What is kept and what is printed are two numbers on purpose. An app broken
   // everywhere produces thousands: annotating all of them reports nothing
   // readable, and keeping only what is annotated would answer "how bad is it"
@@ -653,7 +705,7 @@ describe("every class the tables declare", () => {
 
 describe("the run's two dials", () => {
   test("the nightly gets the long budget and every other run the short one", () => {
-    expect(budgetFor("false")).toBe(20_000);
+    expect(budgetFor("false")).toBe(15_000);
     expect(budgetFor("true")).toBe(600_000);
   });
 

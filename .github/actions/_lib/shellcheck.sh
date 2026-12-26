@@ -16,12 +16,19 @@
 # renovate: datasource=github-release-attachments depName=koalaman/shellcheck
 SHELLCHECK_VERSION=v0.11.0
 SHELLCHECK_SHA256=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6
+# renovate: datasource=github-release-attachments depName=koalaman/shellcheck
+SHELLCHECK_ARM64_VERSION=v0.11.0
+SHELLCHECK_ARM64_SHA256=68a8133197a50beb8803f8d42f9908d1af1c5540d4bb05fdfca8c1fa47decefc
 
 # shellcheck source=.github/actions/_lib/pinned-tool.sh
 . "$(dirname "${BASH_SOURCE[0]}")/pinned-tool.sh"
 
+shellcheck_build=x86_64
+if [ "$(uname -m)" = aarch64 ]; then
+  shellcheck_build=aarch64 SHELLCHECK_VERSION=$SHELLCHECK_ARM64_VERSION SHELLCHECK_SHA256=$SHELLCHECK_ARM64_SHA256
+fi
 pinned_tool "$RUNNER_TEMP" \
-  "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.gz" \
+  "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.${shellcheck_build}.tar.gz" \
   "$SHELLCHECK_SHA256" "shellcheck-${SHELLCHECK_VERSION}/shellcheck" || return
 
 SHELLCHECK="$RUNNER_TEMP/shellcheck"

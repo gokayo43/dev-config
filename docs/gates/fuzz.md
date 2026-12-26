@@ -173,7 +173,7 @@ this week's run.
 
 ## The budget
 
-Twenty seconds on every run, ten minutes under `nightly`, as wall clock rather
+Fifteen seconds on every run, ten minutes under `nightly`, as wall clock rather
 than a request count: a count is a different amount of work on every app and on
 every runner, and what this step must not do is decide how long a job takes.
 
@@ -195,10 +195,15 @@ read as "and no more than these".
 Round-robin over the routes rather than route by route, so a budget that runs
 out has still asked every route the same number of questions — a slow route
 would otherwise spend the whole budget and every route below it in the table
-would never be fuzzed at all. Sequential rather than concurrent: this is not a
-load generator — the [`capacity-ramp`](../commands/capacity-ramp.md) command
-measures what an app holds — and requests in flight together would make "the
-app stopped answering" ambiguous about which request did it.
+would never be fuzzed at all. Four requests are under way together, which keeps
+both processors of a runner at work: sent one at a time, the app stands idle
+while the next request is made. So where the app stops answering, the request
+that did it is the one reported or one of the three beside it, and the reports
+of all four stand together in the log. A failure may also need the others: each
+one printed is sent once more by itself, and where it is then answered well, the
+report says so. This is not a load generator: the
+[`capacity-ramp`](../commands/capacity-ramp.md) command measures what an app
+holds.
 
 It reads the route table out of the one snapshot the job took after the boot
 rather than fetching the app's endpoint again, so the routes fuzzed cannot be a
