@@ -1,4 +1,4 @@
-import { n as examined } from "./examine-B6dfIFkU.js";
+import { n as examined } from "./examine-Ca-Nwfea.js";
 import { join } from "node:path";
 // architecture.ts
 /**

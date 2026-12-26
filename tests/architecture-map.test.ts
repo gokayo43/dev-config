@@ -154,6 +154,14 @@ describe("a map is wrong", () => {
     expect(errorsOf({})).toEqual([]);
   });
 
+  // Its tables stay, so that no other subject may write them, and it has no file that could lie in a part.
+  test("nor is one with a cut subject that has tables and no code", () => {
+    const kept = { title: "Kept rows", paths: [], uses: [], tables: ["Shelf"] } as const;
+    const schema = { "prisma/schema.prisma": "model Shelf {\n  id Int @id\n}\n" };
+    const map = { subjects: { ...right.subjects, kept }, tables: { reader: "prisma" } } as const;
+    expect(errorsOf(map, schema)).toEqual([]);
+  });
+
   test.each<[string, Partial<Architecture>, Tree, string]>([
     ["a file it does not place", {}, { "tools/a.mjs": OK }, "gives this file no place"],
     [
@@ -297,6 +305,7 @@ test("the map's types refuse an entry the check would pass over", () => {
   type Books<More> = { title: "Books"; uses: [] } & More;
   // A cut subject's fronts are parts of its one folder.
   expectTypeOf<Books<{ paths: ["src/books/"] }>>().toExtend<Subject>();
+  expectTypeOf<Books<{ paths: [] }>>().toExtend<Subject>();
   expectTypeOf<Books<{ paths: ["src/books/"]; fronts: ["src/a.ts"] }>>().not.toExtend<Subject>();
   expectTypeOf<Books<{ paths: ["src/books/", "src/more/"] }>>().not.toExtend<Subject>();
   // Drizzle declares its tables in source, and Prisma hands no function a column.
