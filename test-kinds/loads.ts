@@ -19,7 +19,7 @@ import { must } from "../narrowing.ts";
 import type { Sources } from "./dead.ts";
 import type { Finding } from "./findings.ts";
 import { type Fresh, KINDS } from "./names.ts";
-import type { Settings } from "./settings.ts";
+import { heldTo, type Settings } from "./settings.ts";
 
 const TSCONFIG = "tsconfig.json";
 /** `@happy-dom` covers every package under that name. */
@@ -37,19 +37,20 @@ export function judgeLoads(
   if (fresh.all.length === 0) return [];
   const loads = loadsOf(parser, sources, fresh.all);
   const reach = reachOver(loads);
+  const held = heldTo(never);
   return [
     ...reach(fresh.all, PAGES).map(reached("page", PAGE, PAGE_FIX)),
     ...KINDS.flatMap((kind) =>
-      never[kind].flatMap(({ why, except, but, ...target }) => {
+      held[kind].flatMap(({ why, except, but, ...target }) => {
         const isExcepted = matcher(except);
-        const held = fresh[kind].filter((test) => !isExcepted(test));
-        return reach(held, [target])
+        const tests = fresh[kind].filter((test) => !isExcepted(test));
+        return reach(tests, [target])
           .filter(({ to }) => !but.some((path) => isPackage(path, to)))
           .map(reached("reach", why, BREAK_THE_CHAIN));
       }),
     ),
     ...simulated(fresh.all, sources.read),
-    ...lost(heldBack(fresh, never), linksOf(loads), judgeReading(loads)),
+    ...lost(heldBack(fresh, held), linksOf(loads), judgeReading(loads)),
   ];
 }
 
@@ -119,9 +120,9 @@ const simulated = (tests: readonly string[], read: Sources["read"]): Finding[] =
   });
 
 /** The tests that `never` keeps from anything: only out of their reach can what is not followed hide a refusal. */
-const heldBack = (fresh: Fresh, never: Settings["never"]): string[] =>
+const heldBack = (fresh: Fresh, held: ReturnType<typeof heldTo>): string[] =>
   KINDS.flatMap((kind) => {
-    const exceptions = never[kind].map(({ except }) => matcher(except));
+    const exceptions = held[kind].map(({ except }) => matcher(except));
     return fresh[kind].filter((test) => exceptions.some((isExcepted) => !isExcepted(test)));
   });
 

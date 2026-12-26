@@ -24,6 +24,7 @@ const TREE: Tree = {
   "tests/price.test.ts": "export {};\n",
   "tests/stock.db.test.ts": "export {};\n",
   "tests/till.browser.test.ts": "export {};\n",
+  "tests/deploy.check.test.ts": "export {};\n",
   "tests/year.test.ts": "export {};\n",
 };
 
@@ -68,6 +69,7 @@ describe("a new test file is held to the time of its kind", () => {
   test.each([
     ["database", "tests/stock.db.test.ts", 5],
     ["browser", "tests/till.browser.test.ts", 10],
+    ["check", "tests/deploy.check.test.ts", 10],
   ] as const)("a %s test has a time of its own", async (kind, file, limit) => {
     const at = (seconds: number) => reportOf([[file, seconds]]);
     expect((await judged(at(limit), { kind })).refused).toEqual([]);

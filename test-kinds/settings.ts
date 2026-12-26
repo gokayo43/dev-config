@@ -29,9 +29,15 @@ export interface Settings {
   readonly places: readonly PathPattern[];
   /** Where the tests are still made the old way. */
   readonly old: readonly PathPattern[];
-  readonly never: PerKind<readonly Never[]>;
+  /** What is written for each kind; none where the settings do not name the kind. */
+  readonly never: PerKind<readonly Never[] | undefined>;
   readonly slower: readonly Slower[];
 }
+
+/** What each kind is held to: a check, where the settings do not name it, to what a rule is, so that no test gets out of
+    a rule's reach by its name alone. */
+export const heldTo = (never: Settings["never"]): PerKind<readonly Never[]> =>
+  eachKind((kind) => never[kind] ?? (kind === "check" ? never.rule : undefined) ?? []);
 
 /** The settings a text holds. A key it does not know is refused, since a misspelt one would switch its rule off. */
 export function settingsIn(text: string, where: string): Settings {
@@ -73,8 +79,8 @@ function patterns(value: unknown, where: string): string[] {
   return value.map(slashed);
 }
 
-function neverOf(value: unknown, where: string): Never[] {
-  if (value === undefined) return [];
+function neverOf(value: unknown, where: string): Never[] | undefined {
+  if (value === undefined) return undefined;
   if (!Array.isArray(value)) throw new Unable(`${where} is no list`);
   return value.map((each: unknown, at) => {
     const entry = `entry ${at + 1} of ${where}`;

@@ -20,17 +20,18 @@ const PROGRAM: Tree = {
     'import { createPool } from "mysql2/promise";\nexport const db = createPool({});\nexport type Db = typeof db;\n',
   "src/price.ts": "export const price = (cents: number) => cents * 2;\n",
 };
-const NEVER: Settings["never"] = {
+const NEVER = {
   rule: [
     { file: "src/db/", why: "it opens the database", except: ["tests/parts/rights/"], but: [] },
     { package: "mysql2", why: "it is the database client", except: [], but: [] },
   ],
   database: [{ file: "src/index.ts", why: "it is the whole server", except: [], but: [] }],
   browser: [],
-};
+  check: [],
+} satisfies Settings["never"];
 
 /** Each finding as its rule, its two ends and why. */
-function judged(tree: Tree, never = NEVER): string[] {
+function judged(tree: Tree, never: Settings["never"] = NEVER): string[] {
   const all: Tree = { ...PROGRAM, ...tree };
   return judgeLoads(
     parser,
@@ -185,6 +186,14 @@ describe("a rule's test that loads the database", () => {
       `reach ${path}:1 -> src/index.ts: it is the whole server; it is reached by ${path} -> src/index.ts`,
     ]);
   });
+
+  test("a check is held to a rule's list, until it has one of its own", () => {
+    const path = "tests/parts/deploy.check.test.ts";
+    const opens = { [path]: 'import { db } from "../../src/db/client";\ndb.end();' };
+    const asARule = throughClient("").map((said) => said.replaceAll(RULE, path));
+    expect(judged(opens, { ...NEVER, check: undefined })).toEqual(asARule);
+    expect(judged(opens, { ...NEVER, check: [] })).toEqual([]);
+  });
 });
 
 describe("an import of which nothing is used as the program runs", () => {
@@ -326,7 +335,7 @@ describe("a page without a browser", () => {
       "@happy-dom/global-registrator",
     ],
   ])("%s, through a helper, is refused in every kind", (_, text, to) => {
-    const kinds = ["a.test.ts", "a.db.test.ts", "a.browser.test.tsx"];
+    const kinds = ["a.test.ts", "a.db.test.ts", "a.browser.test.tsx", "a.check.test.ts"];
     for (const name of kinds) {
       const path = `tests/parts/${name}`;
       const [found, ...more] = judged({ [path]: 'import "~/dom";', "src/dom.ts": text });
