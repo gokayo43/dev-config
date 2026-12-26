@@ -27,13 +27,20 @@ runs:
         # renovate: datasource=github-release-attachments depName=rhysd/actionlint
         ACTIONLINT_VERSION: v1.7.12
         ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        # renovate: datasource=github-release-attachments depName=rhysd/actionlint
+        ACTIONLINT_ARM64_VERSION: v1.7.12
+        ACTIONLINT_ARM64_SHA256: 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6
         EXTRA_PATHS: ${{ inputs.extra-paths }}
       run: |
         set -euo pipefail
         # shellcheck source=/dev/null
         . "$GITHUB_ACTION_PATH/../_lib/pinned-tool.sh"
+        build=amd64
+        if [ "$(uname -m)" = aarch64 ]; then
+          build=arm64 ACTIONLINT_VERSION=$ACTIONLINT_ARM64_VERSION ACTIONLINT_SHA256=$ACTIONLINT_ARM64_SHA256
+        fi
         pinned_tool "$RUNNER_TEMP" \
-          "https://github.com/rhysd/actionlint/releases/download/${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION#v}_linux_amd64.tar.gz" \
+          "https://github.com/rhysd/actionlint/releases/download/${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION#v}_linux_${build}.tar.gz" \
           "$ACTIONLINT_SHA256" actionlint
         "$RUNNER_TEMP/actionlint" -color
         if [ -n "$EXTRA_PATHS" ]; then

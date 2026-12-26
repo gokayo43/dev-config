@@ -22,6 +22,9 @@ runs:
         # renovate: datasource=github-release-attachments depName=gitleaks/gitleaks
         GITLEAKS_VERSION: v8.30.1
         GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        # renovate: datasource=github-release-attachments depName=gitleaks/gitleaks
+        GITLEAKS_ARM64_VERSION: v8.30.1
+        GITLEAKS_ARM64_SHA256: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
       run: |
         set -euo pipefail
         # `gitleaks git` over a directory that is no repository, or one with no
@@ -45,8 +48,12 @@ runs:
         fi
         # shellcheck source=/dev/null
         . "$GITHUB_ACTION_PATH/../_lib/pinned-tool.sh"
+        build=x64
+        if [ "$(uname -m)" = aarch64 ]; then
+          build=arm64 GITLEAKS_VERSION=$GITLEAKS_ARM64_VERSION GITLEAKS_SHA256=$GITLEAKS_ARM64_SHA256
+        fi
         pinned_tool "$RUNNER_TEMP" \
-          "https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION#v}_linux_x64.tar.gz" \
+          "https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION#v}_linux_${build}.tar.gz" \
           "$GITLEAKS_SHA256" gitleaks
         # GitHub tests a pull request as a merge whose first parent is the base
         # branch, so what is not in that parent is what the pull request brings.
