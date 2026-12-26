@@ -75,6 +75,7 @@ const NOTHING_SET = {
   MUTATION_TESTS: "",
   MUTATION_CASE_TIMEOUT: "",
   BUILD: "false",
+  BUILD_BOOT: "false",
   BUILD_CACHE: "",
   AFFECTED: "false",
   STATIC_TIMEOUT_MINUTES: "15",
@@ -628,10 +629,11 @@ describe("the runner a caller names, and its machine setup", () => {
   // alone, which a held lists or archives lock fails at once (apt 2.8.4). Five
   // tries ten seconds apart fit the step's five minutes beside the work.
   test("an apt call that fails four times is waited out, and the profile is loaded after", async () => {
-    const { status, calls } = await sealRun({ update: 4, install: 4 });
+    const { status, calls } = await sealRun({ update: 4, install: 5 });
     expect(status).toBe(0);
     expect(count(calls, "update")).toBe(5);
-    expect(count(calls, "install")).toBe(5);
+    // The one by the list the machine held, and the five after reading it anew.
+    expect(count(calls, "install")).toBe(6);
     expect(calls.filter((call) => call.startsWith("sleep"))).toEqual(
       Array.from({ length: 8 }, () => "sleep 10"),
     );
@@ -641,15 +643,26 @@ describe("the runner a caller names, and its machine setup", () => {
     ]);
   });
 
+  // Wrong implementation: the list read first whatever the machine holds, which
+  // took eight seconds of every run on GitHub's own image.
+  test("a machine whose package list serves is not made to read it anew", async () => {
+    const { status, calls } = await sealRun({ update: 0, install: 0 });
+    expect(status).toBe(0);
+    expect(count(calls, "update")).toBe(0);
+    expect(count(calls, "install")).toBe(1);
+    expect(calls.at(-1)).toBe("apparmor_parser -r /etc/apparmor.d/bwrap");
+  });
+
   // Wrong implementations: a retry with no bound, which spends the step's five
   // minutes, and one that swallows the last failure, which runs the rest of
   // the setup on a machine with no bubblewrap and leaves the probe to fail.
   test("an apt call that fails a fifth time fails the step with apt's words, before the profile", async () => {
-    const { status, output, calls } = await sealRun({ update: 5, install: 0 });
+    const { status, output, calls } = await sealRun({ update: 5, install: 1 });
     expect(status).not.toBe(0);
     expect(output).toContain("E: Could not get lock /var/lib/apt/lists/lock");
     expect(count(calls, "update")).toBe(5);
-    expect(calls.join("\n")).not.toMatch(/install|tee|apparmor_parser/u);
+    expect(count(calls, "install")).toBe(1);
+    expect(calls.join("\n")).not.toMatch(/tee|apparmor_parser/u);
   });
 
   // Wrong implementation: no guard, so a suite that runs unsealed gets a
@@ -702,24 +715,55 @@ describe("the runner a caller names, and its machine setup", () => {
 });
 
 describe("what the build steps are handed", () => {
-  /** Every step, in either job, that runs the build action, found by what it calls. */
-  const BUILDS = [STATIC, DATABASE_JOB]
-    .flatMap((job) => (isList(job["steps"]) ? [...job["steps"]] : []))
-    .map((step) => record(step))
-    .filter((step) =>
-      textAt(step, "uses").startsWith("gokayo43/dev-config/.github/actions/build@"),
+  /** The one step of a job that runs the build action, found by what it calls. */
+  const buildOf = (job: ConfigObject): ConfigObject =>
+    only(
+      (isList(job["steps"]) ? [...job["steps"]] : [])
+        .map((step) => record(step))
+        .filter((step) =>
+          textAt(step, "uses").startsWith("gokayo43/dev-config/.github/actions/build@"),
+        ),
     );
 
   // A golden, for the reason the database job's are: what the step passes is an
   // expression nothing here evaluates. The wrong implementations are a job
   // whose build step never names the cache, which builds cold forever with
-  // every case of the action green, and one that builds when nobody asked.
-  test("both jobs build through the action, on the caller's word, with the caller's paths", () => {
-    expect(BUILDS).toHaveLength(2);
-    for (const step of BUILDS) {
-      expect(step["if"]).toBe("inputs.build");
+  // every case of the action green, one that builds when nobody asked, and one
+  // that reads `build-boot` in the static job, which that input keeps free.
+  test.each([
+    ["static", STATIC, "inputs.build"],
+    ["database", DATABASE_JOB, "inputs.build || inputs['build-boot']"],
+  ])(
+    "the %s job builds through the action, when asked, with the caller's paths",
+    (_, job, asked) => {
+      const step = buildOf(job);
+      expect(step["if"]).toBe(asked);
       expect(record(step["with"])).toEqual({ cache: "${{ inputs['build-cache'] }}" });
-    }
+    },
+  );
+
+  // Wrong implementation: no guard, so a caller who adds `build-boot` and leaves
+  // `build` standing still waits for the build it meant to take out.
+  test("build-boot beside build is refused", async () => {
+    const { status, output } = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      DATABASE: "postgres",
+      BUILD: "true",
+      BUILD_BOOT: "true",
+    });
+    expect(output).toContain("::error::build-boot: true beside build: true");
+    expect(status).not.toBe(0);
+  });
+
+  test("the cache's paths go with the boot gate's build alone too", async () => {
+    expect(
+      await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        DATABASE: "postgres",
+        BUILD_BOOT: "true",
+        BUILD_CACHE: ".next/cache",
+      }),
+    ).toMatchObject({ status: 0 });
   });
 });
 
