@@ -18,20 +18,18 @@ export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 
 # A repository of its own, whose objects the checkout reads beside its own. A
 # checkout that fetched without files itself would ask its remote, in every later
-# step and without a token, for whatever it does not find. And git 2.56 ends in a
-# BUG where such a fetch deepens a checkout that has files (GitHub, 2026-12-26).
+# step and without a token, for whatever it does not find.
 beside=$(git rev-parse --absolute-git-dir)/change-history
 git init --quiet --bare "$beside"
 # Neither fetch starts git's maintenance, which goes on in the background with
 # this environment after the step has ended.
 fetch() {
-  git -C "$beside" "${settings[@]}" fetch --quiet --no-tags --no-auto-maintenance --no-write-fetch-head "$@"
+  git -C "$beside" fetch --quiet --no-tags --no-auto-maintenance --no-write-fetch-head "$@"
 }
 origin=$(git remote get-url origin)
 git -C "$beside" remote add origin "$origin"
 
 # Every commit, so that a merge base and a range are what the full history makes them.
-settings=()
 fetch --filter=tree:0 origin "$GITHUB_SHA"
 printf '%s\n' "$beside/objects" >> "$(git rev-parse --git-path objects/info/alternates)"
 rm "$(git rev-parse --git-path shallow)"
@@ -55,10 +53,9 @@ read_by_the_scan() {
 }
 
 # Asked for by their root trees: a commit that is here already is not fetched
-# again, whether or not its files are. Without `noop` git tells the server which
-# commits it has, and the server leaves out the files of those. The fetch above
-# also set its filter for every later one of this remote.
-settings=(-c fetch.negotiationAlgorithm=noop)
+# again, whether or not its files are. The repository has no ref, so git names no
+# commit to the server that it has, for which the server would leave the files
+# out. The fetch above also set its filter for every later one of this remote.
 read_by_the_scan | sort -u \
   | git log --no-walk --stdin --format=%T | sort -u \
   | fetch --no-filter --stdin origin
