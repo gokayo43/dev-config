@@ -2539,8 +2539,8 @@ way — the wrapper that took that job over declares its own. All but
 check possible: "the caller passed this" is spelled "the value is non-empty",
 and an input carrying a YAML default is one the workflow cannot tell an unset
 caller from — which is why the two with a default to their name have it applied
-by the database job instead. Those two are the exception because they are the
-booleans of the set: they are graded on reading `true` rather than on being
+by the database job instead. `upgrade-gate` and `build-boot` are the exception
+because they are the booleans of the set: they are graded on reading `true` rather than on being
 non-empty, since `false` is what a caller who asked for nothing sends. Two of
 them ride on another input rather
 than on the job, and are asked a second question for the same reason:

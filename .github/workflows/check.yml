@@ -31,7 +31,7 @@ on:
           Paths the build tool caches in, one per line and relative to the repository
           root, such as `.next/cache` for a Next app. Restored from the runner's tool
           cache before the build and saved there after one that passed, keyed on
-          bun.lock. Needs `build: true`, and is refused without it.
+          bun.lock. Needs `build: true` or `build-boot: true`, and is refused without either.
         type: string
         default: ""
       affected:
@@ -403,7 +403,7 @@ jobs:
       # once about the job and once about the input it rides on. Then the
       # mutation lane's floor and tests, which bound a score and name a run only
       # that step makes, the build cache, which is kept around a build only
-      # `build: true` runs, the setup command and the seal's setup, which are for
+      # `build: true` and `build-boot: true` run, the setup command and the seal's setup, which are for
       # a runner other than the fleet's own, the latter also for a suite that
       # runs sealed, and `affected`, which needs a turbo to hand the flag
       # to — the one condition here that is a fact about the tree rather than
@@ -632,13 +632,12 @@ jobs:
             done
             "$@"
           }
-          install() {
-            sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
-          }
-          install || {
+          install=(sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap)
+          if ! "${install[@]}"; then
+            echo "the package list this machine holds does not serve, so it is read anew"
             retried sudo -n apt-get update
-            retried install
-          }
+            retried "${install[@]}"
+          fi
           sudo -n tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
           abi <abi/4.0>,
           include <tunables/global>

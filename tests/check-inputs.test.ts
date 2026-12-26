@@ -665,6 +665,14 @@ describe("the runner a caller names, and its machine setup", () => {
     expect(calls.join("\n")).not.toMatch(/tee|apparmor_parser/u);
   });
 
+  test("an install that goes on failing on a list just read fails the step too, before the profile", async () => {
+    const { status, output, calls } = await sealRun({ update: 0, install: 6 });
+    expect(status).not.toBe(0);
+    expect(output).toContain("E: Could not get lock /var/lib/apt/lists/lock");
+    expect(count(calls, "install")).toBe(6);
+    expect(calls.join("\n")).not.toMatch(/tee|apparmor_parser/u);
+  });
+
   // Wrong implementation: no guard, so a suite that runs unsealed gets a
   // machine changed for a seal nothing takes.
   test("the seal's setup beside a test-network reason is refused", async () => {
@@ -755,6 +763,8 @@ describe("what the build steps are handed", () => {
     expect(status).not.toBe(0);
   });
 
+  // Wrong implementation: a cache guard that reads `build` alone, which refuses
+  // the caller who moves from it to `build-boot`.
   test("the cache's paths go with the boot gate's build alone too", async () => {
     expect(
       await ran(VALIDATION, MONOREPO, {
