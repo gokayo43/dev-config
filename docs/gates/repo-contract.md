@@ -728,7 +728,7 @@ problem:
 
 What that second rule does **not** do is make the check undefeatable, and it is
 worth being plain about the residual. A repo whose CI is a call into `check.yml`
-cannot reach it: `fetch-depth: 0` is set there, not by the caller. A repo
+cannot reach it: `check.yml` fetches the history, not the caller. A repo
 holding the `ci-call` exemption owns its own workflow, and can put
 `fetch-depth: 1` and the flip to `"dev"` in the same pull request — the shallow
 checkout silences the comparison in the very commit that needs silencing. The
