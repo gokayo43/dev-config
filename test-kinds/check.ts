@@ -122,6 +122,6 @@ function baseAt(root: string, rev: string | undefined): Base | undefined {
 const misnamed = (file: string): Finding => ({
   rule: "name",
   file,
-  why: "a new test file is named for what it is, and this name is none of the three",
-  fix: "name it <capability>.test.ts for a plain function, <capability>.db.test.ts for the database, or <capability>.browser.test.ts or .tsx for a page, with no dot in <capability>",
+  why: "a new test file is named for what it is, and this name is none of the four",
+  fix: "name it <capability>.test.ts for a plain function, <capability>.db.test.ts for the database, <capability>.browser.test.ts or .tsx for a page, or <capability>.check.test.ts for one that starts another program or reads the whole repository, with no dot in <capability>",
 });

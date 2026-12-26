@@ -55,10 +55,18 @@ async function refused(...trees: readonly Tree[]): Promise<string[]> {
   return found.map(({ rule, file, why }) => `${rule} ${file}: ${why}`);
 }
 
-test("a new test file has one of the three names, and no other file needs one", async () => {
-  const right = ["a.test.ts", "a.db.test.ts", "a.browser.test.ts", "a.browser.test.tsx"];
+test("a new test file has one of the four names, and no other file needs one", async () => {
+  const right = [
+    "a.test.ts",
+    "a.db.test.ts",
+    "a.browser.test.ts",
+    "a.browser.test.tsx",
+    "a.check.test.ts",
+  ];
   const wrong = [
     "b.browser.test.jsx",
+    "b.check.db.test.ts",
+    "b.check.test.tsx",
     "b.db.spec.ts",
     "b.db.test.tsx",
     "b.spec.ts",
@@ -78,7 +86,7 @@ test("a new test file has one of the three names, and no other file needs one", 
   expect(found.map(({ rule, file }) => `${rule} ${file}`)).toEqual(
     wrong.map((path) => `name ${path}`),
   );
-  expect(fresh).toEqual({ rule: 2, database: 1, browser: 2 });
+  expect(fresh).toEqual({ rule: 2, database: 1, browser: 2, check: 1 });
   expect(old).toBe(3);
 });
 

@@ -5,7 +5,7 @@ import { type Kind, type PerKind } from "./names.ts";
 import { SETTINGS, type Settings } from "./settings.ts";
 
 /** The most seconds one file of each kind may take. */
-const LIMITS: PerKind<number> = { rule: 1, database: 5, browser: 10 };
+const LIMITS: PerKind<number> = { rule: 1, database: 5, browser: 10, check: 10 };
 
 interface Run {
   readonly kind: Kind;

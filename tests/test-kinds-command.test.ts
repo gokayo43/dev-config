@@ -42,7 +42,7 @@ const WRONG: Tree = {
 test("passes a clean tree, and says how much it judged", async () => {
   await using repo = await history(CLEAN);
   expect(await ran([...SOURCE, "--base", "HEAD"], repo.root)).toEqual({
-    said: "::notice::test-kinds passes, over 1 rule, 0 database, 0 browser and 1 old test file\n",
+    said: "::notice::test-kinds passes, over 1 rule, 0 database, 0 browser, 0 check and 1 old test file\n",
     status: 0,
   });
 });
@@ -51,7 +51,7 @@ test("refuses alike from its source and as built, under Node and under Bun", asy
   await using repo = await history(WRONG);
   const refusal: Ran = {
     said: `::error file=tests/parts/price.test.ts,line=2::reach: tests/parts/price.test.ts -> mysql2. It is the database client; it is reached by tests/parts/price.test.ts -> src/client.ts -> mysql2. Break the chain at the import that does not belong in it, or take its type alone.
-::notice::test-kinds refuses 1, over 1 rule, 0 database, 0 browser and 1 old test file
+::notice::test-kinds refuses 1, over 1 rule, 0 database, 0 browser, 0 check and 1 old test file
 `,
     status: 1,
   };

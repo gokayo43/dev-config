@@ -56,15 +56,21 @@ runs every file whose path holds it.
 
 A **test file** is a source file whose name holds `.test.` or `.spec.` right
 before its extension, outside the places `walks` names. One that `old` does not
-name is **new**, and has one of three names:
+name is **new**, and has one of four names:
 
-| Name                                     | Kind                                    | Time |
-| ---------------------------------------- | --------------------------------------- | ---- |
-| `<capability>.test.ts`                   | rule: a plain function handed its facts | 1 s  |
-| `<capability>.db.test.ts`                | database                                | 5 s  |
-| `<capability>.browser.test.ts` or `.tsx` | browser                                 | 10 s |
+| Name                                     | Kind                                                         | Time |
+| ---------------------------------------- | ------------------------------------------------------------ | ---- |
+| `<capability>.test.ts`                   | rule: a plain function handed its facts                      | 1 s  |
+| `<capability>.db.test.ts`                | database                                                     | 5 s  |
+| `<capability>.browser.test.ts` or `.tsx` | browser                                                      | 10 s |
+| `<capability>.check.test.ts`             | check: starts another program, or reads the whole repository | 10 s |
 
 `<capability>` holds no dot. Any other name is refused.
+
+A check is about the repository and its machine, such as a deploy script, the
+compiler or a rule over every file. It waits for programs, so its times say nothing
+about those of the rules, and `--times --kind check` counts them apart. One that needs
+the database is a database test.
 
 ## The settings
 
@@ -115,7 +121,7 @@ it with 2.
 
 | Rule       | Refuses                                                                                                                                                                                                                |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`     | a new test file with another name than the three                                                                                                                                                                       |
+| `name`     | a new test file with another name than the four                                                                                                                                                                        |
 | `place`    | a new test file outside `places`, where the settings name those                                                                                                                                                        |
 | `reach`    | a chain of run-time imports from a new test file to what `never` names for its kind, printed whole, the shortest one; and a chain to a place it cannot follow, from a test that an entry of `never` holds for          |
 | `page`     | in every kind, a new test file that loads `jsdom`, `happy-dom` or a package under `@happy-dom/`, or asks for one by Vitest's `@vitest-environment` comment                                                             |

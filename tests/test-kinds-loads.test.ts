@@ -27,6 +27,7 @@ const NEVER: Settings["never"] = {
   ],
   database: [{ file: "src/index.ts", why: "it is the whole server", except: [], but: [] }],
   browser: [],
+  check: [],
 };
 
 /** Each finding as its rule, its two ends and why. */

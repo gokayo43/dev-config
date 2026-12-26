@@ -43,19 +43,22 @@ function alone(root, command, file) {
 const KINDS = [
 	"rule",
 	"database",
-	"browser"
+	"browser",
+	"check"
 ];
 const TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const isTest = (path) => TEST.test(path);
 const NAMES = {
 	rule: /^[^.]+\.test\.ts$/,
 	database: /^[^.]+\.db\.test\.ts$/,
-	browser: /^[^.]+\.browser\.test\.tsx?$/
+	browser: /^[^.]+\.browser\.test\.tsx?$/,
+	check: /^[^.]+\.check\.test\.ts$/
 };
 const eachKind = (of) => ({
 	rule: of("rule"),
 	database: of("database"),
-	browser: of("browser")
+	browser: of("browser"),
+	check: of("check")
 });
 const isNamed = (kind, path) => NAMES[kind].test(path.slice(path.lastIndexOf("/") + 1));
 function byKind(tests) {
@@ -358,7 +361,8 @@ function lost(tests, links, unread) {
 const LIMITS = {
 	rule: 1,
 	database: 5,
-	browser: 10
+	browser: 10,
+	check: 10
 };
 /**
 * A file over its limit runs once more, by `alone`, which says how long that
@@ -474,8 +478,8 @@ function baseAt(root, rev) {
 const misnamed = (file) => ({
 	rule: "name",
 	file,
-	why: "a new test file is named for what it is, and this name is none of the three",
-	fix: "name it <capability>.test.ts for a plain function, <capability>.db.test.ts for the database, or <capability>.browser.test.ts or .tsx for a page, with no dot in <capability>"
+	why: "a new test file is named for what it is, and this name is none of the four",
+	fix: "name it <capability>.test.ts for a plain function, <capability>.db.test.ts for the database, <capability>.browser.test.ts or .tsx for a page, or <capability>.check.test.ts for one that starts another program or reads the whole repository, with no dot in <capability>"
 });
 // test-kinds-command.ts
 /**
@@ -493,7 +497,7 @@ const misnamed = (file) => ({
 * Exits 0 when nothing is refused, 1 when something is, and 2 when it could
 * not judge.
 */
-const USAGE = "usage: test-kinds [--base <revision>], or test-kinds --times --kind rule|database|browser <report.xml>... [--all] [-- <command with {file} and {report}>]";
+const USAGE = "usage: test-kinds [--base <revision>], or test-kinds --times --kind rule|database|browser|check <report.xml>... [--all] [-- <command with {file} and {report}>]";
 function wordsOf(args) {
 	try {
 		return parseArgs({
