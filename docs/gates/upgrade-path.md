@@ -174,8 +174,9 @@ commits is one deploy, not five.
 
 Two ways this could pass by having been handed nothing are refused rather than
 skipped: a shallow checkout, and a base branch that is not in the clone. Both
-say to check out with `fetch-depth: 0`, which is what `check.yml` does for the
-database job.
+say to check out with `fetch-depth: 0`. `check.yml` does so for the database job,
+or on a pull request on a machine of its own fetches the same commits with
+`change-history`.
 
 The table above is one function in `_lib`, not this gate's own: the repo
 contract reads the base ref too, for the `lifecycle` field it holds to only

@@ -180,7 +180,7 @@ async function isLive(root: string): Promise<boolean> {
 async function baseSnapshot(root: string, event: Event): Promise<Held> {
   const base = await baseRevision(root, event, READS_THE_BASE_REF);
   // A live repo that cannot say what it served before is not a repo that served
-  // nothing. The database job checks out the whole history for the upgrade gate,
+  // nothing. The database job fetches every commit for the upgrade gate,
   // so reaching this is a broken run, and passing it would be the floor
   // switching itself off on the one lifecycle it exists for.
   if ("refused" in base) return { broken: base.refused };
