@@ -584,13 +584,28 @@ export function calledName(written: Node, scope: Scope): string | undefined {
   return from === undefined || from.name === "*" || from.name === "default" ? node.name : from.name;
 }
 
+/** Where each line of the last text asked about ends. A file is asked about at each of its calls, one file after another. */
+let lastAsked: { readonly text: string; readonly ends: readonly number[] } | undefined;
+
+function lineEnds(text: string): readonly number[] {
+  if (lastAsked?.text === text) return lastAsked.ends;
+  const ends: number[] = [];
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) ends.push(at);
+  lastAsked = { text, ends };
+  return ends;
+}
+
 /** The line of an offset, from 1. */
 export function lineAt(text: string, offset: number): number {
-  let line = 1;
-  for (let at = text.indexOf("\n"); at !== -1 && at < offset; at = text.indexOf("\n", at + 1)) {
-    line += 1;
+  const ends = lineEnds(text);
+  let before = 0;
+  let above = ends.length;
+  while (before < above) {
+    const middle = (before + above) >> 1;
+    if (must(ends[middle]) < offset) before = middle + 1;
+    else above = middle;
   }
-  return line;
+  return before + 1;
 }
 
 const LONGEST = 100;

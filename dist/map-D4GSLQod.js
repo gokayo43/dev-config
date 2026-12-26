@@ -461,11 +461,29 @@ function calledName(written, scope) {
 	const from = scope.find(node.name)?.from;
 	return from === void 0 || from.name === "*" || from.name === "default" ? node.name : from.name;
 }
+/** Where each line of the last text asked about ends. A file is asked about at each of its calls, one file after another. */
+let lastAsked;
+function lineEnds(text) {
+	if (lastAsked?.text === text) return lastAsked.ends;
+	const ends = [];
+	for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) ends.push(at);
+	lastAsked = {
+		text,
+		ends
+	};
+	return ends;
+}
 /** The line of an offset, from 1. */
 function lineAt(text, offset) {
-	let line = 1;
-	for (let at = text.indexOf("\n"); at !== -1 && at < offset; at = text.indexOf("\n", at + 1)) line += 1;
-	return line;
+	const ends = lineEnds(text);
+	let before = 0;
+	let above = ends.length;
+	while (before < above) {
+		const middle = before + above >> 1;
+		if (must(ends[middle]) < offset) before = middle + 1;
+		else above = middle;
+	}
+	return before + 1;
 }
 const LONGEST = 100;
 /**
