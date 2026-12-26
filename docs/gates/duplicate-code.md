@@ -92,9 +92,9 @@ changed against the base ref, which is the merge base with the branch a pull
 request targets or the tip a push had before, and in each the lines it wrote.
 Run as the command, the base ref is the merge base with the commit the
 command is given.
-The base ref has to be in the checkout, so the job checks out with
-`fetch-depth: 0`, and a shallow checkout is refused rather than read as having
-no history.
+The base ref has to be in the checkout, which `fetch-depth: 0` or
+`change-history` gives it, and a shallow checkout is refused rather than read as
+having no history.
 
 A clone that was already in the tree before the branch is not the branch's,
 and passes. A pull request that changed no source file is a pass that says so.
