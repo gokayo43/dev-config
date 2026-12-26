@@ -2596,13 +2596,14 @@ as committed, so a repo that has drifted out of the contract says so in seconds
 rather than after a full dependency resolution.
 
 The steps that are shell or a script rather than a `bun run` live in
-`.github/actions/` as composite actions — `secret-scan`, `repo-contract`,
-`stack-gate`, `suppression-hygiene`, `duplicate-code`, `shell-scripts`,
-`compose-lint`, `install`, `build`, `test-suite`, `mutation-lane`, `db-gate`,
-`lint-workflows` — so the workflow above and any repo that has to run the same thing outside it
-share one copy. `install` and `build` are the two that are not gates, and are
-actions for a reason of their own: both jobs run them, so one copy serves both
-where a copy per job could rot untested. `install` is
+`.github/actions/` as composite actions — `change-history`, `secret-scan`,
+`repo-contract`, `stack-gate`, `suppression-hygiene`, `duplicate-code`,
+`shell-scripts`, `compose-lint`, `install`, `build`, `test-suite`,
+`mutation-lane`, `db-gate`, `lint-workflows` — so the workflow above and any repo that has to run the same thing outside it
+share one copy. `change-history`, `install` and `build` are the three that are not
+gates, and are actions for a reason of their own: both jobs run them, so one copy
+serves both where a copy per job could rot untested. What `change-history` fetches
+is below, with the secret scan. `install` is
 `bun install --frozen-lockfile` plus the credential a private git dependency
 needs; `build` is `bun run build` with the paths `build-cache` names restored
 before it and saved after it.
@@ -2657,13 +2658,23 @@ naming the checksum already verified, and a caller asking for a different pin
 fetches again. A fetch that dies part-way takes the receipt with it, so the next
 caller re-fetches rather than trusting a claim about a tool that is not there.
 
-`fetch-depth: 0` is what makes the scan worth running. `gitleaks git` reads
-history, and the default shallow checkout hands it exactly one commit — a secret
-committed and then deleted further along the same branch would go unreported,
-even though pushing it had already burned the key. A full-history scan costs
-about a second on repos this size. Since the checkout belongs to the caller and
-the scan does not, the action asks git whether the clone is shallow and fails
-with that instruction rather than scanning one commit and reporting nothing.
+On a pull request the scan reads every commit it brings, one whose lines a later
+commit removed included, since pushing a key has burned it already. Elsewhere it
+reads the whole history. So a key that sits in the default branch, or a false
+finding on somebody else's branch, holds up no pull request. A repo whose own
+check skips a push that its pull request already passed has no run that reads
+the whole history, and scans it on a schedule of its own.
+
+`gitleaks git` reads history, and the default shallow checkout hands it exactly
+one commit. `check.yml` checks a pull request out with `fetch-depth: 2`, which is
+GitHub's merge of it with both its parents, and
+[`change-history`](.github/actions/change-history/action.yml) fetches the rest:
+every commit, and the files of those the pull request brings. A repo with 732 MB
+of history fetches 40 MB that way (nfp-elysia, December 2026). Elsewhere, and on
+the fleet's own runners, whose checkouts are reused, it sets `fetch-depth: 0`.
+Since the checkout belongs to the caller and the scan does not, the action asks
+git whether the clone is shallow and fails with that instruction rather than
+scanning one commit and reporting nothing.
 
 The action scans through the script behind [`staged-secrets`](#secret-scanning),
 so a warning from git or a `.gitattributes` that marks files `-diff` fails the

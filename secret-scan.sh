@@ -1,6 +1,7 @@
 #!/bin/sh
-# Scans for secrets: what is staged, or every commit with `--history`. Ends with
-# 0 only when gitleaks read all of it and found nothing.
+# Scans for secrets: what is staged, every commit with `--history`, or with
+# `--since <commit>` every commit HEAD has and that one does not. Ends with 0
+# only when gitleaks read all of it and found nothing.
 #
 # gitleaks reads what git prints. It passes what it cannot parse as nothing to
 # scan, and once git writes a word to stderr, a warning included, it drops its
@@ -27,7 +28,14 @@ case ${1-} in
     option="--log-opts='--all --full-history --diff-filter=d'"
     set -- log --all --full-history --format=
     ;;
-  *) fail "$1 is not an option of it, only --history is" ;;
+  # The commit as an id, since gitleaks takes the words apart by itself.
+  --since)
+    since=$(git rev-parse --verify --quiet --end-of-options "${2-}^{commit}") \
+      || fail "--since needs a commit of this repository, and got \"${2-}\""
+    option="--log-opts='--full-history --diff-filter=d $since..HEAD'"
+    set -- log --full-history --format= "$since..HEAD"
+    ;;
+  *) fail "$1 is not an option of it, only --history and --since are" ;;
 esac
 
 # --attr-source, new in git 2.41, is what leaves every .gitattributes unread, and

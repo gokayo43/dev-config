@@ -1,0 +1,23 @@
+name: Change history
+description: >-
+  Gives a pull request's shallow checkout every commit there is, and the files
+  of those it brings and of what each of them is compared with. The rest of the
+  history arrives without files, so a repository whose history is large does not
+  fetch it to read a few commits. The caller checks out with fetch-depth: 2
+  first, and runs this on a pull request only, on a machine that goes with the
+  job: a later checkout in the same folder would take the files for fetched.
+
+inputs:
+  github-token:
+    description: >-
+      Reads the repository for this one step; `contents: read` is enough. The
+      checkout before it leaves no token behind, and neither does this.
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        INPUT_GITHUB_TOKEN: ${{ inputs['github-token'] }}
+      run: '"$GITHUB_ACTION_PATH/change-history.sh"'

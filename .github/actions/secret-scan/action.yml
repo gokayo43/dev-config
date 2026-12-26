@@ -1,8 +1,9 @@
 name: Secret scan
 description: >-
-  Scans the checked-out repository's history with gitleaks. The caller's
-  checkout has to set fetch-depth: 0 — a shallow clone hides a secret that was
-  committed and later deleted on the same branch — and this fails if it did not.
+  Scans the checked-out repository's history with gitleaks: on a pull request
+  every commit it brings, and all of it elsewhere. A shallow clone hides a secret
+  that was committed and later deleted on the same branch, so this fails on one:
+  the caller's checkout sets fetch-depth: 0, or runs change-history after it.
 
 inputs:
   working-directory:
@@ -39,7 +40,7 @@ runs:
           exit 1
         fi
         if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-          echo "::error::checkout with fetch-depth: 0 — gitleaks reads history, and a shallow clone has none"
+          echo "::error::checkout with fetch-depth: 0, or run change-history after it — gitleaks reads history, and a shallow clone has none"
           exit 1
         fi
         # shellcheck source=/dev/null
@@ -47,4 +48,11 @@ runs:
         pinned_tool "$RUNNER_TEMP" \
           "https://github.com/gitleaks/gitleaks/releases/download/${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION#v}_linux_x64.tar.gz" \
           "$GITLEAKS_SHA256" gitleaks
-        PATH="$RUNNER_TEMP:$PATH" "$GITHUB_ACTION_PATH/../../../secret-scan.sh" --history
+        # GitHub tests a pull request as a merge whose first parent is the base
+        # branch, so what is not in that parent is what the pull request brings.
+        # Any other HEAD, such as a generated tree's, is scanned whole.
+        commits=(--history)
+        if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]; then
+          commits=(--since 'HEAD^1')
+        fi
+        PATH="$RUNNER_TEMP:$PATH" "$GITHUB_ACTION_PATH/../../../secret-scan.sh" "${commits[@]}"

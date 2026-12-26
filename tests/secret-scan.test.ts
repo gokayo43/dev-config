@@ -9,7 +9,16 @@ import { delimiter, dirname, join } from "node:path";
 
 import { type ConfigObject, isList, readConfig, record } from "../.github/actions/_lib/gate.ts";
 import { only } from "../narrowing.ts";
-import { type Fixture, git, history, IDENTITY, materialise, scratch, type Tree } from "./tree.ts";
+import {
+  type Fixture,
+  git,
+  history,
+  IDENTITY,
+  materialise,
+  owning,
+  scratch,
+  type Tree,
+} from "./tree.ts";
 
 const REPO = dirname(import.meta.dir);
 const COMMAND = join(REPO, "secret-scan.sh");
@@ -307,6 +316,8 @@ describe("the action over a history", () => {
     await run(["bash", "-c", String(STEP["run"])], root, {
       ...process.env,
       ...PIN,
+      GITHUB_EVENT_NAME: "push",
+      GITHUB_SHA: "",
       ...variables,
       RUNNER_TEMP: TOOLS,
       GITHUB_ACTION_PATH: join(REPO, ACTION),
@@ -374,5 +385,108 @@ describe("the action over a history", () => {
       expect(said).toContain("no leaks found");
       expect(status).toBe(0);
     }
+  });
+
+  /**
+   * GitHub's merge of a pull request that brings `brought`, one commit each, to a
+   * base branch that moved on and holds `base`, checked out as check.yml does.
+   */
+  async function pullRequest(brought: readonly Tree[], base: Tree = {}) {
+    await using making = new AsyncDisposableStack();
+    const server = making.use(await history({ ...base, "a.txt": "a\n" }));
+    const at = async (...args: string[]) => await git(server.root, [...IDENTITY, ...args]);
+    await at("config", "uploadpack.allowFilter", "true");
+    await at("config", "uploadpack.allowAnySHA1InWant", "true");
+    await at("branch", "--move", "main");
+    await at("switch", "--quiet", "--create", "work");
+    for (const tree of brought) {
+      await at("rm", "-r", "--quiet", "--ignore-unmatch", "src");
+      for (const [path, contents] of Object.entries(tree)) {
+        await Bun.write(join(server.root, path), contents);
+      }
+      await at("add", "--all");
+      await at("commit", "--quiet", "--allow-empty", "--message", "work");
+    }
+    await at("switch", "--quiet", "main");
+    await Bun.write(join(server.root, "b.txt"), "b\n");
+    await at("add", "--all");
+    await at("commit", "--quiet", "--message", "moved on");
+    await at("switch", "--quiet", "--detach");
+    await at("merge", "--quiet", "--no-ff", "--message", "merge", "work");
+    const sha = (await at("rev-parse", "HEAD")).trim();
+
+    const { root } = making.use(await scratch());
+    await git(root, ["init", "--quiet"]);
+    await git(root, ["remote", "add", "origin", `file://${server.root}`]);
+    await git(root, ["fetch", "--quiet", "--no-tags", "--depth=2", "origin", sha]);
+    await git(root, ["checkout", "--quiet", "--detach", sha]);
+    const event = { GITHUB_EVENT_NAME: "pull_request", GITHUB_SHA: sha };
+    return owning(making, { root, server: server.root, event });
+  }
+  const TOKEN = "made-up-token";
+  /** Runs change-history, after which the server is out of reach, as it is once the step's token is gone. */
+  const withHistory = async (root: string, event: Settings): Promise<Ran> => {
+    const ran = await run([join(REPO, ".github/actions/change-history/change-history.sh")], root, {
+      ...process.env,
+      ...event,
+      GITHUB_BASE_REF: "main",
+      GITHUB_SERVER_URL: "https://github.com",
+      INPUT_GITHUB_TOKEN: TOKEN,
+    });
+    await git(root, ["remote", "set-url", "origin", "file:///none"]);
+    return ran;
+  };
+
+  // A landing is held for every key it brings, also one its last commit no
+  // longer has: whoever can read the branch has it.
+  test.each<[string, readonly Tree[]]>([
+    ["that it still holds", [{ "src/one.txt": "1\n" }, LEAK]],
+    ["that it added and removed again", [{ "src/one.txt": "1\n" }, LEAK, { "src/two.txt": "2\n" }]],
+  ])("of a pull request finds a key %s", async (_, brought) => {
+    await using pull = await pullRequest(brought);
+    expect(await withHistory(pull.root, pull.event)).toMatchObject({ status: 0 });
+    const { status, said } = await act(pull.root, pull.event);
+    expect(said).toContain("leaks found: 1");
+    expect(said).not.toContain(KEY);
+    expect(status).toBe(1);
+  });
+
+  // Every other pull request would be refused for it (dev-config#245).
+  test("of a pull request passes a key the base branch holds, which a push finds", async () => {
+    await using pull = await pullRequest([{ "src/one.txt": "1\n" }], { "old.env": `KEY=${KEY}\n` });
+    expect(await withHistory(pull.root, pull.event)).toMatchObject({ status: 0 });
+    const passed = await act(pull.root, pull.event);
+    expect(passed.said).toContain("no leaks found");
+    expect(passed.status).toBe(0);
+    const { status, said } = await act(pull.server);
+    expect(said).toContain("leaks found: 1");
+    expect(status).toBe(1);
+  });
+
+  // The likeliest wrong fetch asks for the commits it already has, gets
+  // nothing, and leaves gitleaks a git that cannot read them.
+  test("of a pull request fails where the files of its commits are not here", async () => {
+    await using pull = await pullRequest([LEAK, { "src/two.txt": "2\n" }]);
+    await git(pull.root, ["fetch", "--quiet", "--unshallow", "--filter=tree:0", "origin", "HEAD"]);
+    await git(pull.root, ["remote", "set-url", "origin", "file:///none"]);
+    const { status, said } = await act(pull.root, pull.event);
+    expect(said).toContain("secret-scan: this was no clean scan");
+    expect(status).toBe(2);
+  });
+
+  test("the token that fetched a pull request's commits stays nowhere in the checkout", async () => {
+    await using pull = await pullRequest([{ "src/one.txt": "1\n" }]);
+    expect(await withHistory(pull.root, pull.event)).toMatchObject({ status: 0 });
+    const kept = await git(pull.root, ["config", "--list"]);
+    expect(kept).toContain("remote.origin.url");
+    expect(kept.toLowerCase()).not.toContain("extraheader");
+  });
+
+  // What HEAD^1 leaves out of a pull request's last commit is another range.
+  test("a pull request's history is refused where HEAD is not GitHub's merge", async () => {
+    await using pull = await pullRequest([LEAK]);
+    const { status, said } = await withHistory(pull.root, { GITHUB_SHA: "1".repeat(40) });
+    expect(said).toContain("HEAD is not the merge GitHub made");
+    expect(status).toBe(1);
   });
 });

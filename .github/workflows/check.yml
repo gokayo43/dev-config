@@ -370,19 +370,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Four steps here read history. gitleaks: the default shallow
-          # checkout hands it one commit, so a secret committed and later
-          # deleted on the same branch would go unreported even though pushing
-          # it had already burned the key. repo-contract: `lifecycle` is
-          # compared with the base ref's, and on a pull request the base branch
-          # has to be in the clone — a ref this run names and the checkout lacks
-          # is refused outright. The mutation lane and the duplicate-code gate:
-          # what each grades is what this branch changed against that same base
-          # ref, and each is refused the same way.
-          fetch-depth: 0
+          # A pull request's own steps read what it brings and what it is compared
+          # with, so GitHub's merge of it with both its parents is enough, and the
+          # step after this one fetches the history behind them. Everything else
+          # takes all of it: gitleaks reads every commit there, and a push is
+          # compared with the tip before it. So does the fleet's own runner, whose
+          # next job finds this checkout and would take its commits for whole.
+          fetch-depth: ${{ github.event_name == 'pull_request' && inputs.runner && 2 || 0 }}
           # Nothing in this job pushes, and it installs and runs the repo's
           # dependencies in the same workspace the token would sit in.
           persist-credentials: false
+
+      # Here and not later, because it is the last step that may hold a token of
+      # this repository: what follows runs the repo's own dependencies. A gate that
+      # meets a shallow clone, or a base ref it lacks, refuses.
+      - if: github.event_name == 'pull_request' && inputs.runner
+        uses: gokayo43/dev-config/.github/actions/change-history@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
 
       # Every input named below is aimed at a step of something the caller may
       # not have asked to run, so passing one is a request that would otherwise
@@ -556,38 +559,38 @@ jobs:
           fi
           exit "$wrong"
 
-      - uses: gokayo43/dev-config/.github/actions/secret-scan@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+      - uses: gokayo43/dev-config/.github/actions/secret-scan@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       # The declarative gates read the tree as committed, so they run before the
       # install: a repo that has drifted out of the contract says so in seconds
       # rather than after a full dependency resolution.
-      - uses: gokayo43/dev-config/.github/actions/repo-contract@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+      - uses: gokayo43/dev-config/.github/actions/repo-contract@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
         with:
           database: ${{ inputs.database }}
           exemptions: ${{ inputs.contract-exemptions }}
           data-jobs-external: ${{ inputs['data-jobs-external'] }}
           operations-timed-otherwise: ${{ inputs['operations-timed-otherwise'] }}
 
-      - uses: gokayo43/dev-config/.github/actions/stack-gate@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+      - uses: gokayo43/dev-config/.github/actions/stack-gate@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
         with:
           stack-allowlist: ${{ inputs.stack-allowlist }}
 
       # The caller's own workflows were schema-checked and pin-checked by
       # nothing until this ran here. Needs the Bun that setup-bun installed.
-      - uses: gokayo43/dev-config/.github/actions/lint-workflows@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+      - uses: gokayo43/dev-config/.github/actions/lint-workflows@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
 
-      - uses: gokayo43/dev-config/.github/actions/suppression-hygiene@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+      - uses: gokayo43/dev-config/.github/actions/suppression-hygiene@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
 
       - if: inputs['duplicate-code']
-        uses: gokayo43/dev-config/.github/actions/duplicate-code@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+        uses: gokayo43/dev-config/.github/actions/duplicate-code@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
 
       # docs/gates/shell-scripts.md — nothing else here reads a repo's own shell.
-      - uses: gokayo43/dev-config/.github/actions/shell-scripts@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+      - uses: gokayo43/dev-config/.github/actions/shell-scripts@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
 
       - if: inputs.compose
-        uses: gokayo43/dev-config/.github/actions/compose-lint@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+        uses: gokayo43/dev-config/.github/actions/compose-lint@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
 
       # Directly before the caller's setup, so it too runs after the read-only
       # gates and before the install, and the caller's command already finds
@@ -640,7 +643,7 @@ jobs:
           SETUP_COMMAND: ${{ inputs['setup-command'] }}
         run: bash -eo pipefail -c "$SETUP_COMMAND"
 
-      - uses: gokayo43/dev-config/.github/actions/install@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+      - uses: gokayo43/dev-config/.github/actions/install@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -650,7 +653,7 @@ jobs:
       # packages alone leaves lint, knip and the root typecheck reading files
       # nothing wrote this run.
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+        uses: gokayo43/dev-config/.github/actions/build@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -671,7 +674,7 @@ jobs:
           bun run typecheck ${TURBO_AFFECTED:-}
       - run: bun run knip
 
-      - uses: gokayo43/dev-config/.github/actions/test-suite@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+      - uses: gokayo43/dev-config/.github/actions/test-suite@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
         with:
           nightly: ${{ inputs.nightly }}
           test-network: ${{ inputs['test-network'] }}
@@ -695,7 +698,7 @@ jobs:
       # minutes hold, and it then points at changing fewer domain files.
       - if: inputs['mutation-lane']
         timeout-minutes: 10
-        uses: gokayo43/dev-config/.github/actions/mutation-lane@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+        uses: gokayo43/dev-config/.github/actions/mutation-lane@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
         with:
           mutation-floor: ${{ inputs['mutation-floor'] }}
           mutation-tests: ${{ inputs['mutation-tests'] }}
@@ -757,26 +760,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The upgrade gate replays the base ref's migrations, which are in the
-          # history — and this job cannot fetch them later, because it holds no
-          # credentials and every repo here is private. Unconditional rather
-          # than keyed to the input: an expression that has to produce 0 rides
-          # on how GitHub casts it, and the failure mode of getting that wrong
-          # is a gate that reports nothing rather than one that says so. The
-          # static job already pays for the same history in the same run.
-          fetch-depth: 0
+          # The static job's expression, for its reason: the upgrade gate replays the
+          # base ref's migrations out of the history.
+          fetch-depth: ${{ github.event_name == 'pull_request' && inputs.runner && 2 || 0 }}
           # Nothing in this job pushes, and it installs and runs the repo's
           # dependencies in the same workspace the token would sit in.
           persist-credentials: false
 
+      - if: github.event_name == 'pull_request' && inputs.runner
+        uses: gokayo43/dev-config/.github/actions/change-history@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
-      - uses: gokayo43/dev-config/.github/actions/install@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+      - uses: gokayo43/dev-config/.github/actions/install@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+        uses: gokayo43/dev-config/.github/actions/build@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -805,7 +806,7 @@ jobs:
                   console.log(`PORT=${s.port}`); s.stop(true);' >> "$GITHUB_ENV"
           printf 'DATABASE_URL=%s\nREDIS_URL=%s\n' "$DATABASE_URL" "$REDIS_URL" >> "$GITHUB_ENV"
 
-      - uses: gokayo43/dev-config/.github/actions/db-gate@56b00a56b5c555ef84090fe8ec3bd383ecbc2952 # v0.99.0
+      - uses: gokayo43/dev-config/.github/actions/db-gate@8b2d06d4c6310c2f34f178381c85caf0bafcd0c5 # v0.100.0
         with:
           upgrade-gate: ${{ inputs.upgrade-gate }}
           semantic-fixtures: ${{ inputs['semantic-fixtures'] }}
