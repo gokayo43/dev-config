@@ -17,8 +17,8 @@ type Subject = {
 } & (Cut | Uncut | Open);
 /** A subject whose files lie in the parts the check names. */
 interface Cut {
-  /** One folder, which holds the parts. */
-  readonly paths: readonly [PathPattern];
+  /** One folder, which holds the parts, or none where the subject has tables and no code. */
+  readonly paths: readonly [PathPattern] | readonly [];
   readonly uncut?: false;
   readonly fronts?: never;
 }

@@ -135,6 +135,8 @@ export default defineArchitecture({
   `fronts`. Without `fronts` every file of it may be imported, and it hands out
   no table. Its files are in no part yet, so any of them may import another
   subject's `screens` and `queries`.
+- A subject that has tables and no code says `paths: []`. Nothing else may write
+  them.
 - A subject with `uncut: "open"` has no `fronts` and holds nothing back: every
   file of it may be imported and every table of its own read, wherever the table
   is declared. A write of such a table from outside is still a `write`. It suits

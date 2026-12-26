@@ -737,7 +737,7 @@ function subjectErrors(map, name, subject) {
 	else if (!Object.hasOwn(map.subjects, used)) errors.push({ message: `the subject ${name} uses ${used}, which is no subject of the map` });
 	if (subject.uncut) return errors;
 	const [folder] = subject.paths;
-	if (kindOf(slashed(folder)) !== "folder") errors.push({ message: `the subject ${name} is cut, so its \`paths\` is one folder and no pattern; mark it \`uncut: true\` until it lies in one` });
+	if (folder !== void 0 && kindOf(slashed(folder)) !== "folder") errors.push({ message: `the subject ${name} is cut, so its \`paths\` is one folder and no pattern; mark it \`uncut: true\` until it lies in one` });
 	return errors;
 }
 /** One error per circle in `uses`, naming it from its first subject on. */
