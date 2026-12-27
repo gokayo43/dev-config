@@ -212,6 +212,14 @@ function pagesFor(embed: string): Map<string, { readonly type: string; readonly 
           `<div id="wide" style="width:${TOO_WIDE}px;height:10px"></div><script>document.getElementById("wide").className = String.fromCharCode(27) + "[31m" + String.fromCharCode(10) + "::error title=x::y";</script>`,
         ),
       },
+      // Changes every 50ms and is too wide after 400: still at work when a short
+      // quiet window would let go of a page that keeps changing.
+      "/busy": {
+        type: "text/html",
+        body: html(
+          `<p id="count">0</p><script>const { body } = document; let n = 0; const timer = setInterval(() => { document.getElementById("count").textContent = String(++n); if (n === 8) { clearInterval(timer); ${WIDEN} } }, 50)</script>`,
+        ),
+      },
       // A page whose `load` never comes, since its image never answers, and which
       // overflows once a page that had loaded would have gone quiet.
       "/never-loads": {

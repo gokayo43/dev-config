@@ -396,13 +396,27 @@ const ONCE: readonly Case[] = [
     breaks: ["layout-shift", "/late-shift"],
     unsteady: "it lands while the drain waits",
   },
-  // Wrong implementation: a wait of nothing taken as asked, which leaves every
-  // page before it has reported and passes a suite of broken ones.
+  // Wrong implementation: a shorter wait as the default, with which a suite that
+  // asked for nothing passes a page that broke after it.
   {
-    title: "a wait of nothing is refused",
+    title: "a page left as it loads is looked at for half a second",
+    body: `  await page.goto("/late-shift");`,
+    breaks: ["layout-shift", "/late-shift"],
+  },
+  // Wrong implementation: the cutoff of a page that keeps changing cut short too.
+  {
+    title: "a shorter wait does not leave a page that is still changing",
+    body: `  await page.goto("/busy");`,
+    use: { sweepQuiet: 100 },
+    breaks: ["overflow", "/busy"],
+  },
+  // Wrong implementation: seconds taken as ms, which leaves every page before it
+  // has reported and passes a suite of broken ones.
+  {
+    title: "a wait too short to see anything is refused",
     body: BODY.lateShift,
-    use: { sweepQuiet: 0 },
-    breaks: ["sweepQuiet is 0"],
+    use: { sweepQuiet: 0.5 },
+    breaks: ["sweepQuiet is 0.5"],
   },
   // Left by a click, so nothing drains the page: what it saw has to have
   // crossed as it happened. A sweep that read the page's shifts once, at the

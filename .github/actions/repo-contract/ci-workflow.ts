@@ -59,20 +59,20 @@ export interface Call {
    * that runs nothing either way.
    */
   readonly steps: readonly string[];
+  /** The `with:` block of every step that runs dev-config's db-gate itself. */
+  readonly databaseGates: readonly ConfigObject[];
   readonly problems: Problem[];
 }
 
-/** Every step of every job that runs something, as the command it runs. */
-function stepsIn(jobs: ConfigObject): string[] {
+/** Every step of every job. */
+function stepsIn(jobs: ConfigObject): ConfigObject[] {
   return Object.values(jobs).flatMap((job) => {
     const steps = record(job)["steps"];
-    if (!isList(steps)) return [];
-    return steps.flatMap((step) => {
-      const run = record(step)["run"];
-      return typeof run === "string" ? [run] : [];
-    });
+    return isList(steps) ? steps.map((step) => record(step)) : [];
   });
 }
+
+const DATABASE_GATE = /^gokayo43\/dev-config\/\.github\/actions\/db-gate@/;
 
 /**
  * The call, read once and handed to everyone who has a question about it: that
@@ -83,10 +83,15 @@ function stepsIn(jobs: ConfigObject): string[] {
  * hide the fact that `ci-call` waives the pin and the upgrade gate together.
  */
 export function checkCall(workflow: ConfigFile): Call {
-  if (workflow.contents === undefined) return { asked: undefined, steps: [], problems: [] };
+  if (workflow.contents === undefined)
+    return { asked: undefined, steps: [], databaseGates: [], problems: [] };
 
   const jobs = record(workflow.contents["jobs"]);
-  const steps = stepsIn(jobs);
+  const every = stepsIn(jobs);
+  const steps = every.flatMap(({ run }) => (typeof run === "string" ? [run] : []));
+  const databaseGates = every
+    .filter(({ uses }) => typeof uses === "string" && DATABASE_GATE.test(uses))
+    .map((step) => record(step["with"]));
   const call = Object.values(jobs)
     .map((job) => record(job))
     .find(({ uses }) => typeof uses === "string" && CHECK_CALL.test(uses));
@@ -94,6 +99,7 @@ export function checkCall(workflow: ConfigFile): Call {
     return {
       asked: undefined,
       steps,
+      databaseGates,
       problems: [
         {
           file: CI_WORKFLOW,
@@ -103,7 +109,7 @@ export function checkCall(workflow: ConfigFile): Call {
       ],
     };
   }
-  return { asked: record(call["with"]), steps, problems: [] };
+  return { asked: record(call["with"]), steps, databaseGates, problems: [] };
 }
 
 /** What a `group` names inside its `${{ }}` expressions, which is the only place a name is read as one. */

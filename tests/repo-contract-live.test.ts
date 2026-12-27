@@ -637,14 +637,37 @@ describe("a wrapper workflow's database gates satisfy the rule this job's would"
       "      database: external\n",
     ),
   };
+  const GATED = (upgrade: string): Tree => ({
+    ...LIVE,
+    ".github/workflows/ci.yml": `${CALLS_EXTERNAL[".github/workflows/ci.yml"] ?? ""}  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: gokayo43/dev-config/.github/actions/db-gate@${PIN}
+        with:
+          start-command: bun run start
+${upgrade}`,
+  });
 
-  // The upgrade gate goes with the job. check.yml REFUSES `upgrade-gate: true`
-  // without `database: postgres`, so a contract demanding it here would be
-  // demanding the one configuration the shared workflow rejects — the argument
-  // that already scopes this rule to a repo with a database, one case wider.
-  // The wrapper that took the job over is what owes its consumers the gate.
-  test("a live repo that owns migrations passes on external", async () => {
-    expect(await live(CALLS_EXTERNAL, { database: "external" })).toEqual([]);
+  // check.yml REFUSES `upgrade-gate: true` without `database: postgres`, so the
+  // step that took the job's place is asked. Wrong implementation: `external`
+  // taken at its word, so a migration that loses stored rows lands green once
+  // somebody drops that step or its one line.
+  test.each(["true", '"true"'])(
+    "a live repo whose own job runs the gate with upgrade-gate: %s passes on external",
+    async (word) => {
+      const tree = GATED(`          upgrade-gate: ${word}\n`);
+      expect(await live(tree, { database: "external" })).toEqual([]);
+    },
+  );
+
+  test.each([
+    ["no such job", CALLS_EXTERNAL],
+    ["a gate without the upgrade", GATED("")],
+    ["the upgrade switched off", GATED('          upgrade-gate: "false"\n')],
+  ])("external with %s is refused", async (_, tree) => {
+    expect(await live(tree, { database: "external" })).toEqual([
+      containing("must run dev-config's db-gate in a job of its own"),
+    ]);
   });
 
   // The shape the wrapper's own consumers are in: CI is a call into the

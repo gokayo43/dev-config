@@ -308,7 +308,7 @@ const watch = (quiet: number): string => `(() => {
   Promise.all([fonts, loaded]).then(() => { armed = now(); soon(); });
   const until = () => armed === 0
     ? started + ${CAP}
-    : Math.min(Math.max(changed, armed) + ${quiet}, armed + ${quiet * 2});
+    : Math.min(Math.max(changed, armed) + ${quiet}, armed + ${QUIET * 2});
   const named = (source) => {
     const node = source.node && source.node.nodeType !== Node.ELEMENT_NODE
       ? source.node.parentElement
@@ -484,12 +484,12 @@ export interface InvariantSweep {
   sweepQuiet: number;
 }
 
-/** `sweepQuiet` as a config wrote it. Anything that is no such wait would end each at once, or never. */
+/** The shortest `sweepQuiet`, in ms: some frames, so a value meant in seconds is refused rather than taken for no wait. */
+const BRIEFEST = 50;
+
 function quietFor(asked: number): number {
-  if (asked > 0 && asked <= QUIET) return asked;
-  throw new Error(
-    `sweepQuiet is ${asked}, and it takes the ms of a wait: above 0 and at most ${QUIET}`,
-  );
+  if (asked >= BRIEFEST && asked <= QUIET) return asked;
+  throw new Error(`sweepQuiet is ${asked}, and it takes ms, from ${BRIEFEST} to ${QUIET}`);
 }
 
 /**
