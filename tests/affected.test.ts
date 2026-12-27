@@ -59,9 +59,9 @@ describe("which packages a run is held to", () => {
   // a detached HEAD with no local branch, turbo says so once and runs the whole
   // graph green. The flag without this is a seam that reports success for work
   // it never skipped.
-  test("the base the flag narrows against is the commit, not a branch name", () => {
+  test("the base the flag narrows against is the merge's first parent, not a branch name", () => {
     expect(record(STATIC["env"])["TURBO_SCM_BASE"]).toBe(
-      "${{ github.event.pull_request.base.sha }}",
+      "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}",
     );
   });
 });

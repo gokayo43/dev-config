@@ -377,11 +377,13 @@ jobs:
     # and no local branch, so turbo resolving its base by the ref NAME finds
     # none, reports "unable to detect git range, assuming all files have
     # changed", and runs the full graph — green, and silent about having ignored
-    # the flag. The commit is the one thing that always resolves. Empty off a
-    # pull request, where turbo's own default is what should decide.
+    # the flag. HEAD is GitHub's merge of the pull request, and its first parent
+    # is the base branch as that merge has it. `base.sha` can be older, and is then
+    # a commit whose files the history step below leaves out. Empty off a pull
+    # request, where turbo's own default is what should decide.
     env:
       TURBO_AFFECTED: ${{ inputs.affected && github.event_name == 'pull_request' && '--affected' || '' }}
-      TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+      TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -401,7 +403,7 @@ jobs:
       # this repository: what follows runs the repo's own dependencies. A gate that
       # meets a shallow clone, or a base ref it lacks, refuses.
       - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
-        uses: gokayo43/dev-config/.github/actions/change-history@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+        uses: gokayo43/dev-config/.github/actions/change-history@ecda9cd18d146188c7cd14a0cc030c83ed43df30 # v0.104.2
 
       # Every input named below is aimed at a step of something the caller may
       # not have asked to run, so passing one is a request that would otherwise
@@ -834,7 +836,7 @@ jobs:
           persist-credentials: false
 
       - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
-        uses: gokayo43/dev-config/.github/actions/change-history@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+        uses: gokayo43/dev-config/.github/actions/change-history@ecda9cd18d146188c7cd14a0cc030c83ed43df30 # v0.104.2
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
