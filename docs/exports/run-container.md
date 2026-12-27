@@ -192,7 +192,7 @@ await using database = await startRunContainer({
 
 | Input    | What it is                                                                                                                 |
 | -------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `data`   | the container path of the server's data folder, which must be one of the paths of `tmpfs`                                  |
+| `data`   | the container path of the server's data folder, one of the paths of `tmpfs`, with room for the data twice                  |
 | `from`   | what `build` depends on: `{ text }`, or `{ path }` of a file or a folder on this machine, whose content and mode count     |
 | `folder` | where the copies are kept, made where it is missing; every checkout of one user can share it                               |
 | `build`  | handed the socket of a fresh server that `ready` accepted; resolves once the server holds the state to keep, still running |
@@ -256,10 +256,9 @@ builds it again.
 **A folder keeps 5 GB of copies**, those that a run took last, and the last one
 whatever its size. A build that makes more removes the others, and a run that is
 starting from one of those keeps the file until it is ready. Any other file in
-the folder is left alone. A copy is the size of the data folder: with 150 small
-tables, 219 MB for MySQL 8.0, 173 for MariaDB 11.8 and 51 for Postgres 17, most
-of it the server's own log files. A smaller log, as with MySQL's
-`--innodb-redo-log-capacity`, therefore makes room for more copies.
+the folder is left alone. An image with `zstd`, such as the official ones of
+MySQL, MariaDB and Postgres, has its copies compressed: 365 MB of a MySQL's data
+make 40 MB. Without it a copy is the size of the data folder.
 Removing the whole folder is safe whenever no run is starting.
 
 **Deadlines.** `deadlineMs` bounds the start, then `build`, then the stop and the
