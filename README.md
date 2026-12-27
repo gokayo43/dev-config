@@ -2269,14 +2269,19 @@ tree, so a working-tree scan would fail every commit over secrets that were neve
 going anywhere. The command deliberately carries no `glob` — a leaked key is as
 likely in a `.yml`, a fixture or a `.env` as in a `.ts`. `--redact` keeps the
 secret out of the hook output and the CI log; a leak printed by CI is already
-readable by anyone who can see the run.
+readable by anyone who can see the run. Of each find the command prints
+the rule, the file, the line and the fingerprint, and nothing of the code around
+it.
 
-The default rule set is what runs — there is no `gitleaks.toml` here. Scanned
-across these repos it reports zero false positives on tracked files, so a shared
-allowlist would be configuration guarding a problem that does not exist. A real
-false positive is pinned by its fingerprint in a repo-local `.gitleaksignore`,
-which keeps the exception next to the file that earned it instead of loosening a
-rule for every repo at once.
+The default rule set is what runs, since there is no `gitleaks.toml` here. It takes
+some made-up values for keys, most of them in tests, where a new one turns up
+about once in fifteen landings of the portal. One that is not a key is let through by
+`gitleaks:allow` at the end of its line, or by its fingerprint in a repo-local
+`.gitleaksignore`, which keeps the exception next to the file that earned it
+instead of loosening a rule for every repo at once. The command prints the
+fingerprint without the commit, as `file:rule:line`, because a machine that is
+handed a branch as one new commit knows none of the branch's own. A file that is
+made by a program and is full of hashes goes into a repo-local `.gitleaks.toml`.
 
 Two properties of the default rules cost a probe to discover. Keys from providers
 with no dedicated rule are caught by the entropy-based `generic-api-key` rule

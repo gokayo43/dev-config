@@ -3,6 +3,7 @@
  * the gitleaks this repo pins and git repositories set up to hide a key from it.
  */
 import { describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { chmod, mkdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -75,6 +76,8 @@ const WITH_GITLEAKS = await (async (): Promise<NodeJS.ProcessEnv> => {
 /** Shaped as a GitHub token, and made here, so that no file of this repo holds one. */
 const KEY = `ghp_${new Bun.CryptoHasher("sha256").update("made up").digest("hex").slice(0, 36)}`;
 const LEAK: Tree = { "src/app.env": `KEY=${KEY}\n` };
+/** Stands beside a key, and gitleaks does not know it for one. */
+const PASSWORD = "horse-battery";
 
 type Settings = Readonly<Record<string, string>>;
 
@@ -325,13 +328,29 @@ describe("the action over a history", () => {
 
   test("finds a key a later commit deleted, in a file .gitattributes hides", async () => {
     await using repo = await history(
-      { ...LEAK, ".gitattributes": "* -diff\n" },
+      {
+        "src/app.env": `curl -u name:${PASSWORD} -H "X-Key: ${KEY}"\n`,
+        ".gitattributes": "* -diff\n",
+      },
       { "a.txt": "a\n" },
     );
     const { status, said } = await act(repo.root);
-    expect(said).toContain("leaks found: 1");
+    expect(said).toContain("leaks found: 3");
+    expect(said).toContain("File:        src/app.env");
     expect(said).not.toContain(KEY);
+    expect(said).not.toContain(PASSWORD);
     expect(status).toBe(1);
+  });
+
+  // The owner's PC is handed a branch as one new commit: a fingerprint that
+  // names the commit it was found in is unknown there, and the landing stuck.
+  test("lets a made-up key through by the fingerprint it printed, in whichever commit it stands", async () => {
+    await using found = await history(LEAK, { "a.txt": "a\n" });
+    const [, fingerprint] = /^Fingerprint: (.+)$/mu.exec((await act(found.root)).said) ?? [];
+    await using asOneCommit = await history({ ...LEAK, ".gitleaksignore": `${fingerprint}\n` });
+    const { status, said } = await act(asOneCommit.root);
+    expect(said).toContain("no leaks found");
+    expect(status).toBe(0);
   });
 
   test("finds a key in the first commit under log.showRoot = false", async () => {
@@ -460,8 +479,8 @@ describe("the action over a history", () => {
   });
 
   // git shows nothing for a merge by itself. The branch stands on another one
-  // that landed meanwhile, so this merge has two bases, whose own base no commit
-  // it brings leads to: unfetched, that one would stop the landing.
+  // that landed meanwhile, so this merge has two bases, whose own base is
+  // neither brought nor a parent of what is: unfetched, it would stop the landing.
   test("finds a key typed while two branches were merged", async () => {
     await using pull = await mergeOf({ "a.env": "KEY=1\n" }, async (at, root) => {
       const save = async (contents: string): Promise<void> => {
@@ -491,6 +510,40 @@ describe("the action over a history", () => {
     for (const { status, said } of [await act(pull.root, pull.event), await act(pull.server)]) {
       expect(said).toContain("leaks found: 1");
       expect(status).toBe(1);
+    }
+  });
+
+  // git shows nothing for a merge of three, so a key typed in one would read as clean.
+  test("of a pull request fails where it merged two branches at once", async () => {
+    await using pull = await mergeOf({ "a.txt": "a\n" }, async (at, root) => {
+      for (const branch of ["one", "two", "work"]) {
+        await at("switch", "--quiet", "--create", branch, "main");
+        await Bun.write(join(root, `${branch}.txt`), "1\n");
+        await at("add", "--all");
+        await at("commit", "--quiet", "--message", branch);
+      }
+      await at("merge", "--quiet", "--no-commit", "one", "two");
+      await Bun.write(join(root, "one.txt"), `KEY=${KEY}\n`);
+      await at("commit", "--quiet", "--all", "--message", "three");
+    });
+    expect(await withHistory(pull.root, pull.event)).toMatchObject({ status: 0 });
+    const { status, said } = await act(pull.root, pull.event);
+    expect(said).toContain("merges more than one branch at once");
+    expect(status).toBe(2);
+  });
+
+  // A landing on the ops server and the nightly search start the command itself.
+  test("fails where the commit to start from is not there, and in a shallow clone", async () => {
+    await using repo = await history(LEAK, { "a.txt": "a\n" });
+    const none = await run([COMMAND, "--since", ""], repo.root, WITH_GITLEAKS);
+    expect(none.said).toContain("--since needs a commit of this repository");
+    expect(none.status).toBe(2);
+    await using shallow = await scratch();
+    await git(shallow.root, ["clone", "--quiet", "--depth=2", `file://${repo.root}`, "cut"]);
+    for (const asked of [["--history"], ["--since", "HEAD"]]) {
+      const ran = await run([COMMAND, ...asked], join(shallow.root, "cut"), WITH_GITLEAKS);
+      expect(ran.said).toContain("this is no whole history");
+      expect(ran.status).toBe(2);
     }
   });
 
@@ -532,12 +585,24 @@ describe("the action over a history", () => {
     expect(await git(pull.root, ["show", "origin/main:b.txt"])).toBe("b\n");
   });
 
+  // Each landing of a repository with 230 MB of photos paid half a minute for a
+  // second copy of them, which no run failed on (GitHub, 2026-12-27).
+  test("a pull request's history brings no file the checkout already has", async () => {
+    const photo = randomBytes(1 << 20).toString("hex");
+    await using pull = await pullRequest([{ "src/one.txt": "1\n" }], { "photo.txt": photo });
+    // git throws a small second copy away as it arrives, and keeps a large one.
+    await git(pull.root, ["config", "fetch.unpackLimit", "1"]);
+    const size = async () => Number.parseInt(await Bun.$`du -s --bytes .git`.cwd(pull.root).text());
+    const before = await size();
+    expect(await withHistory(pull.root, pull.event)).toMatchObject({ status: 0 });
+    expect((await size()) - before).toBeLessThan(1 << 20);
+  });
+
   test("the token that fetched a pull request's commits stays nowhere in the checkout", async () => {
     await using pull = await pullRequest([{ "src/one.txt": "1\n" }]);
     expect(await withHistory(pull.root, pull.event)).toMatchObject({ status: 0 });
-    const kept = await git(pull.root, ["config", "--list"]);
-    expect(kept).toContain("remote.origin.url");
-    expect(kept.toLowerCase()).not.toContain("extraheader");
+    const names = ["-e", TOKEN, "-e", btoa(`x-access-token:${TOKEN}`)];
+    expect(await Bun.$`grep -rlF ${names} .git`.cwd(pull.root).nothrow().text()).toBe("");
   });
 
   // What HEAD^1 leaves out of a pull request's last commit is another range.
