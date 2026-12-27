@@ -16,15 +16,21 @@ import {
   type RunContainer,
   started,
   timeLimit,
+  UNPACKED,
 } from "./container.ts";
 import { messageOf } from "./errors.ts";
 import { CannotKeep, heldCopy } from "./kept-copies.ts";
 
 /** How a copy is packed, for its name: releases that pack otherwise can share a folder. */
-const PACKING = "tar";
+const PACKING = "tar, and zstd where the image has it";
 
 /** Runs in the server's place: fills the data folder `$1` and becomes the entrypoint, which finds a server's data there. */
-const UNPACK = `tar -xpf ${PACKED} -C "$1" && shift && exec "$@"`;
+const UNPACK = `
+if command -v zstd >/dev/null; then
+  zstd -dqc ${PACKED} > "$1/${UNPACKED}" && tar -xpf "$1/${UNPACKED}" -C "$1" && rm "$1/${UNPACKED}"
+else
+  tar -xpf ${PACKED} -C "$1"
+fi && shift && exec "$@"`;
 
 /** A text, or the path of a file or a folder on this machine, whose content and mode count and whose place does not. */
 export type Source = { readonly text: string } | { readonly path: string };

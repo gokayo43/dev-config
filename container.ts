@@ -36,11 +36,18 @@ const FAILURE_BYTES = 65_536;
 
 /**
  * Where a container has the packed data: a file it fills when it packs, and
- * reads when it unpacks. It is not compressed: with 20 runnable processes a
- * core, a MySQL with 219 MB of data was ready in 6 to 15 seconds, and in 8 to
- * 113 through the pipe that a `zstd` beside `tar` needs.
+ * reads when it unpacks. Compressed where the image has `zstd`: a MySQL's 365 MB
+ * of data make 40 then, and every build writes a copy to the machine's drive.
  */
 export const PACKED = "/prepared-data";
+
+/**
+ * The same data uncompressed, in the data folder and so in memory, while it is
+ * packed or unpacked. A pipe between `tar` and `zstd` would need no room, but with
+ * 20 runnable processes a core a server was ready through one in up to 113
+ * seconds, and 1.6 seconds later than without compression through this file.
+ */
+export const UNPACKED = ".prepared-data";
 
 /**
  * The container's first process, in POSIX `sh` because an Alpine image has no
@@ -64,7 +71,11 @@ set -- "$1" "$2" "$!"
 wait "$3"
 set -- "$1" "$2" "$?"
 if [ -n "$2" ] && [ "$3" = 0 ]; then
-  tar -cf ${PACKED} -C "$2" .
+  if command -v zstd >/dev/null; then
+    tar -cf "$2/${UNPACKED}" --exclude="./${UNPACKED}" -C "$2" . && zstd -1 -qc "$2/${UNPACKED}" > ${PACKED}
+  else
+    tar -cf ${PACKED} -C "$2" .
+  fi
   set -- "$1" "$2" "$?"
 fi
 kill -9 -1 2>/dev/null
