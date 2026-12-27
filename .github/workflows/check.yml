@@ -403,7 +403,7 @@ jobs:
       # this repository: what follows runs the repo's own dependencies. A gate that
       # meets a shallow clone, or a base ref it lacks, refuses.
       - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
-        uses: gokayo43/dev-config/.github/actions/change-history@ecda9cd18d146188c7cd14a0cc030c83ed43df30 # v0.104.2
+        uses: gokayo43/dev-config/.github/actions/change-history@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
 
       # Every input named below is aimed at a step of something the caller may
       # not have asked to run, so passing one is a request that would otherwise
@@ -653,7 +653,7 @@ jobs:
           # Not `setup || …`, under which bash forgets the -e inside it.
           { set +e; setup; echo "$?" > "$RUNNER_TEMP/seal.status"; } > "$RUNNER_TEMP/seal.log" 2>&1 &
 
-      - uses: gokayo43/dev-config/.github/actions/secret-scan@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+      - uses: gokayo43/dev-config/.github/actions/secret-scan@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
 
       # Without setup-bun's cache, here and in the database job. A run on a pull request
       # finds the copies its own branch or main saved, so a repository that runs nothing
@@ -666,14 +666,14 @@ jobs:
       # The declarative gates read the tree as committed, so they run before the
       # install: a repo that has drifted out of the contract says so in seconds
       # rather than after a full dependency resolution.
-      - uses: gokayo43/dev-config/.github/actions/repo-contract@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+      - uses: gokayo43/dev-config/.github/actions/repo-contract@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           database: ${{ inputs.database }}
           exemptions: ${{ inputs.contract-exemptions }}
           data-jobs-external: ${{ inputs['data-jobs-external'] }}
           operations-timed-otherwise: ${{ inputs['operations-timed-otherwise'] }}
 
-      - uses: gokayo43/dev-config/.github/actions/stack-gate@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+      - uses: gokayo43/dev-config/.github/actions/stack-gate@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           stack-allowlist: ${{ inputs.stack-allowlist }}
 
@@ -683,20 +683,20 @@ jobs:
       # workflow writes while it runs, and most of the job's seconds are the suite's, which leaves a
       # processor idle now and then. GitHub fails the job over one that failed, at the
       # latest after the last step, so a run names every gate that is red.
-      - uses: gokayo43/dev-config/.github/actions/lint-workflows@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+      - uses: gokayo43/dev-config/.github/actions/lint-workflows@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         background: true
 
-      - uses: gokayo43/dev-config/.github/actions/suppression-hygiene@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+      - uses: gokayo43/dev-config/.github/actions/suppression-hygiene@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
 
       - if: inputs['duplicate-code']
-        uses: gokayo43/dev-config/.github/actions/duplicate-code@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+        uses: gokayo43/dev-config/.github/actions/duplicate-code@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
 
       # docs/gates/shell-scripts.md — nothing else here reads a repo's own shell.
-      - uses: gokayo43/dev-config/.github/actions/shell-scripts@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+      - uses: gokayo43/dev-config/.github/actions/shell-scripts@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         background: true
 
       - if: inputs.compose
-        uses: gokayo43/dev-config/.github/actions/compose-lint@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+        uses: gokayo43/dev-config/.github/actions/compose-lint@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
 
       # Directly before the caller's setup, whose command then finds bwrap. It
       # prints what the setup said and ends as the setup ended.
@@ -723,7 +723,7 @@ jobs:
           SETUP_COMMAND: ${{ inputs['setup-command'] }}
         run: bash -eo pipefail -c "$SETUP_COMMAND"
 
-      - uses: gokayo43/dev-config/.github/actions/install@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+      - uses: gokayo43/dev-config/.github/actions/install@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -733,7 +733,7 @@ jobs:
       # packages alone leaves lint, knip and the root typecheck reading files
       # nothing wrote this run.
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+        uses: gokayo43/dev-config/.github/actions/build@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -758,7 +758,7 @@ jobs:
       - run: bun run knip
         background: true
 
-      - uses: gokayo43/dev-config/.github/actions/test-suite@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+      - uses: gokayo43/dev-config/.github/actions/test-suite@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           nightly: ${{ inputs.nightly }}
           test-network: ${{ inputs['test-network'] }}
@@ -782,7 +782,7 @@ jobs:
       # minutes hold, and it then points at changing fewer domain files.
       - if: inputs['mutation-lane']
         timeout-minutes: 10
-        uses: gokayo43/dev-config/.github/actions/mutation-lane@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+        uses: gokayo43/dev-config/.github/actions/mutation-lane@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           mutation-floor: ${{ inputs['mutation-floor'] }}
           mutation-tests: ${{ inputs['mutation-tests'] }}
@@ -849,18 +849,18 @@ jobs:
           persist-credentials: false
 
       - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
-        uses: gokayo43/dev-config/.github/actions/change-history@ecda9cd18d146188c7cd14a0cc030c83ed43df30 # v0.104.2
+        uses: gokayo43/dev-config/.github/actions/change-history@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           no-cache: true
 
-      - uses: gokayo43/dev-config/.github/actions/install@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+      - uses: gokayo43/dev-config/.github/actions/install@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
       - if: inputs.build || inputs['build-boot']
-        uses: gokayo43/dev-config/.github/actions/build@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+        uses: gokayo43/dev-config/.github/actions/build@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -889,7 +889,7 @@ jobs:
                   console.log(`PORT=${s.port}`); s.stop(true);' >> "$GITHUB_ENV"
           printf 'DATABASE_URL=%s\nREDIS_URL=%s\n' "$DATABASE_URL" "$REDIS_URL" >> "$GITHUB_ENV"
 
-      - uses: gokayo43/dev-config/.github/actions/db-gate@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+      - uses: gokayo43/dev-config/.github/actions/db-gate@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           upgrade-gate: ${{ inputs.upgrade-gate }}
           semantic-fixtures: ${{ inputs['semantic-fixtures'] }}
