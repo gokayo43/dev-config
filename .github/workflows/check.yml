@@ -75,6 +75,14 @@ on:
           runners carry.
         type: string
         default: ""
+      setup-action:
+        description: >-
+          Runs the caller's own action `./.github/actions/suite-setup` in the job that
+          runs the suite, right after the install, for a machine setup that restores
+          files kept by an earlier run: only an action's steps reach the store
+          GitHub's cache action reads. Refused where `setup-command` is.
+        type: boolean
+        default: false
       database:
         description: >-
           Which database gates run. `postgres` replays the migrations onto an empty
@@ -353,7 +361,7 @@ jobs:
       # `probe-timeout` bounds a `probe-command` — so each is asked twice,
       # once about the job and once about the input it rides on. Then the mutation
       # lane's floor, which bounds a score only that step measures,
-      # `setup-command`, which needs a runner of the caller's own, and
+      # `setup-command` and `setup-action`, which need a runner of the caller's own, and
       # `affected`, which needs a turbo to hand the flag to — the one condition
       # here that is a fact about the tree rather than about the inputs, which
       # is why the step runs after the checkout. `static-timeout-minutes` is
@@ -390,6 +398,7 @@ jobs:
           RUNNER: ${{ inputs.runner }}
           SUITE_RUNNER: ${{ inputs['suite-runner'] }}
           SETUP_COMMAND: ${{ inputs['setup-command'] }}
+          SETUP_ACTION: ${{ inputs['setup-action'] }}
         run: |
           set -euo pipefail
           wrong=0
@@ -482,9 +491,12 @@ jobs:
           machine=${SUITE_RUNNER:-$RUNNER}
           case ${machine,,} in
             "" | self-hosted | linux | x64)
-              if [ -n "$SETUP_COMMAND" ]; then
-                refuse "setup-command needs a runner of the caller's own — the suite's job reads \"$machine\", and empty, self-hosted, linux or x64, in any case, names the fleet's own runners, which are shared and persistent, provisioned by their operator, and give a job no sudo"
-              fi
+              setups=()
+              [ -z "$SETUP_COMMAND" ] || setups+=(setup-command)
+              [ "$SETUP_ACTION" != true ] || setups+=(setup-action)
+              for setup in "${setups[@]}"; do
+                refuse "$setup needs a runner of the caller's own — the suite's job reads \"$machine\", and empty, self-hosted, linux or x64, in any case, names the fleet's own runners, which are shared and persistent, provisioned by their operator, and give a job no sudo"
+              done
               ;;
           esac
           # The range the job's bound takes, stated here alone: a value outside
@@ -541,6 +553,14 @@ jobs:
       - uses: gokayo43/dev-config/.github/actions/install@c09cdeaa1bd979b45052f6f89deed9b88a0471c1 # v0.69.5
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
+
+      # The path is relative, so it is read in the caller's checkout. After the
+      # install, because what the action restores is named by code that imports
+      # the caller's packages.
+      - name: The caller's own setup action
+        if: inputs['setup-action'] && inputs['suite-runner'] == ''
+        timeout-minutes: 5
+        uses: ./.github/actions/suite-setup
 
       # Not narrowed, deliberately, even when the caller asked for it: a build
       # is what produces the generated sources the whole-repo lanes below then
@@ -625,6 +645,11 @@ jobs:
       - uses: gokayo43/dev-config/.github/actions/install@c09cdeaa1bd979b45052f6f89deed9b88a0471c1 # v0.69.5
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
+
+      - name: The caller's own setup action
+        if: inputs['setup-action']
+        timeout-minutes: 5
+        uses: ./.github/actions/suite-setup
 
       # A suite may read what the build generates.
       - if: inputs.build
