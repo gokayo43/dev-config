@@ -225,10 +225,11 @@ another input per run, so no run would find a copy. No other user reaches the
 socket. A copy holds the hashes of its passwords and is readable by its owner
 alone (mode 600).
 
-**Several runs at once** do not wait for each other. Runs that miss the same copy
-at the same moment each build it, and the first one done keeps its own. A run that
-is killed while it builds leaves nothing a later run would use: a copy gets its
-name only once it is whole and on the disk. What it does leave, a part of a copy,
+**Several runs at once** build a copy once. The first run that misses it builds it,
+and the others wait and start from that. Where it is killed or its `build` fails,
+the next one builds in its place. A run that is killed while it builds leaves
+nothing a later run would use: a copy gets its name only once it is whole and on
+the disk. What it does leave, a part of a copy,
 goes with the first build that comes more than an hour later, so a `build` ends
 within the hour.
 

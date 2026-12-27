@@ -13,16 +13,12 @@
  * is gone. It therefore has a name no start looks for until it is locked. The
  * lock is on the open folder, so it outlasts the change of name.
  */
-import { spawn } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { access, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import { text } from "node:stream/consumers";
 
-import { ended } from "./docker.ts";
-import { hasCode } from "./errors.ts";
-import { must } from "./narrowing.ts";
+import { flock, lock } from "./flock.ts";
 
 /** What Linux holds of a socket's path: `sun_path` is 108 bytes, its closing zero included. */
 const SOCKET_PATH_BYTES = 107;
@@ -68,30 +64,6 @@ function opened(folder: string): number {
   return openSync(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
 }
 
-/**
- * Runs `flock` on an open folder. The lock belongs to what both processes have
- * open, so it stays once the command has ended, until this one closes `fd`.
- */
-async function flock(fd: number, ...how: readonly string[]) {
-  const child = spawn("flock", [...how, "3"], { stdio: ["ignore", "ignore", "pipe", fd] });
-  const [status, said] = await Promise.all([ended(child), text(must(child.stderr))]);
-  return { status, said: said.trim() };
-}
-
-/** Takes the lock of this run's own folder. */
-async function lock(fd: number): Promise<void> {
-  const { status, said } = await flock(fd, "-x").catch((error: unknown) => {
-    if (!hasCode(error, "ENOENT")) throw error;
-    throw new Error(
-      "`flock` is not on PATH, and a run locks its folder with it: install util-linux",
-      { cause: error },
-    );
-  });
-  if (status !== 0) {
-    throw new Error(`\`flock\` could not lock the run's folder, it ended with ${status}: ${said}`);
-  }
-}
-
 /** Removes a folder of this user whose lock is free, and holds that lock meanwhile. Rejects where it cannot ask. */
 async function removeLeft(folder: string): Promise<void> {
   const fd = opened(folder);
@@ -132,7 +104,7 @@ export async function runFolder(
   const fd = opened(unfinished);
   held.defer(() => closeSync(fd));
   await between();
-  await lock(fd);
+  await lock(fd, "the run's folder");
   const finished = join(root, `${NAME}${unfinished.slice(-"XXXXXX".length)}`);
   await rename(unfinished, finished);
   path = finished;
