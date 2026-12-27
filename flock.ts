@@ -21,15 +21,22 @@ export async function flock(fd: number, ...how: readonly string[]) {
   return { status, said: said.trim() };
 }
 
-/** Takes the lock of what `fd` has open, and waits for whoever holds it. `what` names that where there is no lock to be had. */
-export async function lock(fd: number, what: string): Promise<void> {
-  const { status, said } = await flock(fd, "-x").catch((error: unknown) => {
+/**
+ * Takes the lock of what `fd` has open, and answers whether it has it: `false`
+ * is another process that kept it for all of `withinMs`, for which there is no
+ * limit where absent. `what` names the lock where there is none to be had.
+ */
+export async function lock(fd: number, what: string, withinMs?: number): Promise<boolean> {
+  const within = withinMs === undefined ? [] : ["-w", String(withinMs / 1000)];
+  const { status, said } = await flock(fd, "-x", ...within).catch((error: unknown) => {
     if (!hasCode(error, "ENOENT")) throw error;
     throw new Error(`\`flock\` is not on PATH, and it is what locks ${what}: install util-linux`, {
       cause: error,
     });
   });
+  if (status === 1 && withinMs !== undefined) return false;
   if (status !== 0) {
     throw new Error(`\`flock\` could not lock ${what}, it ended with ${status}: ${said}`);
   }
+  return true;
 }

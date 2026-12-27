@@ -4,12 +4,12 @@
  */
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { open, readdir, readFile, stat, truncate, writeFile } from "node:fs/promises";
+import { chmod, open, readdir, readFile, stat, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { array, asyncProperty, constantFrom } from "fast-check";
 
-import { heldCopy } from "../kept-copies.ts";
+import { heldCopy, type HeldCopy } from "../kept-copies.ts";
 import { check } from "../property.ts";
 import { heard } from "./proc-reading.ts";
 import { until } from "./run-container-fixture.ts";
@@ -137,6 +137,70 @@ describe("a copy that is being made", () => {
     maker.running.kill("SIGKILL");
     expect(await new Response(waiting.running.stdout).text()).toBe("made\nof the second one\n");
     expect(await readFile(join(folder.root, fileOf("x")), "utf8")).toBe("of the second one");
+  });
+
+  // Kills a maker that sweeps away its own lock, an old file of a killed run, and
+  // one that holds a file the run before it removed: a third run would build too.
+  test.each(["was killed an hour ago", "failed"])(
+    "is locked by the run that makes it, where the one before %s",
+    async (before) => {
+      using _ = { [Symbol.dispose]: () => void setSystemTime() };
+      await using folder = await scratch();
+      const wanted = { folder: folder.root, what: "x", name: async () => hashOf("x") };
+      const lockOfX = join(folder.root, `${hashOf("x")}.making`);
+      const next = async () =>
+        await heldCopy(wanted, async (path) => {
+          const { ino } = await stat(lockOfX);
+          expect(await readFile("/proc/locks", "utf8")).toMatch(
+            new RegExp(`^\\d+: FLOCK .*:${ino} `, "m"),
+          );
+          await writeFile(path, "of the next one");
+        });
+      if (before === "failed") {
+        const second = Promise.withResolvers<HeldCopy>();
+        const first = heldCopy(wanted, async () => {
+          next().then(second.resolve, second.reject);
+          await waits(lockOfX);
+          throw new Error("no build");
+        });
+        await expect(first).rejects.toThrow("no build");
+        await using copy = await second.promise;
+        expect(await readFile(copy.path, "utf8")).toBe("of the next one");
+      } else {
+        await using maker = child(folder.root, "ha", "stop");
+        await heard(maker.running.stdout, 1);
+        maker.running.kill("SIGKILL");
+        await maker.running.exited;
+        setSystemTime(Date.now() + HOUR_MS + 60_000);
+        await using copy = await next();
+        expect(await readFile(copy.path, "utf8")).toBe("of the next one");
+      }
+    },
+  );
+
+  // 1 is what `flock` ends with once its time is up, 71 where the folder's disk
+  // has no locks. Kills a run that builds beside the others all the same, and
+  // one that leaves its file where no later run gets as far as removing it.
+  test.each([
+    [1, "another run is building it for over 5 minutes", 1],
+    [71, "`flock` could not lock the making of a kept copy, it ended with 71", 0],
+  ])("is not made where `flock` ends with %i", async (status, why, left) => {
+    await using folder = await scratch();
+    await using bin = await scratch();
+    await writeFile(join(bin.root, "flock"), `#!/bin/sh\nexit ${status}\n`);
+    await chmod(join(bin.root, "flock"), 0o755);
+    await using refused = child(folder.root, "x", "", [
+      "env",
+      `PATH=${bin.root}:${process.env["PATH"]}`,
+    ]);
+    const [out, said] = await Promise.all([
+      new Response(refused.running.stdout).text(),
+      new Response(refused.running.stderr).text(),
+    ]);
+    expect(await refused.running.exited).toBe(1);
+    expect(out).toBe("");
+    expect(said).toContain(why);
+    expect(await readdir(folder.root)).toHaveLength(left);
   });
 
   // Kills a copy that is kept under the name of inputs it was not built from.

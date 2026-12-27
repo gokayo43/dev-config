@@ -11,7 +11,8 @@
  * One run makes a copy at a time. A run that misses it takes the lock of that
  * copy, waits while another run makes it, and then looks again. The kernel lets
  * go of the lock once its holder is gone, in another pid namespace too, where a
- * test suite may run, so nobody waits for a run that was killed.
+ * test suite may run, so nobody waits for a run that was killed. One that hangs
+ * is waited for no longer than `WAIT_MS`.
  *
  * The folder can hold files of others. Only one whose whole name is of the form
  * this module gives is ever read or removed.
@@ -32,6 +33,8 @@ import { lock } from "./flock.ts";
 const MOST_BYTES = 5_000_000_000;
 /** No run has a file of its own for longer: it lets go once its server is up, which its deadlines bound. */
 const LEFT_MS = 3_600_000;
+/** How long a run waits for others that make the copy it wants, before it does without one. */
+const WAIT_MS = 300_000;
 
 const NAME = "[0-9a-f]{64}";
 const COPY = new RegExp(`^${NAME}\\.copy$`);
@@ -95,7 +98,12 @@ async function filesOf(folder: string, form: RegExp): Promise<Kept[]> {
     const path = join(folder, file);
     const about = await unlessGone(async () => await stat(path), undefined);
     if (about === undefined) continue;
-    files.push({ path, bytes: about.size, usedMs: about.mtimeMs, touchedMs: about.ctimeMs });
+    files.push({
+      path,
+      bytes: about.size,
+      usedMs: about.mtimeMs,
+      touchedMs: Math.max(about.mtimeMs, about.ctimeMs),
+    });
   }
   return files;
 }
@@ -113,16 +121,35 @@ async function mark(path: string): Promise<void> {
   await utimes(path, now, now);
 }
 
-/** Resolves once this run alone may make the copy. */
-async function making(path: string): Promise<AsyncDisposable> {
-  await using held = new AsyncDisposableStack();
-  const file = await open(path, "a", 0o600);
-  held.defer(async () => await file.close());
-  await lock(file.fd, "the making of a kept copy");
-  // Whoever still waits has the file open, and finds the copy there.
-  held.defer(async () => await rm(path, { force: true }));
-  const taken = held.move();
-  return { [Symbol.asyncDispose]: async () => await taken.disposeAsync() };
+/** Resolves once this run alone may make the copy, and rejects where another one is at it for longer than `WAIT_MS`. */
+async function making(path: string, what: string): Promise<AsyncDisposable> {
+  const end = performance.now() + WAIT_MS;
+  let told = false;
+  for (;;) {
+    await using held = new AsyncDisposableStack();
+    const file = await open(path, "a", 0o600);
+    held.defer(async () => await file.close());
+    const mine = async (withinMs: number) =>
+      await lock(file.fd, "the making of a kept copy", withinMs).catch(async (error: unknown) => {
+        await rm(path, { force: true });
+        throw error;
+      });
+    if (!(await mine(0))) {
+      if (!told) process.stderr.write(`Waiting for another run that builds ${what}\n`);
+      told = true;
+      if (!(await mine(Math.max(0, end - performance.now())))) {
+        throw new Error(`another run is building it for over ${WAIT_MS / 60_000} minutes`);
+      }
+    }
+    // The run that had the lock removed this file, and one that came later may hold the next one.
+    const there = await unlessGone(async () => await stat(path), undefined);
+    if (there?.ino !== (await file.stat()).ino) continue;
+    held.defer(async () => await rm(path, { force: true }));
+    // A killed run may have left the file, and a sweep goes by its time.
+    await mark(path);
+    const taken = held.move();
+    return { [Symbol.asyncDispose]: async () => await taken.disposeAsync() };
+  }
 }
 
 /** Puts a filled file at the kept name; one that another run put there first serves as well. */
@@ -177,7 +204,7 @@ export async function heldCopy(
 
   let kept: string | undefined = copy;
   if (!(await keeping(take))) {
-    await using _ = await keeping(async () => await making(join(folder, `${name}.making`)));
+    await using _ = await keeping(async () => await making(join(folder, `${name}.making`), what));
     if (!(await keeping(take))) {
       process.stderr.write(`Building ${what}, to be kept in ${folder}\n`);
       await keeping(async () => {
