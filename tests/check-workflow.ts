@@ -15,6 +15,7 @@ export const JOBS = record(DOCUMENT["jobs"]);
 
 export const STATIC = record(JOBS["static"]);
 
+/** The database job on the default major. `database-18` runs its steps through an alias. */
 export const DATABASE_JOB = record(JOBS["database"]);
 
 /** What a caller may pass, as this workflow declares it. */

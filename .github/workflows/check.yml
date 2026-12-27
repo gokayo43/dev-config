@@ -114,6 +114,13 @@ on:
           here belong to the wrapper's own. `none` is a repo with no schema.
         type: string
         default: none
+      postgres-major:
+        description: >-
+          The major of the Postgres the database job starts, `16` or `18`: the one the
+          repo deploys, since a migration can apply on one major and not on another.
+          Empty is 16.
+        type: string
+        default: ""
       upgrade-gate:
         description: >-
           Also prove that upgrading a database built from the base ref's migrations reaches
@@ -422,7 +429,8 @@ jobs:
       # to — the one condition here that is a fact about the tree rather than
       # about the inputs, which is why the step runs after the checkout. Some
       # are graded on their own value instead: `database` on the three words it
-      # takes, and `static-timeout-minutes` on its range.
+      # takes, `postgres-major` on the majors a job here starts, and
+      # `static-timeout-minutes` on its range.
       #
       # The step has no `if:`. It had one, restating every condition its body
       # tests, and two statements of one rule is two places for it to be wrong:
@@ -433,6 +441,7 @@ jobs:
       # never fires.
       - env:
           DATABASE: ${{ inputs.database }}
+          POSTGRES_MAJOR: ${{ inputs['postgres-major'] }}
           UPGRADE_GATE: ${{ inputs.upgrade-gate }}
           DB_GATE_EVIDENCE: ${{ inputs['db-gate-evidence'] }}
           ROUTE_ALLOWLIST: ${{ inputs.route-allowlist }}
@@ -495,6 +504,14 @@ jobs:
               refuse "database reads \"$DATABASE\" — it is postgres (this workflow's own database job), external (a workflow wrapping this one runs the database gates in that job's place) or none (the repo has no schema)"
               ;;
           esac
+          # Refused here because no database job runs for any other value, and a
+          # job that did not run reads as passed.
+          case $POSTGRES_MAJOR in
+            "" | 16 | 18) ;;
+            *)
+              refuse "postgres-major reads \"$POSTGRES_MAJOR\" — it is 16 or 18, the majors this workflow has a database job for, or empty, which is 16"
+              ;;
+          esac
           # Asked only off the database job: a repo running that job has asked
           # for the inputs aimed at it, and without this condition it would be
           # told they need a job it already asked for.
@@ -513,6 +530,7 @@ jobs:
             if [ "$BUILD_BOOT" = true ]; then
               refuse "build-boot: true needs database: postgres — the build is for the app the database job boots"
             fi
+            needs_postgres postgres-major "$POSTGRES_MAJOR" "it is the major of the server the database job starts"
             needs_postgres db-gate-evidence "$DB_GATE_EVIDENCE" "it names the artifact the database job uploads"
             needs_postgres route-allowlist "$ROUTE_ALLOWLIST" "the fuzzer it exempts routes from runs against the app the database job boots"
             needs_postgres fuzz-seed "$FUZZ_SEED" "the fuzzer generates from it against the app the database job boots"
@@ -804,8 +822,11 @@ jobs:
           mutation-tests: ${{ inputs['mutation-tests'] }}
           mutation-case-timeout: ${{ inputs['mutation-case-timeout'] }}
 
+  # One job per major, `database` and `database-18`, which differ in `if:` and in the
+  # Postgres service's image and tmpfs. An expression in `image:` would make them one
+  # and is refused by the pin gate, and Renovate would no longer move the digest.
   database:
-    if: inputs.database == 'postgres'
+    if: inputs.database == 'postgres' && (inputs['postgres-major'] == '' || inputs['postgres-major'] == '16')
     # The static job's expression, for its reason. The setup step stays out of
     # this job: no caller's migrator or boot has needed a machine package yet,
     # and a second copy would add its install time to every run.
@@ -854,7 +875,7 @@ jobs:
         # looks at a service that has a check only every two seconds.
         options: --tmpfs /data:size=64m
 
-    steps:
+    steps: &database-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The static job's expression, for its reason: the upgrade gate replays the
@@ -930,3 +951,27 @@ jobs:
           route-retire: ${{ inputs.route-retire }}
           nightly: ${{ inputs.nightly }}
           fuzz-seed: ${{ inputs['fuzz-seed'] }}
+
+  database-18:
+    if: inputs.database == 'postgres' && inputs['postgres-major'] == '18'
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
+    timeout-minutes: ${{ inputs.nightly && 30 || 15 }}
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 127.0.0.1::5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 1s
+          --health-timeout 5s
+          --health-retries 150
+          --tmpfs /var/lib/postgresql:size=1g
+      redis:
+        image: redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
+        ports:
+          - 127.0.0.1::6379
+        options: --tmpfs /data:size=64m
+    steps: *database-steps

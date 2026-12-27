@@ -39,7 +39,9 @@ What it does not catch is under "What it cannot see", at the end of this page.
 ## What drizzle's migrator actually does
 
 Probed rather than assumed, against `drizzle-orm` 0.45.2 on the `bun-sql`
-driver and Postgres 16 — the house stack's own migrator.
+driver and Postgres 16 — the house stack's own migrator. The replay suite runs
+that migrator over an edited migration and over one inserted behind an applied
+one, on Postgres 16 and on 18, and both do as this section says.
 
 The journal, `drizzle/meta/_journal.json`, gives every migration a `when`: the
 millisecond `drizzle-kit generate` wrote it. Applying reads one row —

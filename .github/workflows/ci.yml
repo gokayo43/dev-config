@@ -53,6 +53,21 @@ jobs:
           --health-retries 30
           --tmpfs /var/lib/postgresql/data:size=1g
 
+      # The other major check.yml has a job for. This machine's pg_dump is older than
+      # it, so the suites dump it through the server's own container.
+      postgres-18:
+        image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 127.0.0.1::5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+          --tmpfs /var/lib/postgresql:size=1g
+
       # The limiter conformance suite grades a bucket two processes share and a
       # limiter whose Redis is gone, neither of which anything in-process can
       # stand in for. It is flushed between cases and refuses to guess at an
@@ -200,6 +215,11 @@ jobs:
           TEST_MYSQL_URL: mysql://root:mysql@127.0.0.1:${{ job.services.mysql.ports['3306'] }}/mysql
           # What tests/nightly.ts reads.
           NIGHTLY: ${{ github.event_name == 'schedule' }}
+      - name: The database gates' suites, on Postgres 18
+        run: bun run test tests/replay.test.ts tests/backfill.test.ts tests/semantic-fixtures.test.ts tests/database.test.ts
+        env:
+          # `localhost`, as check.yml names its server: the container is found by the address.
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:${{ job.services['postgres-18'].ports['5432'] }}/postgres
 
       # Every JSON file nothing else here reads. What is skipped is a file some
       # other tool already parses, in a dialect `JSON.parse` refuses: oxlint's
