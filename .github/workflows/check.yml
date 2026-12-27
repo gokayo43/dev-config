@@ -403,7 +403,7 @@ jobs:
       # this repository: what follows runs the repo's own dependencies. A gate that
       # meets a shallow clone, or a base ref it lacks, refuses.
       - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
-        uses: gokayo43/dev-config/.github/actions/change-history@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+        uses: gokayo43/dev-config/.github/actions/change-history@ecda9cd18d146188c7cd14a0cc030c83ed43df30 # v0.104.2
 
       # Every input named below is aimed at a step of something the caller may
       # not have asked to run, so passing one is a request that would otherwise
@@ -836,7 +836,7 @@ jobs:
           persist-credentials: false
 
       - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
-        uses: gokayo43/dev-config/.github/actions/change-history@f73c7fa0dae9c190c328b2efbddad118fae4d21a # v0.104.0
+        uses: gokayo43/dev-config/.github/actions/change-history@ecda9cd18d146188c7cd14a0cc030c83ed43df30 # v0.104.2
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
