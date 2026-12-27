@@ -153,11 +153,16 @@ async function flock(fd, ...how) {
 		"pipe",
 		fd
 	] });
-	const [status, said] = await Promise.all([ended(child), text(must(child.stderr))]);
-	return {
-		status,
-		said: said.trim()
-	};
+	try {
+		const [status, said] = await Promise.all([ended(child), text(must(child.stderr))]);
+		return {
+			status,
+			said: said.trim()
+		};
+	} catch (error) {
+		if (!hasCode(error, "ENOENT")) throw error;
+		throw new Error("`flock` is not on PATH: install util-linux", { cause: error });
+	}
 }
 /**
 * Takes the lock of what `fd` has open, and answers whether it has it: `false`
@@ -165,10 +170,7 @@ async function flock(fd, ...how) {
 * limit where absent. `what` names the lock where there is none to be had.
 */
 async function lock(fd, what, withinMs) {
-	const { status, said } = await flock(fd, "-x", ...withinMs === void 0 ? [] : ["-w", String(withinMs / 1e3)]).catch((error) => {
-		if (!hasCode(error, "ENOENT")) throw error;
-		throw new Error(`\`flock\` is not on PATH, and it is what locks ${what}: install util-linux`, { cause: error });
-	});
+	const { status, said } = await flock(fd, "-x", ...withinMs === void 0 ? [] : ["-w", String(withinMs / 1e3)]);
 	if (status === 1 && withinMs !== void 0) return false;
 	if (status !== 0) throw new Error(`\`flock\` could not lock ${what}, it ended with ${status}: ${said}`);
 	return true;

@@ -17,8 +17,13 @@ import { must } from "./narrowing.ts";
  */
 export async function flock(fd: number, ...how: readonly string[]) {
   const child = spawn("flock", [...how, "3"], { stdio: ["ignore", "ignore", "pipe", fd] });
-  const [status, said] = await Promise.all([ended(child), text(must(child.stderr))]);
-  return { status, said: said.trim() };
+  try {
+    const [status, said] = await Promise.all([ended(child), text(must(child.stderr))]);
+    return { status, said: said.trim() };
+  } catch (error) {
+    if (!hasCode(error, "ENOENT")) throw error;
+    throw new Error("`flock` is not on PATH: install util-linux", { cause: error });
+  }
 }
 
 /**
@@ -28,12 +33,7 @@ export async function flock(fd: number, ...how: readonly string[]) {
  */
 export async function lock(fd: number, what: string, withinMs?: number): Promise<boolean> {
   const within = withinMs === undefined ? [] : ["-w", String(withinMs / 1000)];
-  const { status, said } = await flock(fd, "-x", ...within).catch((error: unknown) => {
-    if (!hasCode(error, "ENOENT")) throw error;
-    throw new Error(`\`flock\` is not on PATH, and it is what locks ${what}: install util-linux`, {
-      cause: error,
-    });
-  });
+  const { status, said } = await flock(fd, "-x", ...within);
   if (status === 1 && withinMs !== undefined) return false;
   if (status !== 0) {
     throw new Error(`\`flock\` could not lock ${what}, it ended with ${status}: ${said}`);
