@@ -6,6 +6,21 @@ app booted against the result. `start-command` and
 `health-url` are how a repo names its own app; everything else is the same for
 every repo, which is why it lives in the workflow rather than at the call site.
 
+The Postgres is 16 unless the caller names another major. A repo that deploys on
+18 replays on 18, because a migration can apply on one major and not on the other:
+
+```yaml
+with:
+  database: postgres
+  postgres-major: "18"
+```
+
+16 and 18 are the two it takes, and any other value is refused on every run. Each
+is a job of its own, `database` and `database-18`, with one list of steps, so the
+major a caller did not name shows as a skipped job. GitHub counts a skipped job as
+passed, so a branch rule that requires the `database` check has to require
+`database-18` instead once the caller names 18.
+
 An empty database is the one state no developer machine is ever in, and it is
 the state every deploy to a new box and every restore drill starts from. A
 migration carrying `ALTER TABLE ... DROP CONSTRAINT` for a constraint an earlier
@@ -22,6 +37,15 @@ says the database came out in the same state, which a `push`-style sync or a
 hand-rolled runner can exit 0 without doing. With a journalled migrator the pass
 is cheap and proves the journal is honest; with anything that re-executes SQL,
 it proves the SQL is re-runnable.
+
+`pg_dump` refuses a server of a newer major than its own. So every dump these
+gates take asks the server for its major first. Where the machine's `pg_dump` is
+of that major or a newer one, it takes the dump. Where it is older or missing,
+`docker exec` runs the `pg_dump` inside the server's own container, which is found
+by the port it publishes on this machine. A server in no container here then needs
+a new enough client on the machine, and the step fails naming both majors and the
+package to install. A workflow that calls `db-gate` with a server of its own gets
+the same.
 
 Both replays are one program, `db-gate/replay.ts`, because both are decided by
 the same comparison. `upgrade-gate: true` adds a third replay to it — from the

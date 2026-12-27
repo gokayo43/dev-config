@@ -4,13 +4,17 @@ import { SQL } from "bun";
 
 import {
   beside,
+  clientMajor,
   compare,
   databaseIn,
   discard,
   type Dump,
+  dumpClient,
+  dumpOf,
   numberColumn,
   rows,
   scratchDatabase,
+  serverMajor,
   textColumn,
 } from "../.github/actions/db-gate/database.ts";
 
@@ -48,6 +52,32 @@ describe("a database beside the one the caller declared", () => {
       scratchDatabase("/work/one", "backfill"),
     );
     expect(scratchDatabase("/work/one", "backfill")).toStartWith("backfill_");
+  });
+});
+
+describe("whose pg_dump reads a server", () => {
+  // Read off what each side says of itself, since the likeliest mistakes sit on
+  // both sides of that reading: whole versions compared, where a server one minor
+  // ahead of the machine changes the client of every repo that asked for nothing,
+  // and majors compared as text, where 9 is above 16.
+  test.each([
+    [160016, "pg_dump (PostgreSQL) 16.16", "machine"],
+    [160016, "pg_dump (PostgreSQL) 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)", "machine"],
+    [160016, "pg_dump (PostgreSQL) 17.12 (Debian 17.12-0+deb13u1)", "machine"],
+    [180006, "pg_dump (PostgreSQL) 16.15", "container"],
+    [180000, "pg_dump (PostgreSQL) 18beta1", "machine"],
+    [160016, "pg_dump (PostgreSQL) 9.6.24", "container"],
+    [160016, "", "container"],
+  ] as const)("a server at %i beside a machine with %j: the %s's", (server, printed, client) => {
+    expect(dumpClient(serverMajor(server), clientMajor(printed))).toBe(client);
+  });
+
+  // A dump that failed says so on its exit status alone: taken for an answer, two
+  // failed dumps are equal, and a gate passes a database it never read.
+  test("a dump that failed is an error, whoever's pg_dump ran", async () => {
+    await expect(dumpOf(SERVER, ["--table=no_such_table"])).rejects.toThrow(
+      `pg_dump could not read ${databaseIn(SERVER)}`,
+    );
   });
 });
 

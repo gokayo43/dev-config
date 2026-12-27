@@ -1,7 +1,8 @@
 import { SQL } from "bun";
 import { resolve } from "node:path";
 
-import { type ConfigObject, isList, isObject, kindOf, notice } from "../_lib/gate.ts";
+import { docker } from "../../../docker.ts";
+import { type ConfigObject, isList, isObject, kindOf, notice, record } from "../_lib/gate.ts";
 
 /**
  * Not a gate. What the gates in this directory that build a database of their
@@ -246,13 +247,100 @@ export async function shell(
   await against(root, url, ["bash", "-c", command], failed);
 }
 
+/** The major `server_version_num` holds: 160016 is 16.16. */
+export function serverMajor(versionNumber: number): number {
+  return Math.floor(versionNumber / 10_000);
+}
+
+/** The major `pg_dump --version` prints, or undefined where it printed none. */
+export function clientMajor(printed: string): number | undefined {
+  const major = /\(PostgreSQL\) (\d+)/u.exec(printed)?.[1];
+  return major === undefined ? undefined : Number(major);
+}
+
+/** Whose pg_dump reads a server, by the majors of both: pg_dump refuses a server of a newer major than its own. */
+export function dumpClient(server: number, machine: number | undefined): "machine" | "container" {
+  return machine !== undefined && machine >= server ? "machine" : "container";
+}
+
+async function serverMajorAt(url: string): Promise<number> {
+  const db = new SQL(url, { max: 1 });
+  try {
+    const query = "select current_setting('server_version_num') as version";
+    const [version = Number.NaN] = await numberColumn(db, query, "version");
+    return serverMajor(version);
+  } finally {
+    await db.close();
+  }
+}
+
+/** Undefined too where pg_dump is Debian's wrapper with no client behind it, which prints no version. */
+async function machineMajor(): Promise<number | undefined> {
+  if (Bun.which("pg_dump") === null) return undefined;
+  const proc = Bun.spawn(["pg_dump", "--version"], { stdout: "pipe", stderr: "inherit" });
+  return clientMajor(await new Response(proc.stdout).text());
+}
+
+const LOOPBACK = {
+  hosts: ["localhost", "127.0.0.1", "[::1]"],
+  bindings: ["127.0.0.1", "0.0.0.0", "::1", "::"],
+};
+
+/** The container that publishes the server at `url` on this machine, and the server's port inside it. */
+async function containerAt(url: string): Promise<{ readonly id: string; readonly port: string }> {
+  const { hostname, port } = new URL(url);
+  const published = port === "" ? "5432" : port;
+  const ids = await docker(["ps", "--quiet", "--filter", `publish=${published}/tcp`]);
+  for (const id of ids.split("\n").filter((line) => line !== "")) {
+    const format = "{{json .NetworkSettings.Ports}}";
+    const ports = record(JSON.parse(await docker(["inspect", "--format", format, id])));
+    for (const [inside, bindings] of Object.entries(ports)) {
+      // Another container may publish the same port on another of this machine's addresses.
+      const here = (isList(bindings) ? bindings : [])
+        .map(record)
+        .some(
+          ({ HostIp, HostPort }) =>
+            HostPort === published &&
+            (HostIp === hostname ||
+              (LOOPBACK.hosts.includes(hostname) && LOOPBACK.bindings.includes(String(HostIp)))),
+        );
+      if (here && inside.endsWith("/tcp")) return { id, port: inside.slice(0, -"/tcp".length) };
+    }
+  }
+  throw new Error(`no container on this machine publishes ${hostname}:${published}`);
+}
+
 /**
  * The database as pg_dump wrote it, whole. What counts as noise in it, and what
  * a unit of it even is, are the caller's to decide — see `Dump` below, which is
  * where that decision is recorded.
+ *
+ * Two dumps of one server come from one client, since the server and the
+ * machine are all that picks it.
  */
 export async function dumpOf(url: string, args: readonly string[]): Promise<string> {
-  const proc = Bun.spawn(["pg_dump", ...args, url], { stdout: "pipe", stderr: "inherit" });
+  const [server, machine] = await Promise.all([serverMajorAt(url), machineMajor()]);
+  let argv = ["pg_dump", ...args, url];
+  let env = process.env;
+  if (dumpClient(server, machine) === "container") {
+    const { username, password } = new URL(url);
+    const { id, port } = await containerAt(url).catch((error: unknown) => {
+      throw new Error(
+        `${databaseIn(url)} is on Postgres ${server}, which only a pg_dump of ${server} or newer reads, and this machine has ${machine === undefined ? "none" : `pg_dump ${machine}`}: install postgresql-client-${server} and put its folder first on PATH, since Debian's own pg_dump follows the cluster on the machine (a server in a container here is read by the container's own pg_dump, and none was found: ${error instanceof Error ? error.message : String(error)})`,
+      );
+    });
+    const user = `--username=${decodeURIComponent(username)}`;
+    const at = [
+      "--host=127.0.0.1",
+      `--port=${port}`,
+      user,
+      `--dbname=${decodeURIComponent(databaseIn(url))}`,
+    ];
+    // `--env` with a name alone hands the value over without a process list showing it.
+    argv = ["docker", "exec", "--env", "PGPASSWORD", id, "pg_dump", ...args, ...at];
+    env = { ...env, PGPASSWORD: decodeURIComponent(password) };
+  }
+  const proc = Bun.spawn(argv, { env, stdout: "pipe", stderr: "inherit" });
   const stdout = await new Response(proc.stdout).text();
   if ((await proc.exited) !== 0) {
     throw new Error(`pg_dump could not read ${databaseIn(url)} — its own error is above`);
