@@ -1784,7 +1784,8 @@ The linting is the `lint-workflows` action — actionlint, pinned by version and
 archive checksum exactly like gitleaks, with shellcheck over every `run:` block.
 It runs here from the working tree, and `check.yml` runs it for every consuming
 repo, so a scaffolded repo's own workflows are held to the same schema and the
-same pins as this one's.
+same pins as this one's. One key it is told to pass over, `background: true` on a
+step, which GitHub has had since 2026-06-25 and v1.7.12 refuses.
 
 actionlint only understands workflows: handed an `action.yml` it reports a
 workflow with no `jobs`. So the composites get a pass of their own, asserting
@@ -2315,7 +2316,8 @@ may write issues. On a runner with sudo, any step can read them.
 A caller whose runner starts without what its own suite needs from the machine,
 such as a managed service's fresh VM per job, hands the static job
 `setup-command`: shell code run under `bash -e -o pipefail` just before the
-install, after every gate that reads the tree without running it, bounded at
+install, once every gate that reads the tree without running it has run or, for
+the workflow lint and shellcheck, has begun. It is bounded at
 five minutes, and failing the job where it fails. The gates before it cannot be
 repaired by it: they need Docker (the workflow lint asks the runner's Docker for
 each service image's volume paths) and the usual network tools already on the
@@ -2589,7 +2591,7 @@ question asked of the booted app's answers rather than of its tables.
 [docs/gates/db-gate.md](docs/gates/db-gate.md) carry both, including what neither
 can see.
 
-In order, the pinned workflow runs the gitleaks scan, the declarative gates
+In order, the pinned workflow starts the gitleaks scan, the declarative gates
 (repo contract, stack denylist, the workflow lint, suppression hygiene, the
 duplicate-code gate when asked, shellcheck over the repo's own scripts, and the
 compose lint when asked), the seal's setup under `seal-setup: true`, the
@@ -2609,7 +2611,8 @@ only CI has.
 
 The declarative gates come before `bun install` deliberately. They read the tree
 as committed, so a repo that has drifted out of the contract says so in seconds
-rather than after a full dependency resolution.
+rather than after a full dependency resolution. The workflow lint and shellcheck
+start there too and go on in the background, so theirs show at the job's end.
 
 The steps that are shell or a script rather than a `bun run` live in
 `.github/actions/` as composite actions — `change-history`, `secret-scan`,
@@ -3011,6 +3014,11 @@ of it. Each
 but `lint-workflows` has its page under [`docs/gates/`](docs/gates/), listed in
 the table at the top of this file; `lint-workflows` is written down under
 "Gating this repo" above.
+
+The gates and scripts of the static job that only read the tree run in the
+background, beside the suite, with GitHub's `background: true`: `lint-workflows`,
+`shell-scripts`, and the repo's `format:check`, `lint`, `typecheck` and `knip`. A red one fails the job at its end rather than before the
+suite, so one run names everything that is red.
 
 ### Static sites
 

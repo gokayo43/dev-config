@@ -42,11 +42,14 @@ runs:
         pinned_tool "$RUNNER_TEMP" \
           "https://github.com/rhysd/actionlint/releases/download/${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION#v}_linux_${build}.tar.gz" \
           "$ACTIONLINT_SHA256" actionlint
-        "$RUNNER_TEMP/actionlint" -color
+        # GitHub runs a step marked `background: true` beside the ones after it since
+        # 2026-06-25, and actionlint v1.7.12 is older than that and refuses the key.
+        lint=("$RUNNER_TEMP/actionlint" -color -ignore '^unexpected key "background" for step ')
+        "${lint[@]}"
         if [ -n "$EXTRA_PATHS" ]; then
           # Splitting is the point: EXTRA_PATHS is a list of files.
           # shellcheck disable=SC2086
-          "$RUNNER_TEMP/actionlint" -color $EXTRA_PATHS
+          "${lint[@]}" $EXTRA_PATHS
         fi
 
     # actionlint is silent on a floating tag, and a tag is a name its owner can

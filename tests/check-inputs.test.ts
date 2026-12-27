@@ -428,7 +428,7 @@ describe("the runner a caller names, and its machine setup", () => {
   // no system library, or ahead of the gates that read the tree without running
   // it, which would run the caller's command before them; or a copy in the
   // database job, under any name.
-  test("the setup step is the static job's alone, just before the install and after the read-only gates", () => {
+  test("the setup step is the static job's alone, just before the install, once the read-only gates have begun", () => {
     expect(SETUPS.map(({ id }) => id)).toEqual(["static"]);
     const { at } = only(SETUPS);
     const statics = PLACED.filter(({ id }) => id === "static");
