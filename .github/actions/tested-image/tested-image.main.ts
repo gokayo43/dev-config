@@ -1,0 +1,55 @@
+// oxlint-disable no-console -- stdout is the protocol: GitHub reads ::notice and ::warning lines off it
+import { appendFile } from "node:fs/promises";
+
+import { commanded, entry, inputs, required } from "../_lib/gate.ts";
+import { clearTested, type Job, keptNotice, nameTested, sendTested } from "./tested-image.ts";
+
+const ofGitHub = (name: string) => required(name, "GitHub sets it for every step");
+
+await entry(async () => {
+  const { step, image, token, ...read } = inputs(
+    "step",
+    "image",
+    "token",
+    "tree",
+    "digest",
+    "folder",
+    "against",
+    "check",
+    "builder",
+    "job",
+    "wait",
+  );
+  const [host = "", ...name] = image.split("/");
+  if (name.length !== 2) throw new Error("image is <registry>/<owner>/<name>, without a tag");
+  const job: Job = {
+    api: ofGitHub("GITHUB_API_URL"),
+    registry: `https://${host}`,
+    repository: ofGitHub("GITHUB_REPOSITORY"),
+    image: name.join("/"),
+    actor: ofGitHub("GITHUB_ACTOR"),
+    token,
+  };
+  if (step === "keep") {
+    const { tree, folder, against } = read;
+    if (tree === "" || (folder === "") === (read.digest === ""))
+      throw new Error("keep wants a tree, and either a folder or a digest");
+    const digest = folder === "" ? read.digest : await sendTested(job, folder, tree);
+    console.log(keptNotice(tree, digest, against));
+  } else if (step === "name") {
+    const waitMs = Number(read.wait) * 1000;
+    if (read.check === "" || !Number.isFinite(waitMs))
+      throw new Error("name wants the file of the check, and a wait in seconds");
+    const asked = { ...read, waitMs, everyMs: 3000 };
+    const naming = await nameTested(job, asked, ofGitHub("GITHUB_SHA"));
+    if (naming.named) await appendFile(ofGitHub("GITHUB_OUTPUT"), "named=true\n");
+    const [title, why] = naming.named
+      ? ["Named", naming.warning]
+      : ["Built again after the merge", naming.why];
+    if (why !== undefined) console.log(`::warning title=${title}::${commanded(why)}`);
+  } else if (step === "clear") {
+    console.log(`deleted ${await clearTested(job, Date.now())} tested images of over a day ago`);
+  } else {
+    throw new Error(`step is keep, name or clear, not ${step}`);
+  }
+});

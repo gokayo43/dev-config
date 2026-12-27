@@ -193,7 +193,8 @@ export function inputs<const Names extends readonly string[]>(
 ): Record<Names[number], string> {
   const read = names.map((name) => {
     const variable = `INPUT_${name.toUpperCase().replaceAll("-", "_")}`;
-    const value = Bun.env[variable];
+    // Not `Bun.env`, here and below: GitHub's Node runs `tested-image`, which reads its inputs here too.
+    const value = process.env[variable];
     if (value === undefined) throw new Error(`${variable} is not set — the action must pass it`);
     return [name, value];
   });
@@ -207,7 +208,7 @@ export function inputs<const Names extends readonly string[]>(
  * left holding different things when it is missing, and each should say which.
  */
 export function required(name: string, why: string): string {
-  const value = Bun.env[name];
+  const value = process.env[name];
   if (value === undefined || value === "") throw new Error(`${name} is not set — ${why}`);
   return value;
 }
