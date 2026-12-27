@@ -559,8 +559,12 @@ async function started(container, finish = async () => void 0, packs) {
 * The folder can hold files of others. Only one whose whole name is of the form
 * this module gives is ever read or removed.
 */
-/** How many copies a folder keeps, those of last use first. */
-const COPIES = 5;
+/**
+* How much the copies of a folder may take together, those of last use first.
+* A number of copies would bound neither the disk nor how often one is built
+* again: branches with different schemas each want their own.
+*/
+const MOST_BYTES = 5e9;
 /** No run has a file of its own for longer: it lets go once its server is up, which its deadlines bound. */
 const LEFT_MS = 36e5;
 const NAME = "[0-9a-f]{64}";
@@ -591,24 +595,26 @@ async function unlessGone(work, gone) {
 		throw error;
 	}
 }
-/** The times of a folder's files whose names have the form, by path; one that goes meanwhile is left out. */
-async function timesOf(folder, form) {
-	const times = [];
+/** A folder's files whose names have the form; one that goes meanwhile is left out. */
+async function filesOf(folder, form) {
+	const files = [];
 	for (const file of await readdir(folder)) {
 		if (!form.test(file)) continue;
 		const path = join(folder, file);
 		const about = await unlessGone(async () => await stat(path), void 0);
-		if (about !== void 0) times.push({
+		if (about === void 0) continue;
+		files.push({
 			path,
+			bytes: about.size,
 			usedMs: about.mtimeMs,
 			touchedMs: about.ctimeMs
 		});
 	}
-	return times;
+	return files;
 }
 /** Removes what runs that were killed left. */
 async function sweep(folder) {
-	for (const { path, touchedMs } of await timesOf(folder, OWN)) if (Date.now() - touchedMs > LEFT_MS) await rm(path, { force: true });
+	for (const { path, touchedMs } of await filesOf(folder, OWN)) if (Date.now() - touchedMs > LEFT_MS) await rm(path, { force: true });
 }
 /** Marks a copy as used now, under any of its names. */
 async function mark(path) {
@@ -626,9 +632,17 @@ async function keep(own, copy) {
 	await mark(own);
 	await linked(own, copy);
 }
+/**
+* Removes every copy from the first that no longer fits, counted from the last
+* used. That one stays whatever its size, or it would be built at every run.
+*/
 async function removeOldest(folder) {
-	const copies = await timesOf(folder, COPY);
-	for (const { path } of copies.toSorted((a, b) => b.usedMs - a.usedMs).slice(COPIES)) await rm(path, { force: true });
+	const [last, ...others] = (await filesOf(folder, COPY)).toSorted((a, b) => b.usedMs - a.usedMs);
+	let bytes = last?.bytes ?? 0;
+	for (const copy of others) {
+		bytes += copy.bytes;
+		if (bytes > MOST_BYTES) await rm(copy.path, { force: true });
+	}
 }
 /**
 * Answers the copy `name` names, made by `make` where the folder has none.

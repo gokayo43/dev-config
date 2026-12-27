@@ -4,7 +4,7 @@
  */
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { open, readdir, readFile, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { array, asyncProperty, constantFrom } from "fast-check";
@@ -15,6 +15,8 @@ import { heard } from "./proc-reading.ts";
 import { scratch } from "./tree.ts";
 
 const NAMES = ["a", "b", "c", "d", "e", "f", "g", "h"];
+/** What the copy of a name takes, where a case is about room: five of the others fill it to the byte. */
+const bytesOf = (name: string) => (name === "h" ? 6_000_000_000 : 1_000_000_000);
 const CHILD = join(import.meta.dir, "kept-copies-child.ts");
 
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -25,17 +27,25 @@ async function copiesIn(folder: string): Promise<string[]> {
   return (await readdir(folder)).filter((file) => file.endsWith(".copy")).toSorted();
 }
 
-/** The copy of `text`, which it holds, and whether it had to be made. */
-async function copyOf(folder: string, text: string) {
+/** The copy of `text`, which it starts with, and whether it had to be made; what it takes beyond that is a hole. */
+async function copyOf(folder: string, text: string, bytes = text.length) {
   let made = false;
   const copy = await heldCopy(
     { folder, what: text, name: async () => hashOf(text) },
     async (path) => {
       made = true;
       await writeFile(path, text);
+      await truncate(path, bytes);
     },
   );
   return { copy, made };
+}
+
+/** The first letter of a file, which may be gigabytes. */
+async function letterOf(path: string): Promise<string> {
+  await using file = await open(path);
+  const { buffer } = await file.read(Buffer.alloc(1), 0, 1, 0);
+  return buffer.toString();
 }
 
 function child(folder: string, text: string, stop = "", inside: readonly string[] = []) {
@@ -176,7 +186,10 @@ describe("the copies a folder keeps", () => {
     const made: boolean[] = [];
     for (const name of starts) {
       made.push(!names.includes(name));
-      names = [name, ...names.filter((each) => each !== name)].slice(0, 5);
+      const used = [name, ...names.filter((each) => each !== name)];
+      let bytes = 0;
+      const full = used.findIndex((each) => (bytes += bytesOf(each)) > 5_000_000_000);
+      names = full === -1 ? used : used.slice(0, Math.max(1, full));
     }
     return { names, made };
   }
@@ -185,9 +198,10 @@ describe("the copies a folder keeps", () => {
   // further at every start, all in the past, since the files' own times are the
   // kernel's. The generator decides the order of the starts, each of which goes
   // on until the last one; the steps inside one are the cases above. Kills an
-  // order of making rather than of use, a use that nothing marks, a limit off by
-  // one, and a run that loses its copy once the kept one is removed.
-  test("are the five that a run took last, and a removed one stays with the runs that took it", async () => {
+  // order of making rather than of use, a use that nothing marks, a limit a byte
+  // too low, a copy too large for the folder that every run builds again, and a
+  // run that loses its copy once the kept one is removed.
+  test("are those a run took last that fit in 5 GB, and a removed one stays with the runs that took it", async () => {
     using _ = { [Symbol.dispose]: () => void setSystemTime() };
     await check(
       asyncProperty(array(constantFrom(...NAMES), { maxLength: 16 }), async (starts) => {
@@ -198,7 +212,7 @@ describe("the copies a folder keeps", () => {
         const taken: string[] = [];
         for (const [index, name] of starts.entries()) {
           setSystemTime(now - (starts.length - index) * HOUR_MS);
-          const got = await copyOf(folder.root, name);
+          const got = await copyOf(folder.root, name, bytesOf(name));
           setSystemTime();
           made.push(got.made);
           taken.push(staying.use(got.copy).path);
@@ -206,7 +220,7 @@ describe("the copies a folder keeps", () => {
           expect(await copiesIn(folder.root)).toEqual(rule.names.map(fileOf).toSorted());
           expect(made).toEqual(rule.made);
         }
-        const held = await Promise.all(taken.map(async (path) => await readFile(path, "utf8")));
+        const held = await Promise.all(taken.map(letterOf));
         expect(held).toEqual(starts);
       }),
       {
@@ -217,10 +231,15 @@ describe("the copies a folder keeps", () => {
             const again = starts.some(
               (name, index) => made[index] === true && starts.indexOf(name) < index,
             );
-            return again ? ["a copy that was removed is wanted again"] : [];
+            const large = starts.some((name, index) => name === "h" && starts[index + 1] === "h");
+            return [
+              ...(again ? ["a copy that was removed is wanted again"] : []),
+              ...(large ? ["a copy larger than the room is wanted twice"] : []),
+            ];
           },
           cases: {
             "a copy that was removed is wanted again": [["a", "b", "a", "c", "d", "e", "f", "b"]],
+            "a copy larger than the room is wanted twice": [["a", "h", "h", "b"]],
           },
         },
       },

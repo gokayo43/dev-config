@@ -24,8 +24,12 @@ import { join, resolve } from "node:path";
 import { hasCode, messageOf } from "./errors.ts";
 import { linked } from "./file-lock.ts";
 
-/** How many copies a folder keeps, those of last use first. */
-const COPIES = 5;
+/**
+ * How much the copies of a folder may take together, those of last use first.
+ * A number of copies would bound neither the disk nor how often one is built
+ * again: branches with different schemas each want their own.
+ */
+const MOST_BYTES = 5_000_000_000;
 /** No run has a file of its own for longer: it lets go once its server is up, which its deadlines bound. */
 const LEFT_MS = 3_600_000;
 
@@ -76,22 +80,29 @@ async function unlessGone<T, G>(work: () => Promise<T>, gone: G): Promise<T | G>
   }
 }
 
-/** The times of a folder's files whose names have the form, by path; one that goes meanwhile is left out. */
-async function timesOf(folder: string, form: RegExp) {
-  const times: { readonly path: string; readonly usedMs: number; readonly touchedMs: number }[] =
-    [];
+interface Kept {
+  readonly path: string;
+  readonly bytes: number;
+  readonly usedMs: number;
+  readonly touchedMs: number;
+}
+
+/** A folder's files whose names have the form; one that goes meanwhile is left out. */
+async function filesOf(folder: string, form: RegExp): Promise<Kept[]> {
+  const files: Kept[] = [];
   for (const file of await readdir(folder)) {
     if (!form.test(file)) continue;
     const path = join(folder, file);
     const about = await unlessGone(async () => await stat(path), undefined);
-    if (about !== undefined) times.push({ path, usedMs: about.mtimeMs, touchedMs: about.ctimeMs });
+    if (about === undefined) continue;
+    files.push({ path, bytes: about.size, usedMs: about.mtimeMs, touchedMs: about.ctimeMs });
   }
-  return times;
+  return files;
 }
 
 /** Removes what runs that were killed left. */
 async function sweep(folder: string): Promise<void> {
-  for (const { path, touchedMs } of await timesOf(folder, OWN)) {
+  for (const { path, touchedMs } of await filesOf(folder, OWN)) {
     if (Date.now() - touchedMs > LEFT_MS) await rm(path, { force: true });
   }
 }
@@ -114,10 +125,17 @@ async function keep(own: string, copy: string): Promise<void> {
   await linked(own, copy);
 }
 
+/**
+ * Removes every copy from the first that no longer fits, counted from the last
+ * used. That one stays whatever its size, or it would be built at every run.
+ */
 async function removeOldest(folder: string): Promise<void> {
-  const copies = await timesOf(folder, COPY);
-  for (const { path } of copies.toSorted((a, b) => b.usedMs - a.usedMs).slice(COPIES)) {
-    await rm(path, { force: true });
+  const copies = await filesOf(folder, COPY);
+  const [last, ...others] = copies.toSorted((a, b) => b.usedMs - a.usedMs);
+  let bytes = last?.bytes ?? 0;
+  for (const copy of others) {
+    bytes += copy.bytes;
+    if (bytes > MOST_BYTES) await rm(copy.path, { force: true });
   }
 }
 
