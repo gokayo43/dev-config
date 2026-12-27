@@ -2689,7 +2689,7 @@ one commit. `check.yml` checks a pull request out with `fetch-depth: 2`, which i
 GitHub's merge of it with both its parents, and
 [`change-history`](.github/actions/change-history/action.yml) fetches the rest:
 every commit, and the files of those the pull request brings. A repo with 732 MB
-of history fetches 40 MB that way (nfp-elysia, December 2026). Elsewhere, and on
+of history fetches 40 MB that way (a consumer, December 2026). Elsewhere, and on
 the fleet's own runners, whose checkouts are reused, it sets `fetch-depth: 0`.
 A runner the caller names therefore starts each job without an earlier checkout.
 Since the checkout belongs to the caller and the scan does not, the action asks
