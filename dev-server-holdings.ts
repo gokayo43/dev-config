@@ -1,8 +1,9 @@
 /**
  * What a boot holds on the machine beyond its files: the process group its
- * child leads, and the one container its worktree may have. Each is acted on
- * only once it is proven this tool's own — a process by pid, boot id and start
- * tick, a container by the registry's label and the worktree's together.
+ * child leads, and the one container its worktree may have, which is also what
+ * the count against the cap goes by. Each is acted on only once it is proven
+ * this tool's own — a process by pid, boot id and start tick, a container by
+ * the registry's label and the worktree's together.
  *
  * Docker names are unique per daemon, so a container's name is what finds it
  * and its labels are what prove it: a container under the worktree's name with
@@ -18,13 +19,21 @@ import {
   containerName,
   containerRun,
   FAILURE_LINES,
+  type Holding,
   LOOPBACK,
   POLL_MS,
   PROBE_TIMEOUT_MS,
   REGISTRY_LABEL,
   WORKTREE_LABEL,
 } from "./dev-server-derive.ts";
-import { type Files, forget, writePrivate } from "./dev-server-registry.ts";
+import {
+  type Entry,
+  entries,
+  type Files,
+  forget,
+  readEntry,
+  writePrivate,
+} from "./dev-server-registry.ts";
 import { docker as runDocker, dockerAnswer, DockerUnreachable } from "./docker.ts";
 import { hasCode, messageOf } from "./errors.ts";
 import { alive, type Holder, ours, procStat, type ProcStat } from "./file-lock.ts";
@@ -195,6 +204,49 @@ async function postgresAnswers(port: number): Promise<boolean> {
     socket.once("close", () => done(false));
     socket.once("error", () => done(false));
   });
+}
+
+/** What of a boot's own processes runs: its child, or before there is one the `up` starting it. */
+export async function processOf(
+  boot: Boot,
+  id: string,
+): Promise<"none" | "starting" | "alive" | "dead"> {
+  if (boot.child !== null) return (await alive(boot.child, id)) ? "alive" : "dead";
+  return boot.starting !== undefined && (await alive(boot.starting, id)) ? "starting" : "none";
+}
+
+/** A record that counts toward the cap: this release's boot, or another release's record. */
+export type Held = Holding & {
+  readonly entry: Entry & { readonly kind: "boot" | "other release" };
+};
+
+/**
+ * The records of other worktrees that hold something, which is what the cap
+ * counts: a boot that is starting, whose child is alive or whose worktree's
+ * container exists, and every record of another release, whose holdings this
+ * release cannot read. A record that only keeps a port holds nothing.
+ *
+ * An `up` records its child and ends without the registry lock, so one that is
+ * gone may have done so since its record was read, and the record is read again.
+ */
+export async function holdings(registry: string, worktree: string, id: string): Promise<Held[]> {
+  const held = await Promise.all(
+    (await entries(registry)).map(async (entry): Promise<Held | null> => {
+      if (entry.kind === "junk") return null;
+      if (entry.kind === "other release")
+        return { entry, lastUse: entry.lastUse, stoppable: false };
+      if (entry.boot.worktree === worktree) return null;
+      const now =
+        (await processOf(entry.boot, id)) === "none" ? await readEntry(entry.path) : entry;
+      if (now?.kind !== "boot") return null;
+      const { boot } = now;
+      const holds =
+        ["starting", "alive"].includes(await processOf(boot, id)) ||
+        (boot.database && (await containerOf(registry, boot.worktree)).kind === "ours");
+      return holds ? { entry: now, lastUse: now.lastUse, stoppable: true } : null;
+    }),
+  );
+  return held.filter((each) => each !== null);
 }
 
 /**

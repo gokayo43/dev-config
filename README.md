@@ -1842,8 +1842,9 @@ which port it gets, what a recipe, a record and the machine file have to be,
 and what the boot's environment is. `dev-server-registry.ts` is the registry's
 file store: where each file of a boot lives, how a record is read and written,
 and how a run's log is read. `dev-server-holdings.ts` reaches what a boot holds:
-Docker, the Postgres handshake and the signals to a process group. `docker.ts`
-runs the `docker` command line, for the run container and the workflow gate too.
+Docker, the Postgres handshake, the signals to a process group and the count
+against the cap. `docker.ts` runs the `docker` command line, for the run
+container and the workflow gate too.
 
 | Command                     | What it does                                                                                                     |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -2050,9 +2051,10 @@ its own, so an agent's forgotten boot never fails a CI run.
 
 A record holds `format: 1`, the worktree, the branch, the port, when the boot
 started, whether the recipe names a database, and the child by pid, boot id and
-start tick once it has been spawned. Until then it names the `up` that is
-starting it in the same way. The container is not in it: it is found by
-its name and proven by its labels. The record is written whole and moved into
+start tick once it has been spawned. From being let in under the cap until
+then it names the `up` itself in the same way, and `status` shows the boot as
+`starting`. The container is not in it: it is found by its name and proven by
+its labels. The record is written whole and moved into
 place, and `up` writes it before each thing it starts: whether there is a
 database before the container, the child before the child does anything. The
 child waits on its stdin for `up` to say go, and `up` says it only once the
@@ -2101,10 +2103,11 @@ hundred megabytes, and a browser driving it adds about a gigabyte. The count is
 taken under a lock across the whole registry, so `up`s racing in several
 repositories cannot all count the same boots and all start.
 
-**A record counts toward the cap only while it holds something**: its child is
-alive, the `up` that is starting it is, or its worktree's container exists. A record that keeps only a port,
-because its boot died or a refused `up` kept the claim, does not count. Another
-release's record always counts, since this release cannot read what it holds.
+**A record counts toward the cap only while it holds something**: its `up` is
+still starting it, its child is alive, or its worktree's container exists. A
+record that keeps only a port, because its boot died or a refused `up` kept the
+claim, does not count. Another release's record always counts, since this
+release cannot read what it holds.
 
 At the cap `up` refuses, naming each holder's worktree, its age, how long it has
 been idle and whether it answers, and tells the agent what to do: run `sweep`,

@@ -547,12 +547,14 @@ describe("the cap and the build lock", () => {
     await using next = await scratchRepo({ files: WITHOUT_DATABASE, registry });
     await using stuck = await standIn('[ "$1" != run ] || { touch waiting; exec sleep 60; }\n');
     const refusals: Run[] = [];
+    const listed: Run[] = [];
 
     await slow.devServerKilledWhen(
       slow.root,
       async () => {
         if (!existsSync(join(stuck.folder, "waiting"))) return false;
         refusals.push(await next.devServer(next.root, "up"));
+        listed.push(await next.devServer(next.root, "status"));
         return true;
       },
       { PATH: stuck.PATH },
@@ -560,6 +562,7 @@ describe("the cap and the build lock", () => {
 
     expect(refusals.map((run) => run.code)).toEqual([1]);
     expect(refusals[0]?.stderr).toContain(`  ${slow.root}  up `);
+    expect(listed[0]?.stdout).toContain("  starting  ");
     expect((await next.devServer(next.root, "up")).code).toBe(0);
   });
 
