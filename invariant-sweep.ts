@@ -100,9 +100,9 @@ const LAID_OUT = ["emulateMedia"] as const;
 
 /**
  * How long a document has to go unchanged before it has nothing further to
- * report, in ms. Playwright calls a page idle after 500ms with no network
- * activity, which is the same judgement about the same kind of page; this
- * applies it to the DOM.
+ * report, in ms, unless `sweepQuiet` says another. Playwright calls a page idle
+ * after 500ms with no network activity, which is the same judgement about the
+ * same kind of page; this applies it to the DOM.
  */
 const QUIET = 500;
 
@@ -213,7 +213,7 @@ const DRAIN = `window.${DRAINER}()`;
  *
  * Three ways to have nothing further to report, and a document reaches whichever
  * comes first. It has **gone quiet**: armed — loaded, with its fonts swapped in,
- * the last two reflows anything schedules for it — and `QUIET` since the last of
+ * the last two reflows anything schedules for it — and `quiet` ms since the last of
  * the four moments. It has been **changing without pause** since it armed for
  * twice that, which is an animation: it is measured on every one of those
  * changes, so waiting for a gap that will not come buys nothing. Or it **never
@@ -243,7 +243,7 @@ const DRAIN = `window.${DRAINER}()`;
  * The reporter is read once, here, so a page that later replaces the global
  * does not replace where its reports go.
  */
-const WATCH = `(() => {
+const watch = (quiet: number): string => `(() => {
   if (window.top !== window) return;
   // A <noscript> parses its content as text only where scripting is enabled
   // for the document. Where it is not, a document sandboxed without scripts,
@@ -308,7 +308,7 @@ const WATCH = `(() => {
   Promise.all([fonts, loaded]).then(() => { armed = now(); soon(); });
   const until = () => armed === 0
     ? started + ${CAP}
-    : Math.min(Math.max(changed, armed) + ${QUIET}, armed + ${QUIET * 2});
+    : Math.min(Math.max(changed, armed) + ${quiet}, armed + ${QUIET * 2});
   const named = (source) => {
     const node = source.node && source.node.nodeType !== Node.ELEMENT_NODE
       ? source.node.parentElement
@@ -393,7 +393,7 @@ const WATCH = `(() => {
       const left = until() - now();
       // Capped, so that a document arming mid-wait is noticed rather than slept
       // through: once armed, the deadline is never further off than this.
-      if (left > 0) return void later(wait, Math.min(left, ${QUIET}));
+      if (left > 0) return void later(wait, Math.min(left, ${quiet}));
       flush();
       nextFrame(() => nextFrame(done));
     };
@@ -464,7 +464,7 @@ function isMoment(said: unknown): said is Moment {
   );
 }
 
-/** The option a repo sets, declared so `test.use({ sweepAllowlist })` type-checks. */
+/** The options a repo sets, declared so `test.use({ sweepAllowlist })` type-checks. */
 export interface InvariantSweep {
   /**
    * Violations this run tolerates, keyed on the URL each came from: the
@@ -475,6 +475,21 @@ export interface InvariantSweep {
    * page name is meant. The value is why, which is the half a reviewer reads.
    */
   sweepAllowlist: Record<string, string>;
+  /**
+   * How long a document has to go unchanged before it is let go, in ms: 500
+   * unless said, and no more. A walk of many pages waits this out at each one it
+   * leaves early. What a shorter wait gives up is a change that comes later than
+   * this after the one before it, on a page the test leaves at that moment.
+   */
+  sweepQuiet: number;
+}
+
+/** The shortest `sweepQuiet`, in ms: some frames, so a value meant in seconds is refused rather than taken for no wait. */
+const BRIEFEST = 50;
+
+function quietFor(asked: number): number {
+  if (asked >= BRIEFEST && asked <= QUIET) return asked;
+  throw new Error(`sweepQuiet is ${asked}, and it takes ms, from ${BRIEFEST} to ${QUIET}`);
 }
 
 /**
@@ -699,6 +714,7 @@ export const test: TestType<
   PlaywrightWorkerArgs & PlaywrightWorkerOptions
 > = base.extend<InvariantSweep>({
   sweepAllowlist: [{}, { option: true }],
+  sweepQuiet: [QUIET, { option: true }],
 
   // Playwright's own option, wrapped rather than given a new default: a default
   // is what a config's `use.video` replaces, and the switch has to win over the
@@ -709,7 +725,7 @@ export const test: TestType<
     { scope: "worker", box: true },
   ],
 
-  context: async ({ browser, context, javaScriptEnabled, sweepAllowlist }, provide) => {
+  context: async ({ browser, context, javaScriptEnabled, sweepAllowlist, sweepQuiet }, provide) => {
     wrapped ??= wrapOnce(browser);
     await wrapped;
 
@@ -800,7 +816,7 @@ export const test: TestType<
         else record(violation);
       },
     );
-    await context.addInitScript(WATCH);
+    await context.addInitScript(watch(quietFor(sweepQuiet)));
     context.on("page", adopt);
     for (const open of context.pages()) adopt(open);
 

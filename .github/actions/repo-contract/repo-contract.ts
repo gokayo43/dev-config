@@ -674,6 +674,7 @@ export async function repoContract(root: string, contract: Contract): Promise<Pr
               database: contract.database,
               call: call.asked,
               steps: call.steps,
+              databaseGates: call.databaseGates,
               dataJobsExternal: contract.dataJobsExternal,
             }),
         )

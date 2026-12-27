@@ -688,6 +688,8 @@ interface Asked {
    * of it and this module never opens it.
    */
   readonly steps: readonly string[];
+  /** The `with:` block of every step of the workflow that runs dev-config's db-gate itself. */
+  readonly databaseGates: readonly ConfigObject[];
   /**
    * Where the deployment runs this repo's backup and restore drill, when they
    * are not this repo's own scripts. The reason **is** the waiver: there is no
@@ -796,30 +798,27 @@ export async function checkLive(
   // harder reason than symmetry: check.yml *refuses* `upgrade-gate: true`
   // without `database: postgres`, so asking a live site with no database for it
   // would be this contract demanding the one config the shared workflow
-  // rejects. `external` is that same state and the only other one — the upgrade
-  // gate this input names belongs to the Postgres job, and a call that has
-  // replaced that job has no such gate to ask for; the wrapper that did is what
-  // owes its consumers one. `none` still answers for it, since the finding
-  // beside it is what puts that call back on a job.
+  // rejects. Under `external` the repo's own workflow runs db-gate, and that step
+  // is asked in the call's place. A call that goes through a wrapper elsewhere is
+  // undefined here, and the wrapper owes its consumers the gate. `none` still
+  // answers for it, since the finding beside it is what puts that call back on a job.
   if (owned !== undefined) {
-    // Read off the call rather than out of the file's text, for the reason the
-    // pin is: the fact is "this job asks check.yml for the upgrade gate", and a
-    // repo can spell those words in a comment, in a second job, or in a
-    // workflow that calls something else entirely. Both YAML spellings count —
+    // Read off the call and the steps rather than out of the file's text, for the
+    // reason the pin is: a repo can spell those words in a comment or in a job
+    // that calls something else entirely. Both YAML spellings count —
     // GitHub casts a quoted `"true"` to the boolean the input declares, so a
     // repo that wrote it that way is asking for the gate and getting it.
     // The `with:` block is undefined only when the call itself is already a problem.
-    const gate = asked.call?.["upgrade-gate"];
-    if (
-      asked.database !== "external" &&
-      asked.call !== undefined &&
-      gate !== true &&
-      gate !== "true"
-    ) {
+    const external = asked.database === "external";
+    const asking = external ? asked.databaseGates : [asked.call];
+    const proven = asking.some((each) => String(each?.["upgrade-gate"]) === "true");
+    if (asked.call !== undefined && !proven) {
+      const who = external
+        ? "a live repo that passes `database: external` to check.yml must run dev-config's db-gate in a job of its own, with"
+        : "a live repo's check.yml call must pass";
       problems.push({
         file: CI_WORKFLOW,
-        message:
-          "a live repo's check.yml call must pass `upgrade-gate: true` — from the first deploy the migration lineage is a one-way record, and that is the gate proving an upgrade reaches the schema a rebuild does",
+        message: `${who} \`upgrade-gate: true\` — from the first deploy the migration lineage is a one-way record, and that is the gate proving an upgrade reaches the schema a rebuild does`,
       });
     }
 

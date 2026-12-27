@@ -378,19 +378,19 @@ problem and the only one reported — a repo that has not said which it is gets
 graded against neither set of rules, because choosing for it is exactly what the
 field exists to prevent.
 
-| What `"live"` requires                                                    | When                                                        | Why it cannot wait                                                                                                                                              |
-| ------------------------------------------------------------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| a Sentry SDK among what the workspace ships                               | always                                                      | a failure only the user sees is one nobody fixes                                                                                                                |
-| the `check.yml` call passes `database: postgres` or `database: external`  | the repo owns a database                                    | nothing replays the schema otherwise, and the gate below has no job to run in                                                                                   |
-| the `check.yml` call passes `upgrade-gate: true`                          | the repo owns a database, and the call is not `external`    | from the first deploy the migration lineage is a one-way record — editing a migration that has already run is a silent no-op on every database that has seen it |
-| `scripts/backup.sh` exists and is executable                              | the repo owns a database, and `data-jobs-external` is empty | an undumped database is one nobody has                                                                                                                          |
-| `scripts/restore-drill.sh` exists and is executable                       | the repo owns a database, and `data-jobs-external` is empty | a backup nobody has restored is a backup nobody has                                                                                                             |
-| a timer/service pair that runs each of them                               | the repo owns a database, and `data-jobs-external` is empty | a script nothing runs on a schedule is one that ran the day it was written (below)                                                                              |
-| a test importing `@gokayo43/dev-config/request-timing/conformance`        | the repo owns a database and serves HTTP, unless waived     | an operation nobody times is one whose slow wait nobody can name (below)                                                                                        |
-| a test importing `@gokayo43/dev-config/request-timing/conformance/effect` | as the row above, and a manifest ships `effect`             | an Effect that resumes a fiber in its waker's context counts waits in the wrong record, and no other gate sees it (below)                                       |
-| `@playwright/test` among what the workspace declares                      | the repo ships a browser surface: `react-dom` or `astro`    | a page nobody opens in CI is one that breaks in front of a user                                                                                                 |
-| a spec written with `@gokayo43/dev-config/invariant-sweep`                | the repo ships a browser surface: `react-dom` or `astro`    | a spec on Playwright's own `test` passes without noticing a console error, an uncaught error or a page scrolling sideways                                       |
-| a `ci.yml` step that runs `playwright test`                               | the repo ships a browser surface: `react-dom` or `astro`    | a suite CI never runs is one that ran the day it was written                                                                                                    |
+| What `"live"` requires                                                    | When                                                         | Why it cannot wait                                                                                                                                              |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| a Sentry SDK among what the workspace ships                               | always                                                       | a failure only the user sees is one nobody fixes                                                                                                                |
+| the `check.yml` call passes `database: postgres` or `database: external`  | the repo owns a database                                     | nothing replays the schema otherwise, and the gate below has no job to run in                                                                                   |
+| the `check.yml` call passes `upgrade-gate: true`                          | the repo owns a database; under `external`, its db-gate step | from the first deploy the migration lineage is a one-way record — editing a migration that has already run is a silent no-op on every database that has seen it |
+| `scripts/backup.sh` exists and is executable                              | the repo owns a database, and `data-jobs-external` is empty  | an undumped database is one nobody has                                                                                                                          |
+| `scripts/restore-drill.sh` exists and is executable                       | the repo owns a database, and `data-jobs-external` is empty  | a backup nobody has restored is a backup nobody has                                                                                                             |
+| a timer/service pair that runs each of them                               | the repo owns a database, and `data-jobs-external` is empty  | a script nothing runs on a schedule is one that ran the day it was written (below)                                                                              |
+| a test importing `@gokayo43/dev-config/request-timing/conformance`        | the repo owns a database and serves HTTP, unless waived      | an operation nobody times is one whose slow wait nobody can name (below)                                                                                        |
+| a test importing `@gokayo43/dev-config/request-timing/conformance/effect` | as the row above, and a manifest ships `effect`              | an Effect that resumes a fiber in its waker's context counts waits in the wrong record, and no other gate sees it (below)                                       |
+| `@playwright/test` among what the workspace declares                      | the repo ships a browser surface: `react-dom` or `astro`     | a page nobody opens in CI is one that breaks in front of a user                                                                                                 |
+| a spec written with `@gokayo43/dev-config/invariant-sweep`                | the repo ships a browser surface: `react-dom` or `astro`     | a spec on Playwright's own `test` passes without noticing a console error, an uncaught error or a page scrolling sideways                                       |
+| a `ci.yml` step that runs `playwright test`                               | the repo ships a browser surface: `react-dom` or `astro`     | a suite CI never runs is one that ran the day it was written                                                                                                    |
 
 Only crash reporting is owed by every live repo. The rest is scoped to what the
 repo is: the data rules are about a database, and half this fleet is a static
@@ -403,9 +403,10 @@ waits, and a static site or a worker with no route owes nothing here. The
 upgrade gate is scoped the same way for a harder reason than symmetry: `check.yml` **refuses** `upgrade-gate: true` without
 `database: postgres`, so asking for it there would be this contract demanding
 the one configuration the shared workflow rejects. `external` is that same state
-and the only other one — the gate that input names belongs to the Postgres job,
-and a call that has replaced that job has no such gate to ask for. The wrapper
-that took the job over is what owes its consumers an upgrade gate of its own.
+and the only other one: the gate that input names belongs to the Postgres job. A
+repo that calls `check.yml` with `external` therefore runs `db-gate` in a job of
+its own workflow, and that step carries `upgrade-gate: true`. Where the call goes
+through a wrapper in another repository, the wrapper owes its consumers the gate.
 
 **When the data jobs are somebody else's, `data-jobs-external` says whose.** The
 rule above can be satisfied dishonestly, and that is what this waives. A repo
@@ -435,7 +436,8 @@ decision per repo, not an infrastructure duplicate.
 
 **`database` is three values, and only one of them means "no database gate
 anywhere".** `postgres` is `check.yml`'s own job. `external` says a workflow
-wrapping it runs the database gates in that job's place, which is what
+beside or around it runs the database gates in that job's place. A repo's own job is
+one, and the other is what
 `gokayo43/dev-config-db` — the MariaDB/MySQL extension — passes down when it
 replaces the Postgres job with its own dialect's. `none` is a repo with no
 schema. Under the boolean this replaces, a wrapper's live consumer was refused

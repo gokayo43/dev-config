@@ -93,6 +93,13 @@ that flush runs in; that one rejection is caught, and the verdict is given on
 what was collected — letting it through would replace the list the sweep spent
 the whole test building with a message about the flush.
 
+`sweepQuiet` makes the window shorter, in the config or with `test.use`: from 50
+to 500, in ms. A suite of long walks that leaves many pages the moment
+it has read them spends most of its waiting here. The price is a change that
+comes later than that after the one before it, on a page the test leaves right
+then. A suite that opens every page once and waits 500ms there, by
+`waitUntil: "networkidle"`, has looked for that already.
+
 The wait for quiet has two caps. A document that changes more often than the
 quiet window never goes quiet — an animation is one — so once it has loaded and
 its fonts have settled, the wait ends at most twice the quiet window, 1s, after

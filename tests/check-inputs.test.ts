@@ -576,7 +576,7 @@ describe("the runner a caller names, and its machine setup", () => {
    * `sleep` that only logs. The script is first held to name no program by
    * path, so the real sudo, apt-get and apparmor_parser are out of its reach.
    */
-  async function sealRun(fails: { update: number; install: number }) {
+  async function sealRun(fails: { update: number; install: number }, fetches?: "sound" | "other") {
     const scripts = [scriptOf(only(SEALS).step), scriptOf(only(WAITS).step)];
     expect(scripts.join("\n")).not.toMatch(/\/(sudo|apt-get|apparmor_parser|env|sleep|tee)\b/u);
     await using bin = await scratch();
@@ -609,6 +609,21 @@ describe("the runner a caller names, and its machine setup", () => {
     );
     await Bun.write(join(bin.root, "sleep"), '#!/bin/bash\necho "sleep $*" >> "$LOG"\n');
     await chmod(join(bin.root, "sudo"), 0o755);
+    // The package that the address serves is a word here, and the stand-in for the
+    // checksum passes the sound one alone, where the script hands it a sum to hold it to.
+    const fetching =
+      fetches === undefined
+        ? {}
+        : {
+            dpkg: "echo arm64",
+            curl: `while [ "$1" != --output ]; do shift; done; echo ${fetches} > "$2"`,
+            sha256sum:
+              'read -r sum file && [[ $sum =~ ^[0-9a-f]{64}$ ]] && read -r held < "$file" && [ "$held" = sound ]',
+          };
+    for (const [program, body] of Object.entries(fetching)) {
+      await Bun.write(join(bin.root, program), `#!/bin/bash\n${body}\n`);
+      await chmod(join(bin.root, program), 0o755);
+    }
     await chmod(join(bin.root, "sleep"), 0o755);
     let ended = { status: 0, output: "" };
     // A step runs once the one before it has ended well.
@@ -668,6 +683,26 @@ describe("the runner a caller names, and its machine setup", () => {
     expect(count(calls, "update")).toBe(0);
     expect(count(calls, "install")).toBe(1);
     expect(calls.at(-1)).toBe("apparmor_parser -r /etc/apparmor.d/bwrap");
+  });
+
+  test("a package fetched by its address is installed without apt", async () => {
+    const { status, calls } = await sealRun({ update: 0, install: 0 }, "sound");
+    expect(status).toBe(0);
+    expect(calls.map((call) => call.split(" ").slice(0, 2).join(" "))).toEqual([
+      "dpkg --install",
+      "tee /etc/apparmor.d/bwrap",
+      "apparmor_parser -r",
+    ]);
+  });
+
+  // Wrong implementation: the checksum left out, or on a line of its own, whose
+  // failure bash passes over inside an `if`. Whatever the address serves is then
+  // installed as root.
+  test("a package that is not the one named is never installed, and apt is asked", async () => {
+    const { status, calls } = await sealRun({ update: 0, install: 0 }, "other");
+    expect(status).toBe(0);
+    expect(calls.join("\n")).not.toContain("dpkg");
+    expect(count(calls, "install")).toBe(1);
   });
 
   // Wrong implementations: a retry with no bound, which spends the step's five
