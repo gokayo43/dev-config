@@ -101,6 +101,16 @@ async function ours(who, boot) {
 async function alive(who, boot) {
 	return (await ours(who, boot))?.alive === true;
 }
+/** This process, as a file names it. */
+async function thisProcess() {
+	const stat = await procStat(process.pid);
+	if (stat === null) throw new Error(`/proc/${process.pid} is not readable — this needs Linux`);
+	return {
+		pid: process.pid,
+		bootId: await bootId(),
+		startTicks: stat.startTicks
+	};
+}
 const POLL_MS = 25;
 /** How a claim's file name ends, which is how the sweep tells one from the files it may remove. */
 const CLAIM = ".claim";
@@ -251,16 +261,10 @@ var LockHeld = class extends Error {
 * test passes its own to decide when each step runs.
 */
 async function lock(path, patienceMs, between = paced) {
-	const stat = await procStat(process.pid);
-	if (stat === null) throw new Error(`/proc/${process.pid} is not readable — this needs Linux`);
-	const boot = await bootId();
+	const holder = await thisProcess();
 	const me = {
-		text: `${JSON.stringify({
-			pid: process.pid,
-			bootId: boot,
-			startTicks: stat.startTicks
-		})}\n`,
-		boot
+		text: `${JSON.stringify(holder)}\n`,
+		boot: holder.bootId
 	};
 	const held = await acquire(path, patienceMs, between, me);
 	try {

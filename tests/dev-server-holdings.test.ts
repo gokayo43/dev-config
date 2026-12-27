@@ -20,6 +20,7 @@ import {
   killBehindItsBack,
   POSTGRES,
   type Registry,
+  type Run,
   running,
   type Scratch,
   scratchRepo,
@@ -533,6 +534,36 @@ describe("the cap and the build lock", () => {
 
     expect(refused.code).toBe(1);
     expect(refused.stderr).toContain(`the default, since ${registry.machineFile} is absent`);
+  });
+
+  test("counts a boot whose `up` still waits for its container, until that `up` is gone", async () => {
+    // The wrong implementation counts a boot once its child or its container
+    // exists: every `up` that counts while another is in `docker run` starts
+    // too. The other wrong one counts the record a killed `up` left behind, and
+    // no `up` of the user starts again until somebody removes it by hand.
+    await using registry = await testRegistry();
+    await registry.machine({ maxBoots: 1, leaseMinutes: 60 });
+    await using slow = await scratchRepo({ files: withDatabase(), registry });
+    await using next = await scratchRepo({ files: WITHOUT_DATABASE, registry });
+    await using stuck = await standIn('[ "$1" != run ] || { touch waiting; exec sleep 60; }\n');
+    const refusals: Run[] = [];
+    const listed: Run[] = [];
+
+    await slow.devServerKilledWhen(
+      slow.root,
+      async () => {
+        if (!existsSync(join(stuck.folder, "waiting"))) return false;
+        refusals.push(await next.devServer(next.root, "up"));
+        listed.push(await next.devServer(next.root, "status"));
+        return true;
+      },
+      { PATH: stuck.PATH },
+    );
+
+    expect(refusals.map((run) => run.code)).toEqual([1]);
+    expect(refusals[0]?.stderr).toContain(`  ${slow.root}  up `);
+    expect(listed[0]?.stdout).toContain("  starting  ");
+    expect((await next.devServer(next.root, "up")).code).toBe(0);
   });
 
   test("`up`s racing in several repositories never pass the cap or run two prepares at once", async () => {

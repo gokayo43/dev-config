@@ -145,6 +145,7 @@ describe("the derivation", () => {
 });
 
 describe("a record read back", () => {
+  const CHILD = { pid: 2, bootId: "b", startTicks: 1 };
   const RECORD: Boot = {
     format: 1,
     worktree: "/w/one",
@@ -152,13 +153,14 @@ describe("a record read back", () => {
     port: PORT_FLOOR,
     startedAt: "2026-01-01T00:00:00.000Z",
     database: false,
-    child: { pid: 2, bootId: "b", startTicks: 1 },
+    child: CHILD,
   };
 
   test("is a boot, with a child or without one, at the first port and at the last", () => {
     for (const boot of [
       RECORD,
       { ...RECORD, child: null },
+      { ...RECORD, child: null, starting: CHILD },
       { ...RECORD, port: PORT_CEILING - 1 },
     ]) {
       expect(recordFrom(boot)).toEqual({ kind: "boot", boot });
@@ -169,10 +171,10 @@ describe("a record read back", () => {
   // `1` is every process the user may signal. Kills a decoder that only asks
   // "is it a number", and one that takes a port this tool never derives.
   test.each([
-    ["a child that is the caller's own group", { child: { ...RECORD.child, pid: 0 } }],
-    ["a child that is every process", { child: { ...RECORD.child, pid: 1 } }],
-    ["a negative pid", { child: { ...RECORD.child, pid: -1 } }],
-    ["a pid that is no whole number", { child: { ...RECORD.child, pid: 1.5 } }],
+    ["a child that is the caller's own group", { child: { ...CHILD, pid: 0 } }],
+    ["a child that is every process", { child: { ...CHILD, pid: 1 } }],
+    ["a negative pid", { child: { ...CHILD, pid: -1 } }],
+    ["a pid that is no whole number", { child: { ...CHILD, pid: 1.5 } }],
     ["a port below the range", { port: PORT_FLOOR - 1 }],
     ["a port past the range", { port: PORT_CEILING }],
     ["a database that is no yes or no", { database: "yes" }],

@@ -39,7 +39,6 @@ import {
   DOTENV_FILES,
   FAILURE_LINES,
   freePort,
-  type Holding,
   type Identity,
   inBlock,
   leaseExpired,
@@ -58,14 +57,16 @@ import {
   type Container,
   containerOf,
   labelledWorktrees,
+  type Held,
+  holdings,
   ownContainer,
+  processOf,
   removeContainer,
   retire,
   startDatabase,
 } from "./dev-server-holdings.ts";
 import {
   buildLock,
-  type Entry,
   ensureRegistry,
   entries,
   filesOf,
@@ -81,7 +82,7 @@ import {
   writeRecord,
 } from "./dev-server-registry.ts";
 import { DockerUnreachable } from "./docker.ts";
-import { alive, bootId, type Holder, lock, LockHeld, procStat } from "./file-lock.ts";
+import { alive, bootId, type Holder, lock, LockHeld, procStat, thisProcess } from "./file-lock.ts";
 
 /** How long `up` waits for the database and then the first HTTP response, and the variable that shortens it. */
 const READY_TIMEOUT_MS = 120_000;
@@ -337,32 +338,6 @@ function ago(ms: number): string {
     : `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, "0")}m`;
 }
 
-/** A record that counts toward the cap: this release's boot, or another release's record. */
-type Held = Holding & { readonly entry: Entry & { readonly kind: "boot" | "other release" } };
-
-/**
- * The records of other worktrees that hold something, which is what the cap
- * counts: a boot whose child is alive or whose worktree's container exists, and
- * every record of another release, whose holdings this release cannot read. A
- * record that only keeps a port holds nothing.
- */
-async function holdings(registry: string, worktree: string, id: string): Promise<Held[]> {
-  const held = await Promise.all(
-    (await entries(registry)).map(async (entry): Promise<Held | null> => {
-      if (entry.kind === "junk") return null;
-      if (entry.kind === "other release")
-        return { entry, lastUse: entry.lastUse, stoppable: false };
-      const { boot } = entry;
-      if (boot.worktree === worktree) return null;
-      const holds =
-        (boot.child !== null && (await alive(boot.child, id))) ||
-        (boot.database && (await containerOf(registry, boot.worktree)).kind === "ours");
-      return holds ? { entry, lastUse: entry.lastUse, stoppable: true } : null;
-    }),
-  );
-  return held.filter((each) => each !== null);
-}
-
 /**
  * Makes room for this worktree's boot under the cap, or refuses. Holds the
  * registry lock, so two `up`s anywhere on the machine count one after the other.
@@ -497,7 +472,10 @@ async function up(here: Identity, registry: string): Promise<void> {
   await retire(files, existing, stale, id);
   // What is left of an earlier boot is its port claim alone: a refusal below
   // keeps it, and the next `up` here comes back to the same port.
-  if (existing !== null) await writeRecord(files, { ...existing, database: false, child: null });
+  if (existing !== null) {
+    const { starting: _gone, ...left } = existing;
+    await writeRecord(files, { ...left, database: false, child: null });
+  }
   const base = basePort(packageName, here);
   const port =
     existing !== null && inBlock(base, existing.port)
@@ -513,7 +491,7 @@ async function up(here: Identity, registry: string): Promise<void> {
     child: null,
   };
   const from = await admit(registry, here.worktree, limits, id, async () => {
-    await writeRecord(files, boot);
+    await writeRecord(files, { ...boot, starting: await thisProcess() });
     return await startLog(files.log, `\n=== dev-server up ${boot.startedAt} on port ${port} ===\n`);
   });
   try {
@@ -581,8 +559,8 @@ async function up(here: Identity, registry: string): Promise<void> {
 
 /**
  * Counts this boot in under the registry lock: makes room or refuses, then
- * runs `claim`, which writes the record, so two `up`s anywhere on the machine
- * cannot both count the same boots and both start.
+ * runs `claim`, which writes the record with this `up` in it, so the next `up`
+ * anywhere on the machine counts this boot before anything of it runs.
  */
 async function admit<T>(
   registry: string,
@@ -675,7 +653,7 @@ async function containerColumn(registry: string, boot: Boot): Promise<string> {
 
 async function row(registry: string, boot: Boot, lastUse: number, id: string): Promise<Row> {
   const [processState, http, container] = await Promise.all([
-    boot.child === null ? "none" : alive(boot.child, id).then((is) => (is ? "alive" : "dead")),
+    processOf(boot, id),
     answers(LOOPBACK, boot.port).then((is) => (is ? "answering" : "silent")),
     containerColumn(registry, boot),
   ]);
