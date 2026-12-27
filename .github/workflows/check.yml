@@ -682,7 +682,7 @@ jobs:
       # The declarative gates read the tree as committed, so they run before the
       # install: a repo that has drifted out of the contract says so in seconds
       # rather than after a full dependency resolution.
-      - uses: gokayo43/dev-config/.github/actions/repo-contract@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
+      - uses: gokayo43/dev-config/.github/actions/repo-contract@2e442f0097bc4bc3b7e740be88d4ccf6480806ce # v0.111.0
         with:
           database: ${{ inputs.database }}
           exemptions: ${{ inputs.contract-exemptions }}
