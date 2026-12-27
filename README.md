@@ -2050,7 +2050,8 @@ its own, so an agent's forgotten boot never fails a CI run.
 
 A record holds `format: 1`, the worktree, the branch, the port, when the boot
 started, whether the recipe names a database, and the child by pid, boot id and
-start tick once it has been spawned. The container is not in it: it is found by
+start tick once it has been spawned. Until then it names the `up` that is
+starting it in the same way. The container is not in it: it is found by
 its name and proven by its labels. The record is written whole and moved into
 place, and `up` writes it before each thing it starts: whether there is a
 database before the container, the child before the child does anything. The
@@ -2101,7 +2102,7 @@ taken under a lock across the whole registry, so `up`s racing in several
 repositories cannot all count the same boots and all start.
 
 **A record counts toward the cap only while it holds something**: its child is
-alive, or its worktree's container exists. A record that keeps only a port,
+alive, the `up` that is starting it is, or its worktree's container exists. A record that keeps only a port,
 because its boot died or a refused `up` kept the claim, does not count. Another
 release's record always counts, since this release cannot read what it holds.
 
@@ -2694,7 +2695,7 @@ one commit. `check.yml` checks a pull request out with `fetch-depth: 2`, which i
 GitHub's merge of it with both its parents, and
 [`change-history`](.github/actions/change-history/action.yml) fetches the rest:
 every commit, and the files of those the pull request brings. A repo with 732 MB
-of history fetches 40 MB that way (nfp-elysia, December 2026). Elsewhere, and on
+of history fetches 40 MB that way (a consumer, December 2026). Elsewhere, and on
 the fleet's own runners, whose checkouts are reused, it sets `fetch-depth: 0`.
 A runner the caller names therefore starts each job without an earlier checkout.
 Since the checkout belongs to the caller and the scan does not, the action asks

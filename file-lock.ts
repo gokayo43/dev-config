@@ -153,6 +153,13 @@ export async function alive(who: Holder, boot: string): Promise<boolean> {
   return (await ours(who, boot))?.alive === true;
 }
 
+/** This process, as a file names it. */
+export async function thisProcess(): Promise<Holder> {
+  const stat = await procStat(process.pid);
+  if (stat === null) throw new Error(`/proc/${process.pid} is not readable — this needs Linux`);
+  return { pid: process.pid, bootId: await bootId(), startTicks: stat.startTicks };
+}
+
 const POLL_MS = 25;
 
 /**
@@ -358,11 +365,8 @@ export async function lock(
   patienceMs: number,
   between: Between = paced,
 ): Promise<AsyncDisposable> {
-  const stat = await procStat(process.pid);
-  if (stat === null) throw new Error(`/proc/${process.pid} is not readable — this needs Linux`);
-  const boot = await bootId();
-  const text = `${JSON.stringify({ pid: process.pid, bootId: boot, startTicks: stat.startTicks })}\n`;
-  const me = { text, boot };
+  const holder = await thisProcess();
+  const me = { text: `${JSON.stringify(holder)}\n`, boot: holder.bootId };
   const held = await acquire(path, patienceMs, between, me);
   try {
     await sweep(path, patienceMs, between, me);

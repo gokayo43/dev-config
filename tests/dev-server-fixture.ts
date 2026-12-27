@@ -289,7 +289,11 @@ export interface Scratch extends AsyncDisposable {
    */
   devServerUnreaped(cwd: string, ...args: readonly string[]): Promise<Run & AsyncDisposable>;
   /** `up` run in its own process group, which is killed outright the moment `when` holds. */
-  devServerKilledWhen(cwd: string, when: () => Promise<boolean>): Promise<void>;
+  devServerKilledWhen(
+    cwd: string,
+    when: () => Promise<boolean>,
+    extra?: Readonly<Record<string, string>>,
+  ): Promise<void>;
   /** The checkout a branch's worktree is. */
   path(branch: Branch): string;
   /** Where a branch's record, log, lock and values live, as the CLI's own store names them. */
@@ -533,13 +537,17 @@ export async function scratchRepo(shape: Shape): Promise<Scratch> {
         },
       };
     },
-    async devServerKilledWhen(cwd: string, when: () => Promise<boolean>): Promise<void> {
+    async devServerKilledWhen(
+      cwd: string,
+      when: () => Promise<boolean>,
+      extra: Readonly<Record<string, string>> = {},
+    ): Promise<void> {
       // `setsid` makes the command the leader of a group of its own, so one
       // signal reaches `bun run` and the CLI under it, and nothing the CLI put
       // in a session of its own.
       const proc = Bun.spawn(["setsid", process.execPath, "run", "dev-server", "up"], {
         cwd,
-        env: environment,
+        env: { ...environment, ...extra },
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",

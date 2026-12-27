@@ -102,6 +102,12 @@ export interface Boot {
   readonly database: boolean;
   /** The child once it has been spawned. A boot whose `up` is still before that step has none. */
   readonly child: Holder | null;
+  /**
+   * The `up` that has been let in under the cap and has no child yet, and only
+   * then. It holds the boot's place: until the container or the child exists,
+   * nothing else of the boot can be counted.
+   */
+  readonly starting?: Holder;
 }
 
 /** What one machine allows one user, from `/etc/dev-server.json`. */
@@ -520,7 +526,8 @@ function isBoot(value: unknown): value is Boot {
     "database" in value &&
     typeof value.database === "boolean" &&
     "child" in value &&
-    (value.child === null || isHolder(value.child))
+    (value.child === null || isHolder(value.child)) &&
+    (!("starting" in value) || isHolder(value.starting))
   );
 }
 
