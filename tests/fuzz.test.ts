@@ -705,7 +705,7 @@ describe("every class the tables declare", () => {
 
 describe("the run's two dials", () => {
   test("the nightly gets the long budget and every other run the short one", () => {
-    expect(budgetFor("false")).toBe(15_000);
+    expect(budgetFor("false")).toBe(5_000);
     expect(budgetFor("true")).toBe(600_000);
   });
 

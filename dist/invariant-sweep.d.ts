@@ -54,7 +54,7 @@
  * has the switch under "Recording a video".
  */
 import { PlaywrightTestArgs, PlaywrightTestOptions, PlaywrightWorkerArgs, PlaywrightWorkerOptions, TestType } from "@playwright/test";
-/** The option a repo sets, declared so `test.use({ sweepAllowlist })` type-checks. */
+/** The options a repo sets, declared so `test.use({ sweepAllowlist })` type-checks. */
 export interface InvariantSweep {
   /**
    * Violations this run tolerates, keyed on the URL each came from: the
@@ -65,6 +65,13 @@ export interface InvariantSweep {
    * page name is meant. The value is why, which is the half a reviewer reads.
    */
   sweepAllowlist: Record<string, string>;
+  /**
+   * How long a document has to go unchanged before it is let go, in ms: 500
+   * unless said, and no more. A walk of many pages waits this out at each one it
+   * leaves early. What a shorter wait gives up is a change that comes later than
+   * this after the one before it, on a page the test leaves at that moment.
+   */
+  sweepQuiet: number;
 }
 /**
  * Playwright's `test`, with the browser context replaced by one that watches

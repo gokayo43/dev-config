@@ -173,7 +173,7 @@ this week's run.
 
 ## The budget
 
-Fifteen seconds on every run, ten minutes under `nightly`, as wall clock rather
+Five seconds on every run, ten minutes under `nightly`, as wall clock rather
 than a request count: a count is a different amount of work on every app and on
 every runner, and what this step must not do is decide how long a job takes.
 

@@ -139,9 +139,9 @@ const UNPROMPTED = [
 const LAID_OUT = ["emulateMedia"];
 /**
 * How long a document has to go unchanged before it has nothing further to
-* report, in ms. Playwright calls a page idle after 500ms with no network
-* activity, which is the same judgement about the same kind of page; this
-* applies it to the DOM.
+* report, in ms, unless `sweepQuiet` says another. Playwright calls a page idle
+* after 500ms with no network activity, which is the same judgement about the
+* same kind of page; this applies it to the DOM.
 */
 const QUIET = 500;
 /**
@@ -220,7 +220,7 @@ const DRAIN = `window.${DRAINER}()`;
 *
 * Three ways to have nothing further to report, and a document reaches whichever
 * comes first. It has **gone quiet**: armed — loaded, with its fonts swapped in,
-* the last two reflows anything schedules for it — and `QUIET` since the last of
+* the last two reflows anything schedules for it — and `quiet` ms since the last of
 * the four moments. It has been **changing without pause** since it armed for
 * twice that, which is an animation: it is measured on every one of those
 * changes, so waiting for a gap that will not come buys nothing. Or it **never
@@ -250,7 +250,7 @@ const DRAIN = `window.${DRAINER}()`;
 * The reporter is read once, here, so a page that later replaces the global
 * does not replace where its reports go.
 */
-const WATCH = `(() => {
+const watch = (quiet) => `(() => {
   if (window.top !== window) return;
   // A <noscript> parses its content as text only where scripting is enabled
   // for the document. Where it is not, a document sandboxed without scripts,
@@ -315,7 +315,7 @@ const WATCH = `(() => {
   Promise.all([fonts, loaded]).then(() => { armed = now(); soon(); });
   const until = () => armed === 0
     ? started + ${CAP}
-    : Math.min(Math.max(changed, armed) + ${QUIET}, armed + ${QUIET * 2});
+    : Math.min(Math.max(changed, armed) + ${quiet}, armed + ${quiet * 2});
   const named = (source) => {
     const node = source.node && source.node.nodeType !== Node.ELEMENT_NODE
       ? source.node.parentElement
@@ -400,7 +400,7 @@ const WATCH = `(() => {
       const left = until() - now();
       // Capped, so that a document arming mid-wait is noticed rather than slept
       // through: once armed, the deadline is never further off than this.
-      if (left > 0) return void later(wait, Math.min(left, ${QUIET}));
+      if (left > 0) return void later(wait, Math.min(left, ${quiet}));
       flush();
       nextFrame(() => nextFrame(done));
     };
@@ -450,6 +450,11 @@ function isMoment(said) {
 	if (typeof said !== "object" || said === null) return false;
 	if (!("what" in said && "opened" in said && "at" in said && "acts" in said)) return false;
 	return typeof said.what === "string" && typeof said.opened === "number" && typeof said.at === "number" && Array.isArray(said.acts) && said.acts.every(isSpan);
+}
+/** `sweepQuiet` as a config wrote it. Anything that is no such wait would end each at once, or never. */
+function quietFor(asked) {
+	if (asked > 0 && asked <= QUIET) return asked;
+	throw new Error(`sweepQuiet is ${asked}, and it takes the ms of a wait: above 0 and at most ${QUIET}`);
 }
 /**
 * The characters a terminal reads as instructions rather than as text: C0 and
@@ -597,11 +602,12 @@ let wrapped;
 */
 const test = test$1.extend({
 	sweepAllowlist: [{}, { option: true }],
+	sweepQuiet: [QUIET, { option: true }],
 	video: [async ({ video }, provide) => await provide(recorded(video)), {
 		scope: "worker",
 		box: true
 	}],
-	context: async ({ browser, context, javaScriptEnabled, sweepAllowlist }, provide) => {
+	context: async ({ browser, context, javaScriptEnabled, sweepAllowlist, sweepQuiet }, provide) => {
 		wrapped ??= wrapOnce(browser);
 		await wrapped;
 		const tolerated = tolerates(sweepAllowlist);
@@ -671,7 +677,7 @@ const test = test$1.extend({
 			});
 			else record(violation);
 		});
-		await context.addInitScript(WATCH);
+		await context.addInitScript(watch(quietFor(sweepQuiet)));
 		context.on("page", adopt);
 		for (const open of context.pages()) adopt(open);
 		await provide(context);

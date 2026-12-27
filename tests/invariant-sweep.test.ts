@@ -396,6 +396,14 @@ const ONCE: readonly Case[] = [
     breaks: ["layout-shift", "/late-shift"],
     unsteady: "it lands while the drain waits",
   },
+  // Wrong implementation: a wait of nothing taken as asked, which leaves every
+  // page before it has reported and passes a suite of broken ones.
+  {
+    title: "a wait of nothing is refused",
+    body: BODY.lateShift,
+    use: { sweepQuiet: 0 },
+    breaks: ["sweepQuiet is 0"],
+  },
   // Left by a click, so nothing drains the page: what it saw has to have
   // crossed as it happened. A sweep that read the page's shifts once, at the
   // end, reads the clean page this spec ends on.

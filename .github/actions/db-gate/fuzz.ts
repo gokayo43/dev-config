@@ -45,15 +45,16 @@ import { key, waivedBy } from "./route-table.ts";
  * What every run gets, and what a nightly gets, as wall clock rather than a
  * request count: a request count is a different amount of work on every app and
  * on every runner, and what this step must not do is decide how long a job
- * takes. Fifteen seconds disappear into a job that has already replayed a schema and
- * booted an app; ten minutes is what the nightly has, and is the difference
- * between brushing each route and searching it.
+ * takes. Five seconds are paid for and waited out by every landing, and each run
+ * draws other requests, so the runs of a week search further together than one
+ * long one; ten minutes is what the nightly has, and is the difference between
+ * brushing each route and searching it.
  *
  * There is no input for either: an app the database job can boot is an app
  * that answers, and a repo cannot be in the position of having this available
  * and switched off.
  */
-const SHORT_BUDGET_MS = 15_000;
+const SHORT_BUDGET_MS = 5_000;
 const LONG_BUDGET_MS = 600_000;
 
 /**
