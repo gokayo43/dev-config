@@ -75,8 +75,9 @@ const conclude = (refused: readonly Finding[], over: string): void =>
 async function run(): Promise<void> {
   const words = asked(process.argv.slice(2));
   if ("kind" in words) {
-    const { refused, unjudged, spare, held, fresh } = timed(process.cwd(), words);
+    const { refused, unjudged, near, spare, held, fresh } = timed(process.cwd(), words);
     report(refused.map(problemOf));
+    for (const each of near) notice(`test-kinds: near its limit: ${each}`);
     for (const each of spare) notice(`test-kinds: ${each}`);
     if (unjudged.length > 0) throw new Unable(unjudged.join("; "));
     conclude(refused, `the times of ${held} of ${plural(fresh, `new ${words.kind} test`)}`);

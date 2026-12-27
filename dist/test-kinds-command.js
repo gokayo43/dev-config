@@ -368,6 +368,8 @@ const LIMITS = {
 	browser: 10,
 	check: 10
 };
+/** A file is refused from this many times its limit: under it, a busy machine alone can take a file over. */
+const REFUSED_FROM = 1.2;
 /**
 * A file over its limit runs once more, by `alone`, which says how long that
 * took or why it cannot say. The shorter time counts, since the first run may
@@ -378,6 +380,7 @@ function judgeTimes({ kind, files, times, all }, slower, alone) {
 	const limits = new Map(slower.map(({ file, seconds }) => [file, seconds]));
 	const refused = [];
 	const unjudged = [];
+	const near = [];
 	const spare = [];
 	for (const file of files) {
 		const first = times.get(file);
@@ -393,12 +396,14 @@ function judgeTimes({ kind, files, times, all }, slower, alone) {
 		}
 		const again = run?.seconds;
 		const seconds = Math.min(first, again ?? first);
-		if (seconds > limit) refused.push(late(file, kind, limit, first, again));
+		if (seconds >= limit * REFUSED_FROM) refused.push(late(file, kind, limit, first, again));
+		else if (seconds > limit) near.push(`${file} took ${seconds} seconds, and this ${kind} test has ${limit}`);
 		else if (limits.has(file) && seconds <= usual) spare.push(`${file} took ${seconds} seconds, under the ${usual} of every ${kind} test: \`slower\` in ${SETTINGS} need not name it`);
 	}
 	return {
 		refused,
 		unjudged,
+		near,
 		spare
 	};
 }
@@ -549,8 +554,9 @@ const conclude = (refused, over) => notice(`test-kinds ${refused.length === 0 ? 
 async function run() {
 	const words = asked(process.argv.slice(2));
 	if ("kind" in words) {
-		const { refused, unjudged, spare, held, fresh } = timed(process.cwd(), words);
+		const { refused, unjudged, near, spare, held, fresh } = timed(process.cwd(), words);
 		report(refused.map(problemOf));
+		for (const each of near) notice(`test-kinds: near its limit: ${each}`);
 		for (const each of spare) notice(`test-kinds: ${each}`);
 		if (unjudged.length > 0) throw new Unable(unjudged.join("; "));
 		conclude(refused, `the times of ${held} of ${plural(fresh, `new ${words.kind} test`)}`);

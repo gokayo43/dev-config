@@ -48,7 +48,7 @@ async function judged(report: string | readonly string[], asked: Asked = {}) {
   return { ...rest, refused: refused.map(({ rule, file, why }) => `${rule} ${file}: ${why}`) };
 }
 
-const NOTHING = { refused: [], unjudged: [], spare: [] };
+const NOTHING = { refused: [], unjudged: [], near: [], spare: [] };
 
 describe("a new test file is held to the time of its kind", () => {
   test("one within it passes, and an old one is not judged", async () => {
@@ -59,7 +59,7 @@ describe("a new test file is held to the time of its kind", () => {
     expect(await judged(report)).toEqual({ ...NOTHING, held: 1, fresh: 2 });
   });
 
-  test("one over it is refused, and without a command its one time stands", async () => {
+  test("one a fifth over it is refused, and without a command its one time stands", async () => {
     const { refused } = await judged(reportOf([["tests/price.test.ts", 1.2]]));
     expect(refused).toEqual([
       "time tests/price.test.ts: it took 1.2 seconds, what it loads and sets up included, and this rule test has 1",
@@ -72,8 +72,13 @@ describe("a new test file is held to the time of its kind", () => {
     ["check", "tests/deploy.check.test.ts", 10],
   ] as const)("a %s test has a time of its own", async (kind, file, limit) => {
     const at = (seconds: number) => reportOf([[file, seconds]]);
-    expect((await judged(at(limit), { kind })).refused).toEqual([]);
-    expect((await judged(at(limit + 0.1), { kind })).refused).toEqual([
+    expect(await judged(at(limit), { kind })).toMatchObject(NOTHING);
+    expect(await judged(at(limit + 0.1), { kind })).toMatchObject({
+      refused: [],
+      near: [`${file} took ${limit + 0.1} seconds, and this ${kind} test has ${limit}`],
+    });
+    expect(await judged(at(limit * 1.2 - 0.1), { kind })).toMatchObject({ refused: [] });
+    expect((await judged(at(limit * 1.2), { kind })).refused).toEqual([
       containing(`this ${kind} test has ${limit}`),
     ]);
   });
@@ -94,7 +99,7 @@ describe("a new test file is held to the time of its kind", () => {
   test("a file may have a limit of its own, and one that does not need it is told", async () => {
     const at = async (seconds: number) => await judged(reportOf([["tests/year.test.ts", seconds]]));
     expect(await at(7.9)).toMatchObject(NOTHING);
-    expect((await at(8.1)).refused).toHaveLength(1);
+    expect((await at(9.6)).refused).toHaveLength(1);
     expect(await at(0.4)).toMatchObject({
       refused: [],
       spare: [expect.stringContaining("tests/year.test.ts took 0.4 seconds")],
@@ -108,6 +113,14 @@ describe("a file over its limit runs once more by itself", () => {
   test("and passes when it only waited for what ran beside it", async () => {
     const command = saying([["tests/price.test.ts", 0.3]]);
     expect(await judged(late, { command })).toMatchObject(NOTHING);
+  });
+
+  test("and is told, not refused, when it is less than a fifth over by itself", async () => {
+    const command = saying([["tests/price.test.ts", 1.04]]);
+    expect(await judged(late, { command })).toMatchObject({
+      refused: [],
+      near: ["tests/price.test.ts took 1.04 seconds, and this rule test has 1"],
+    });
   });
 
   test("and is refused with both times when it is slow by itself", async () => {
@@ -159,8 +172,8 @@ describe("a report that says no times is no pass", () => {
   });
 });
 
-/** The most seconds `tests/slow.test.ts` may take below. */
-const LIMIT = 0.75;
+/** The most seconds `tests/slow.test.ts` may take below: a fifth more is still under the 0.8 it takes. */
+const LIMIT = 0.65;
 
 /** Ends no sooner than `ms`, at the top of a file, so loading it is what takes the time. */
 const waits = (ms: number): string => `await new Promise((done) => setTimeout(done, ${ms}));\n`;

@@ -129,7 +129,7 @@ it with 2.
 | `page`     | in every kind, a new test file that loads `jsdom`, `happy-dom` or a package under `@happy-dom/`, or asks for one by Vitest's `@vitest-environment` comment                                                             |
 | `old`      | a test file that the base's `old` did not name: one a new pattern brings in, a new one written there, and a new-made test moved there                                                                                  |
 | `walks`    | a test file that was no walk at the base: one a new pattern brings in, and one moved in among the walks                                                                                                                |
-| `time`     | a new test file that takes longer than its kind may, or than `slower` gives it; and with `--all` one that no report holds                                                                                              |
+| `time`     | a new test file that takes a fifth longer than its kind may, or than `slower` gives it; and with `--all` one that no report holds                                                                                      |
 | `settings` | a pattern in `walks` or `old`, a `file` in `never` or an `except` that matches nothing, a `package` that no `package.json` names and that is no module of the runtime's, and a `slower` for a file that is no new test |
 
 **Time** counts what a file sets up, loads and runs together, for the whole file.
@@ -149,6 +149,10 @@ A file over its limit runs once more by itself, with the command after `--`, whe
 time counts, since beside others a file waits for the processor, and in a process
 files share the first one pays for what all of them load. Without a command the
 one time stands.
+
+A file is refused from a fifth over its limit. One between the two passes, and the
+run names it in a notice, `near its limit: <file> took 1.04 seconds, and this rule
+test has 1`, for whoever makes such files faster.
 
 `reach` counts what is there as the program runs, `import()` and `require` with
 it, through aliases and files that hand names on. A type is erased, and counts
