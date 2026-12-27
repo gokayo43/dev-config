@@ -16,30 +16,26 @@ GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$INPUT_GI
 echo "::add-mask::${GIT_CONFIG_VALUE_0##* }"
 export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 
-# A repository of its own, whose objects the checkout reads beside its own. A
-# checkout that fetched without files itself would ask its remote, in every later
-# step and without a token, for whatever it does not find.
-beside=$(git rev-parse --absolute-git-dir)/change-history
-git init --quiet --bare "$beside"
 # Neither fetch starts git's maintenance, which goes on in the background with
 # this environment after the step has ended.
-fetch() {
-  git -C "$beside" fetch --quiet --no-tags --no-auto-maintenance --no-write-fetch-head "$@"
-}
-origin=$(git remote get-url origin)
-git -C "$beside" remote add origin "$origin"
+fetch=(fetch --quiet --no-tags --no-auto-maintenance --no-write-fetch-head)
 
-# Every commit, so that a merge base and a range are what the full history makes them.
-fetch --filter=tree:0 origin "$GITHUB_SHA"
-printf '%s\n' "$beside/objects" >> "$(git rev-parse --git-path objects/info/alternates)"
-rm "$(git rev-parse --git-path shallow)"
+# Every commit, so that a merge base and a range are what the full history makes
+# them. In a repository of its own, whose objects the checkout reads beside its
+# own from the end of this step: a checkout that fetched without files itself
+# would ask its remote, in every later step and without a token, for whatever it
+# does not find.
+commits=$(git rev-parse --absolute-git-dir)/change-history
+git init --quiet --bare "$commits"
+git -C "$commits" remote add origin "$(git remote get-url origin)"
+git -C "$commits" "${fetch[@]}" --filter=tree:0 origin "$GITHUB_SHA"
 
 # What git's own merge of these starts from, which the scan makes again to see
 # what a person changed in it. Of several bases git merges those first, the last
 # with the one before it, and so on.
 bases() {
   local found at
-  mapfile -t found < <(git merge-base --all "$@")
+  mapfile -t found < <(git -C "$commits" merge-base --all "$@")
   ((${#found[@]})) || return 0
   printf '%s\n' "${found[@]}"
   for ((at = 0; at < ${#found[@]} - 1; at++)); do
@@ -47,18 +43,22 @@ bases() {
   done
 }
 read_by_the_scan() {
-  git rev-list --parents HEAD^1..HEAD | tr ' ' '\n'
-  git rev-list --parents --min-parents=2 --max-parents=2 HEAD^1..HEAD \
+  local brought=$GITHUB_SHA^1..$GITHUB_SHA
+  git -C "$commits" rev-list --parents "$brought" | tr ' ' '\n'
+  git -C "$commits" rev-list --parents --min-parents=2 --max-parents=2 "$brought" \
     | while read -r _ ours theirs; do bases "$ours" "$theirs"; done
 }
 
-# Asked for by their root trees: a commit that is here already is not fetched
-# again, whether or not its files are. The repository has no ref, so git names no
-# commit to the server that it has, for which the server would leave the files
-# out. The fetch above also set its filter for every later one of this remote.
+# Fetched into the checkout while it is still shallow. It then tells the server of
+# the merge and its two parents, which it has with every file, and of nothing
+# before them, so the server sends only the files that those do not have. Asked
+# for by their root trees, since the checkout does not have the commits.
 read_by_the_scan | sort -u \
-  | git log --no-walk --stdin --format=%T | sort -u \
-  | fetch --no-filter --stdin origin
+  | git -C "$commits" log --no-walk --stdin --format=%T | sort -u \
+  | git "${fetch[@]}" --negotiation-tip=HEAD --stdin origin
+
+printf '%s\n' "$commits/objects" >> "$(git rev-parse --git-path objects/info/alternates)"
+rm "$(git rev-parse --git-path shallow)"
 
 # The base branch as the merge has it. It may have moved since, to a commit
 # whose files are not here.

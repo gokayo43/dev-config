@@ -4,8 +4,9 @@ description: >-
   of those it brings and of what each of them is compared with. The rest of the
   history arrives without files, so a repository whose history is large does not
   fetch it to read a few commits. The caller checks out with fetch-depth: 2
-  first, and runs this on a pull request only, on a machine that goes with the
-  job: a later checkout in the same folder would take the files for fetched.
+  and every file first, not sparsely, and runs this on a pull request only, on a
+  machine that goes with the job: a later checkout in the same folder would take
+  the files for fetched.
 
 inputs:
   github-token:

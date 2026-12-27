@@ -21,6 +21,13 @@ fail() {
   exit 2
 }
 
+# A shallow clone lacks commits a key can stand in, and reads as one that has none.
+case ${1-} in
+  --history | --since)
+    [ "$(git rev-parse --is-shallow-repository)" = false ] \
+      || fail "this is no whole history: check out with fetch-depth: 0, or run change-history after it"
+    ;;
+esac
 case ${1-} in
   '') option=--staged && set -- diff --staged ;;
   # gitleaks leaves out by itself a file that took the place of a symlink. By
@@ -88,9 +95,19 @@ exit "$status"
 GIT
 chmod +x "$SECRET_SCAN/git"
 
-said=$(held -c alias.secret-scan="!PATH=\"\$SECRET_SCAN:\$PATH\" gitleaks git $option --redact --no-banner --no-color ." secret-scan 2>&1)
+said=$(held -c alias.secret-scan="!PATH=\"\$SECRET_SCAN:\$PATH\" gitleaks git $option --verbose --redact --no-banner --no-color ." secret-scan 2>&1)
 status=$?
-printf '%s\n' "$said" >&2
+# Of a find, its kind and place: the code around it can hold more than --redact
+# takes out. Its Fingerprint goes without the commit, since a machine that is
+# handed a branch as one new commit knows none of the branch's own.
+case $said in
+  *'RuleID:'*)
+    printf '%s\n' "$said" \
+      | sed -nE -e 's/^Fingerprint: ([0-9a-f]{40}:)?/Fingerprint: /p' -e '/^((RuleID|File|Line):|[0-9:]+[AP]M )/p' >&2
+    echo "secret-scan: a real key is replaced where it was issued first, since taking it out of the code does not take it back. A made-up one is let through by the comment gitleaks:allow at the end of its line, in the commit that brings the line, or by its Fingerprint as a line of .gitleaksignore" >&2
+    ;;
+  *) printf '%s\n' "$said" >&2 ;;
+esac
 error=$(printf '%s\n' "$said" | sed -n 's/^[0-9:]*[AP]M ERR //p' | head -n 1)
 [ -z "$error" ] || fail "$error"
 [ "$status" -eq 0 ] || exit "$status"

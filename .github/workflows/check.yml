@@ -403,7 +403,7 @@ jobs:
       # this repository: what follows runs the repo's own dependencies. A gate that
       # meets a shallow clone, or a base ref it lacks, refuses.
       - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
-        uses: gokayo43/dev-config/.github/actions/change-history@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
+        uses: gokayo43/dev-config/.github/actions/change-history@3625a627733003bcc51c1ef81fa530dbe84b1048 # v0.107.0
 
       # Every input named below is aimed at a step of something the caller may
       # not have asked to run, so passing one is a request that would otherwise
@@ -653,7 +653,7 @@ jobs:
           # Not `setup || …`, under which bash forgets the -e inside it.
           { set +e; setup; echo "$?" > "$RUNNER_TEMP/seal.status"; } > "$RUNNER_TEMP/seal.log" 2>&1 &
 
-      - uses: gokayo43/dev-config/.github/actions/secret-scan@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
+      - uses: gokayo43/dev-config/.github/actions/secret-scan@3625a627733003bcc51c1ef81fa530dbe84b1048 # v0.107.0
 
       # Without setup-bun's cache, here and in the database job. A run on a pull request
       # finds the copies its own branch or main saved, so a repository that runs nothing
@@ -849,7 +849,7 @@ jobs:
           persist-credentials: false
 
       - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
-        uses: gokayo43/dev-config/.github/actions/change-history@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
+        uses: gokayo43/dev-config/.github/actions/change-history@3625a627733003bcc51c1ef81fa530dbe84b1048 # v0.107.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
