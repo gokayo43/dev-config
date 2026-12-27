@@ -8,11 +8,11 @@
  * finds a copy links it at a name of its own, so removing the copy takes
  * nothing from a run that is reading it.
  *
- * Nobody waits for anybody. Runs that miss the same copy at the same moment each
- * make it, the first one done gives its file the name, and the others use the
- * file they made. Making one twice costs its making. A lock would cost a verdict
- * on whether its holder is still alive, which no process can give of one in
- * another pid namespace, where a test suite may run.
+ * One run makes a copy at a time. A run that misses it takes the lock of that
+ * copy, waits while another run makes it, and then looks again. The kernel lets
+ * go of the lock once its holder is gone, in another pid namespace too, where a
+ * test suite may run, so nobody waits for a run that was killed. One that hangs
+ * is waited for no longer than `WAIT_MS`.
  *
  * The folder can hold files of others. Only one whose whole name is of the form
  * this module gives is ever read or removed.
@@ -23,6 +23,7 @@ import { join, resolve } from "node:path";
 
 import { hasCode, messageOf } from "./errors.ts";
 import { linked } from "./file-lock.ts";
+import { lock } from "./flock.ts";
 
 /**
  * How much the copies of a folder may take together, those of last use first.
@@ -32,11 +33,13 @@ import { linked } from "./file-lock.ts";
 const MOST_BYTES = 5_000_000_000;
 /** No run has a file of its own for longer: it lets go once its server is up, which its deadlines bound. */
 const LEFT_MS = 3_600_000;
+/** How long a run waits for others that make the copy it wants, before it does without one. */
+const WAIT_MS = 300_000;
 
 const NAME = "[0-9a-f]{64}";
 const COPY = new RegExp(`^${NAME}\\.copy$`);
-/** A run's own file. */
-const OWN = new RegExp(`^${NAME}\\.[0-9a-f]{16}\\.run$`);
+/** A run's own file, and the empty one whose lock the maker of a copy holds. */
+const LEFT = new RegExp(`^${NAME}\\.([0-9a-f]{16}\\.run|making)$`);
 
 /** The folder gives this run no copy, so a caller does without one. */
 export class CannotKeep extends Error {
@@ -95,14 +98,19 @@ async function filesOf(folder: string, form: RegExp): Promise<Kept[]> {
     const path = join(folder, file);
     const about = await unlessGone(async () => await stat(path), undefined);
     if (about === undefined) continue;
-    files.push({ path, bytes: about.size, usedMs: about.mtimeMs, touchedMs: about.ctimeMs });
+    files.push({
+      path,
+      bytes: about.size,
+      usedMs: about.mtimeMs,
+      touchedMs: Math.max(about.mtimeMs, about.ctimeMs),
+    });
   }
   return files;
 }
 
 /** Removes what runs that were killed left. */
 async function sweep(folder: string): Promise<void> {
-  for (const { path, touchedMs } of await filesOf(folder, OWN)) {
+  for (const { path, touchedMs } of await filesOf(folder, LEFT)) {
     if (Date.now() - touchedMs > LEFT_MS) await rm(path, { force: true });
   }
 }
@@ -111,6 +119,37 @@ async function sweep(folder: string): Promise<void> {
 async function mark(path: string): Promise<void> {
   const now = new Date();
   await utimes(path, now, now);
+}
+
+/** Resolves once this run alone may make the copy, and rejects where another one is at it for longer than `WAIT_MS`. */
+async function making(path: string, what: string): Promise<AsyncDisposable> {
+  const end = performance.now() + WAIT_MS;
+  let told = false;
+  for (;;) {
+    await using held = new AsyncDisposableStack();
+    const file = await open(path, "a", 0o600);
+    held.defer(async () => await file.close());
+    const mine = async (withinMs: number) =>
+      await lock(file.fd, "the making of a kept copy", withinMs).catch(async (error: unknown) => {
+        await rm(path, { force: true });
+        throw error;
+      });
+    if (!(await mine(0))) {
+      if (!told) process.stderr.write(`Waiting for another run that builds ${what}\n`);
+      told = true;
+      if (!(await mine(Math.max(0, end - performance.now())))) {
+        throw new Error(`another run is building it for over ${WAIT_MS / 60_000} minutes`);
+      }
+    }
+    // The run that had the lock removed this file, and one that came later may hold the next one.
+    const there = await unlessGone(async () => await stat(path), undefined);
+    if (there?.ino !== (await file.stat()).ino) continue;
+    held.defer(async () => await rm(path, { force: true }));
+    // A killed run may have left the file, and a sweep goes by its time.
+    await mark(path);
+    const taken = held.move();
+    return { [Symbol.asyncDispose]: async () => await taken.disposeAsync() };
+  }
 }
 
 /** Puts a filled file at the kept name; one that another run put there first serves as well. */
@@ -165,21 +204,24 @@ export async function heldCopy(
 
   let kept: string | undefined = copy;
   if (!(await keeping(take))) {
-    process.stderr.write(`Building ${what}, to be kept in ${folder}\n`);
-    await keeping(async () => {
-      await sweep(folder);
-      await writeFile(own, "", { flag: "wx", mode: 0o600 });
-    });
-    owned();
-    await make(own);
-    if ((await named()) === name) {
+    await using _ = await keeping(async () => await making(join(folder, `${name}.making`), what));
+    if (!(await keeping(take))) {
+      process.stderr.write(`Building ${what}, to be kept in ${folder}\n`);
       await keeping(async () => {
-        await keep(own, copy);
-        await removeOldest(folder);
+        await sweep(folder);
+        await writeFile(own, "", { flag: "wx", mode: 0o600 });
       });
-    } else {
-      process.stderr.write(`Not keeping ${what}: what it is built from changed meanwhile\n`);
-      kept = undefined;
+      owned();
+      await make(own);
+      if ((await named()) === name) {
+        await keeping(async () => {
+          await keep(own, copy);
+          await removeOldest(folder);
+        });
+      } else {
+        process.stderr.write(`Not keeping ${what}: what it is built from changed meanwhile\n`);
+        kept = undefined;
+      }
     }
   }
 

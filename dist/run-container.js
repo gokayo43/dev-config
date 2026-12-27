@@ -135,6 +135,46 @@ async function inspectedImage(image, format, pauses = PAUSES) {
 	process.stderr.write(`Pulling ${image}, which this machine does not have yet\n`);
 	return await docker(inspect(await pull(places, pauses)));
 }
+// flock.ts
+/**
+* The kernel's lock on an open file (`flock(2)`), taken by util-linux's command,
+* since neither Bun nor Node has the call. The kernel lets go of it once the
+* process that has the file open is gone, SIGKILL included, whatever pid
+* namespace that ran in.
+*/
+/**
+* Runs `flock` on an open file or folder. The lock belongs to what both processes have
+* open, so it stays once the command has ended, until this one closes `fd`.
+*/
+async function flock(fd, ...how) {
+	const child = spawn("flock", [...how, "3"], { stdio: [
+		"ignore",
+		"ignore",
+		"pipe",
+		fd
+	] });
+	try {
+		const [status, said] = await Promise.all([ended(child), text(must(child.stderr))]);
+		return {
+			status,
+			said: said.trim()
+		};
+	} catch (error) {
+		if (!hasCode(error, "ENOENT")) throw error;
+		throw new Error("`flock` is not on PATH: install util-linux", { cause: error });
+	}
+}
+/**
+* Takes the lock of what `fd` has open, and answers whether it has it: `false`
+* is another process that kept it for all of `withinMs`, for which there is no
+* limit where absent. `what` names the lock where there is none to be had.
+*/
+async function lock(fd, what, withinMs) {
+	const { status, said } = await flock(fd, "-x", ...withinMs === void 0 ? [] : ["-w", String(withinMs / 1e3)]);
+	if (status === 1 && withinMs !== void 0) return false;
+	if (status !== 0) throw new Error(`\`flock\` could not lock ${what}, it ended with ${status}: ${said}`);
+	return true;
+}
 // run-folder.ts
 /**
 * A folder of one run, where a server's socket has a short path whatever the
@@ -174,31 +214,6 @@ async function canMakeIn(folder) {
 function opened(folder) {
 	return openSync(folder, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
 }
-/**
-* Runs `flock` on an open folder. The lock belongs to what both processes have
-* open, so it stays once the command has ended, until this one closes `fd`.
-*/
-async function flock(fd, ...how) {
-	const child = spawn("flock", [...how, "3"], { stdio: [
-		"ignore",
-		"ignore",
-		"pipe",
-		fd
-	] });
-	const [status, said] = await Promise.all([ended(child), text(must(child.stderr))]);
-	return {
-		status,
-		said: said.trim()
-	};
-}
-/** Takes the lock of this run's own folder. */
-async function lock(fd) {
-	const { status, said } = await flock(fd, "-x").catch((error) => {
-		if (!hasCode(error, "ENOENT")) throw error;
-		throw new Error("`flock` is not on PATH, and a run locks its folder with it: install util-linux", { cause: error });
-	});
-	if (status !== 0) throw new Error(`\`flock\` could not lock the run's folder, it ended with ${status}: ${said}`);
-}
 /** Removes a folder of this user whose lock is free, and holds that lock meanwhile. Rejects where it cannot ask. */
 async function removeLeft(folder) {
 	const fd = opened(folder);
@@ -237,7 +252,7 @@ async function runFolder(socket, between = async () => {}) {
 	const fd = opened(unfinished);
 	held.defer(() => closeSync(fd));
 	await between();
-	await lock(fd);
+	await lock(fd, "the run's folder");
 	const finished = join(root, `${NAME$1}${unfinished.slice(-6)}`);
 	await rename(unfinished, finished);
 	path = finished;
@@ -550,11 +565,11 @@ async function started(container, finish = async () => void 0, packs) {
 * finds a copy links it at a name of its own, so removing the copy takes
 * nothing from a run that is reading it.
 *
-* Nobody waits for anybody. Runs that miss the same copy at the same moment each
-* make it, the first one done gives its file the name, and the others use the
-* file they made. Making one twice costs its making. A lock would cost a verdict
-* on whether its holder is still alive, which no process can give of one in
-* another pid namespace, where a test suite may run.
+* One run makes a copy at a time. A run that misses it takes the lock of that
+* copy, waits while another run makes it, and then looks again. The kernel lets
+* go of the lock once its holder is gone, in another pid namespace too, where a
+* test suite may run, so nobody waits for a run that was killed. One that hangs
+* is waited for no longer than `WAIT_MS`.
 *
 * The folder can hold files of others. Only one whose whole name is of the form
 * this module gives is ever read or removed.
@@ -567,10 +582,12 @@ async function started(container, finish = async () => void 0, packs) {
 const MOST_BYTES = 5e9;
 /** No run has a file of its own for longer: it lets go once its server is up, which its deadlines bound. */
 const LEFT_MS = 36e5;
+/** How long a run waits for others that make the copy it wants, before it does without one. */
+const WAIT_MS = 3e5;
 const NAME = "[0-9a-f]{64}";
 const COPY = new RegExp(`^${NAME}\\.copy$`);
-/** A run's own file. */
-const OWN = new RegExp(`^${NAME}\\.[0-9a-f]{16}\\.run$`);
+/** A run's own file, and the empty one whose lock the maker of a copy holds. */
+const LEFT = new RegExp(`^${NAME}\\.([0-9a-f]{16}\\.run|making)$`);
 /** The folder gives this run no copy, so a caller does without one. */
 var CannotKeep = class extends Error {
 	constructor(why, cause) {
@@ -607,19 +624,43 @@ async function filesOf(folder, form) {
 			path,
 			bytes: about.size,
 			usedMs: about.mtimeMs,
-			touchedMs: about.ctimeMs
+			touchedMs: Math.max(about.mtimeMs, about.ctimeMs)
 		});
 	}
 	return files;
 }
 /** Removes what runs that were killed left. */
 async function sweep(folder) {
-	for (const { path, touchedMs } of await filesOf(folder, OWN)) if (Date.now() - touchedMs > LEFT_MS) await rm(path, { force: true });
+	for (const { path, touchedMs } of await filesOf(folder, LEFT)) if (Date.now() - touchedMs > LEFT_MS) await rm(path, { force: true });
 }
 /** Marks a copy as used now, under any of its names. */
 async function mark(path) {
 	const now = /* @__PURE__ */ new Date();
 	await utimes(path, now, now);
+}
+/** Resolves once this run alone may make the copy, and rejects where another one is at it for longer than `WAIT_MS`. */
+async function making(path, what) {
+	const end = performance.now() + WAIT_MS;
+	let told = false;
+	for (;;) {
+		await using held = new AsyncDisposableStack();
+		const file = await open(path, "a", 384);
+		held.defer(async () => await file.close());
+		const mine = async (withinMs) => await lock(file.fd, "the making of a kept copy", withinMs).catch(async (error) => {
+			await rm(path, { force: true });
+			throw error;
+		});
+		if (!await mine(0)) {
+			if (!told) process.stderr.write(`Waiting for another run that builds ${what}\n`);
+			told = true;
+			if (!await mine(Math.max(0, end - performance.now()))) throw new Error(`another run is building it for over ${WAIT_MS / 6e4} minutes`);
+		}
+		if ((await unlessGone(async () => await stat(path), void 0))?.ino !== (await file.stat()).ino) continue;
+		held.defer(async () => await rm(path, { force: true }));
+		await mark(path);
+		const taken = held.move();
+		return { [Symbol.asyncDispose]: async () => await taken.disposeAsync() };
+	}
 }
 /** Puts a filled file at the kept name; one that another run put there first serves as well. */
 async function keep(own, copy) {
@@ -668,23 +709,26 @@ async function heldCopy({ folder: given, what, name: named }, make) {
 	};
 	let kept = copy;
 	if (!await keeping(take)) {
-		process.stderr.write(`Building ${what}, to be kept in ${folder}\n`);
-		await keeping(async () => {
-			await sweep(folder);
-			await writeFile(own, "", {
-				flag: "wx",
-				mode: 384
+		await using _ = await keeping(async () => await making(join(folder, `${name}.making`), what));
+		if (!await keeping(take)) {
+			process.stderr.write(`Building ${what}, to be kept in ${folder}\n`);
+			await keeping(async () => {
+				await sweep(folder);
+				await writeFile(own, "", {
+					flag: "wx",
+					mode: 384
+				});
 			});
-		});
-		owned();
-		await make(own);
-		if (await named() === name) await keeping(async () => {
-			await keep(own, copy);
-			await removeOldest(folder);
-		});
-		else {
-			process.stderr.write(`Not keeping ${what}: what it is built from changed meanwhile\n`);
-			kept = void 0;
+			owned();
+			await make(own);
+			if (await named() === name) await keeping(async () => {
+				await keep(own, copy);
+				await removeOldest(folder);
+			});
+			else {
+				process.stderr.write(`Not keeping ${what}: what it is built from changed meanwhile\n`);
+				kept = void 0;
+			}
 		}
 	}
 	const done = held.move();
