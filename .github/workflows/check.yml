@@ -926,7 +926,7 @@ jobs:
                   console.log(`PORT=${s.port}`); s.stop(true);' >> "$GITHUB_ENV"
           printf 'DATABASE_URL=%s\nREDIS_URL=%s\n' "$DATABASE_URL" "$REDIS_URL" >> "$GITHUB_ENV"
 
-      - uses: gokayo43/dev-config/.github/actions/db-gate@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
+      - uses: gokayo43/dev-config/.github/actions/db-gate@c0e190a047169ce17efd4e232725df6805383d62 # v0.112.0
         with:
           upgrade-gate: ${{ inputs.upgrade-gate }}
           semantic-fixtures: ${{ inputs['semantic-fixtures'] }}
