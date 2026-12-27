@@ -251,11 +251,13 @@ without `prepared`:
 output. Where the copy itself is broken, remove that file, and the next run
 builds it again.
 
-**A folder keeps five copies**, those that a run took last. A build that makes
-more removes the others, and a run that is starting from one of those keeps the
-file until it is ready. Any other file in the folder is left alone. A copy is the
-size of the data folder: with 150 small tables, 219 MB for MySQL 8.0, 173 for
-MariaDB 11.8 and 51 for Postgres 17, most of it the server's own log files.
+**A folder keeps 5 GB of copies**, those that a run took last, and the last one
+whatever its size. A build that makes more removes the others, and a run that is
+starting from one of those keeps the file until it is ready. Any other file in
+the folder is left alone. A copy is the size of the data folder: with 150 small
+tables, 219 MB for MySQL 8.0, 173 for MariaDB 11.8 and 51 for Postgres 17, most
+of it the server's own log files. A smaller log, as with MySQL's
+`--innodb-redo-log-capacity`, therefore makes room for more copies.
 Removing the whole folder is safe whenever no run is starting.
 
 **Deadlines.** `deadlineMs` bounds the start, then `build`, then the stop and the

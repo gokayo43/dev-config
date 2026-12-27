@@ -195,9 +195,9 @@ const OWN_PROC: Tree = {
 
 test("finds its child", async () => {
   const child = Bun.spawn(["sleep", "5"]);
-  const line = await Bun.file(\`/proc/\${child.pid}/cmdline\`).text();
+  const status = await Bun.file(\`/proc/\${child.pid}/status\`).text();
   child.kill();
-  expect(line.replaceAll("\\0", " ").trim()).toBe("sleep 5");
+  expect(status).toContain(\`\\nPPid:\\t\${process.pid}\\n\`);
 });
 `,
 };
@@ -264,7 +264,8 @@ describe("the sealed lane", () => {
 
   // The suite's pids are its process namespace's, so its `/proc` has to be that
   // namespace's too: under the host's, the pid a suite is handed for its own
-  // child names some other process of the machine, or none.
+  // child names some other process of the machine, or none. The parent is what
+  // is read, since a process has no command line yet where it has just started.
   test("a pid the sealed suite is handed names that process in its /proc", async () => {
     expect(await ran(OWN_PROC)).toMatchObject({ status: 0 });
   });
