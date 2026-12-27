@@ -77,10 +77,12 @@ on:
         default: ""
       setup-action:
         description: >-
-          Runs the caller's own action `./.github/actions/suite-setup` in the job that
-          runs the suite, right after the install, for a machine setup that restores
-          files kept by an earlier run: only an action's steps reach the store
-          GitHub's cache action reads. Refused where `setup-command` is.
+          Runs two actions of the caller's own in the job that runs the suite, right
+          after the install, for a machine setup that restores files kept by an earlier
+          run: only an action's steps reach the store GitHub's cache action reads.
+          `./.github/actions/suite-fetch` fetches them, gets one minute and may fail, and
+          `./.github/actions/suite-setup` makes the machine ready with what is there.
+          Refused where `setup-command` is.
         type: boolean
         default: false
       database:
@@ -554,9 +556,17 @@ jobs:
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
-      # The path is relative, so it is read in the caller's checkout. After the
-      # install, because what the action restores is named by code that imports
-      # the caller's packages.
+      # The paths are relative, so they are read in the caller's checkout. After the
+      # install, because what is restored is named by code that imports the caller's
+      # packages. The fetch is a step of its own because GitHub bounds no step inside
+      # an action, and the cache action gives up a store that hangs only after minutes.
+      # One minute is the shortest bound there is.
+      - name: What an earlier run kept for the caller's setup action
+        if: inputs['setup-action'] && inputs['suite-runner'] == ''
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: ./.github/actions/suite-fetch
+
       - name: The caller's own setup action
         if: inputs['setup-action'] && inputs['suite-runner'] == ''
         timeout-minutes: 5
@@ -645,6 +655,12 @@ jobs:
       - uses: gokayo43/dev-config/.github/actions/install@c09cdeaa1bd979b45052f6f89deed9b88a0471c1 # v0.69.5
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
+
+      - name: What an earlier run kept for the caller's setup action
+        if: inputs['setup-action']
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: ./.github/actions/suite-fetch
 
       - name: The caller's own setup action
         if: inputs['setup-action']
