@@ -135,9 +135,10 @@ jobs:
 
           # The fuzzer's own two facts, which are the ones no log line replaces:
           # the seed replays the whole run and the first failure's command
-          # replays the one request. One section per report rather than the
-          # first one found: a caller running a matrix uploads an artifact per
-          # leg, and each leg fuzzed with a seed of its own.
+          # replays the one request. A database gate that passed uploads no
+          # report. One section per report rather than the first one found: a
+          # caller running a matrix uploads an artifact per failed leg, and each
+          # leg fuzzed with a seed of its own.
           #
           # The `find` runs in a process substitution, where its own failure is
           # invisible — which is right here and wrong for the search below: an

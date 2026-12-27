@@ -1546,7 +1546,23 @@ caller's own: it is refused when the label the suite's job runs on,
 or `x64` in any case, the labels the fleet's own runners carry, which are shared
 and persistent, provisioned by their operator, and give a job no sudo.
 
-The database job does not run `setup-command`: no caller's migrator or boot has
+**`setup-action` is for a machine setup that restores files an earlier run kept.**
+Only the steps of an action reach the store that GitHub's cache action reads, so a
+command cannot do it. With `setup-action: true` the job that runs the suite runs two
+actions of the caller's own, out of the caller's checkout, right after the install, so
+they can name what they restore with the repo's own code:
+
+- `.github/actions/suite-fetch/action.yml` fetches what was kept. It is stopped after
+  one minute, and the job goes on when it fails or is stopped, because a store that
+  hangs is given up by GitHub's cache action only after minutes. So it may leave
+  nothing half done where the next one looks.
+- `.github/actions/suite-setup/action.yml` makes the machine ready with what is there
+  and without what is not, in five minutes at most. A caller without that file fails at
+  the step.
+
+It is refused on the same labels as `setup-command`, and a caller may pass both.
+
+The database job runs neither: no caller's migrator or boot has
 needed a machine package yet, and a second job running it would add its install
 time to every run. A caller whose migrator or boot needs one is the trigger to
 extend the step to that job.
@@ -1594,6 +1610,7 @@ it runs. Effect says which, per input.
 | `runner`                 | `""`     | The one runner label every job but `suite` runs on, naming an x64 Linux runner. Empty runs on `[self-hosted, linux]`, the fleet's own runners. What a fresh machine per job gives up, and where the job's credentials go: "Where it runs" above.                                                                                                                                                                                          |
 | `suite-runner`           | `""`     | Runs the suite in a job of its own, `suite`, on this label, for a suite that uses every processor of a larger machine. Empty runs it in the static job. Refused beside `mutation-lane`: "Where it runs" above.                                                                                                                                                                                                                            |
 | `setup-command`          | `""`     | Shell code the job that runs the suite runs right before the install, for a runner that starts empty of what the suite needs from the machine, such as `sudo apt-get install -y <package>`. Has to be safe to run twice. Refused when the suite's label is empty or is `self-hosted`, `linux` or `x64` in any case.                                                                                                                       |
+| `setup-action`           | `false`  | Runs the caller's own actions `.github/actions/suite-fetch` and then `.github/actions/suite-setup` in the job that runs the suite, right after the install, for a machine setup that restores files an earlier run kept. Refused on the same labels as `setup-command`: "Where it runs" above.                                                                                                                                            |
 | `affected`               | `false`  | Runs the `typecheck` lane over the packages a pull request changed, via turbo's `--affected` with `TURBO_SCM_BASE` set to the pull request's base commit. Needs `turbo.json` at the root and is refused without one; ignored on a push, where `main` stays the full run.                                                                                                                                                                  |
 | `database`               | `none`   | `postgres` adds the database job: an empty Postgres, the migrations replayed onto it twice, the app booted against the result, and a k6 ramp over every route it serves. `external` says a workflow wrapping this one runs the database gates in that job's place. `none` is a repo with no schema. Anything but `none` makes `db:migrate` part of the repo contract; anything outside the three is refused.                              |
 | `compose`                | `false`  | Holds `docker-compose.yml` to the deployment shape.                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -1618,7 +1635,7 @@ it runs. Effect says which, per input.
 | `route-allowlist`        | `""`     | Routes the ramp cannot cover, as `METHOD /path -- why` entries, one per line; one without a reason, and one the ramp did reach, are both refused. Needs `database: postgres`.                                                                                                                                                                                                                                                             |
 | `route-retire`           | `""`     | Routes this repo has deliberately stopped serving, as `METHOD /path -- why` entries matching the base ref's `routes.snapshot.json`, one per line. Graded where the `lifecycle` field says `live`, which is where the base ref's routes are held at all; an entry without a reason, one the base ref never served, one the app still serves, and the whole input on a repo that holds nothing are all refused. Needs `database: postgres`. |
 | `test-network`           | `""`     | Why this repo's suite has to reach a real network. Empty runs the suite sealed in a network namespace with nothing but loopback in it, so a live call fails where it is written. The reason is the input, and it is read in review like the reason on a lint directive.                                                                                                                                                                   |
-| `test-suite-evidence`    | `""`     | The artifact name for the junit report, for a matrix that runs more than one leg. Empty takes `test-suite`'s own name, which is where that default lives.                                                                                                                                                                                                                                                                                 |
+| `test-suite-evidence`    | `""`     | The artifact name for the junit report, uploaded when the suite fails, for a matrix that runs more than one leg. Empty takes `test-suite`'s own name, which is where that default lives.                                                                                                                                                                                                                                                  |
 
 Both evidence names default to a constant, and an artifact name may be claimed
 once per run — so a caller that runs `check.yml` as a **matrix** has to give each
@@ -1694,7 +1711,7 @@ without `mutation-lane: true` on the same argument. `setup-command` is refused
 unless `runner` names a runner of the caller's own, not empty and not
 `self-hosted`, `linux` or `x64` in any case, since it would otherwise run on the
 fleet's own runners, and `suite-runner` is the label that counts where a caller
-passes one.
+passes one. `setup-action: true` is refused on the same labels.
 
 The call is pinned by commit SHA with the release as the trailing comment — the
 same contract the actions inside it carry, and the reason a change here reaches
@@ -1721,7 +1738,8 @@ In order, the pinned workflow runs the gitleaks scan, the declarative gates
 (repo contract, stack denylist, workflow lint, suppression hygiene, shellcheck
 over the repo's own scripts, and the compose lint when asked), the caller's
 machine setup when it passed a `setup-command`, `bun install` — carrying the key
-for a private git dependency where the caller passed one — the optional build,
+for a private git dependency where the caller passed one — the caller's own fetch and
+setup actions when `setup-action` asks for them, the optional build,
 `format:check`, `lint`, `typecheck`, `knip`, the test suite, the assertion that
 the suite ran, and — where the repo asks for it — the mutation lane over the
 domain files this branch changed. With `suite-runner` the setup, an install, the

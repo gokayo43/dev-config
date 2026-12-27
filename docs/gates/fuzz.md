@@ -221,7 +221,7 @@ numbers differ on purpose: an app broken everywhere produces thousands, a step
 annotating all of them would report nothing readable, and a step counting only
 what it printed would say the app has twenty-five problems.
 
-Everything the run saw is in `fuzz.json`, inside the `db-gate-evidence`
+Everything a failing run saw is in `fuzz.json`, inside the `db-gate-evidence`
 artifact — every failure it found, not the twenty-five it printed — and it is
 what the nightly reads the seed and the first failure out of when it files an
 issue.

@@ -82,6 +82,14 @@ const VALIDATION = await (async (): Promise<string> => {
 const isSetup = (step: unknown): boolean =>
   scriptOf(step) !== VALIDATION && scriptOf(step).includes("$SETUP_COMMAND");
 
+/** The step that runs the caller's own setup action, out of the caller's checkout. */
+const isSetupAction = (step: unknown): boolean =>
+  textAt(record(step), "uses") === "./.github/actions/suite-setup";
+
+/** The step before it, which fetches what an earlier run kept. */
+const isSetupFetch = (step: unknown): boolean =>
+  textAt(record(step), "uses") === "./.github/actions/suite-fetch";
+
 /** The guard step's own `env:`, found by the script it carries. */
 const GUARD_ENV = record(record(STEPS.find((step) => scriptOf(step) === VALIDATION))["env"]);
 
@@ -135,6 +143,7 @@ const NOTHING_SET = {
   RUNNER: "",
   SUITE_RUNNER: "",
   SETUP_COMMAND: "",
+  SETUP_ACTION: "false",
 };
 
 interface Ran {
@@ -530,6 +539,11 @@ describe("the runner a caller names, and the machine setup it hands the static j
     ).toMatchObject({ type: "string", default: "" });
   });
 
+  test("the setup action is asked for with a boolean, off by default, with a row in the README", () => {
+    expect(record(INPUTS["setup-action"])).toMatchObject({ type: "boolean", default: false });
+    expect(DOCUMENTED.has("setup-action")).toBe(true);
+  });
+
   // The wrong implementation is the job left with its literal labels, which
   // splits one run between the caller's runner and the fleet's.
   test.each(JOBS)("%s runs on the one input", (where, job) => {
@@ -544,9 +558,46 @@ describe("the runner a caller names, and the machine setup it hands the static j
     for (const [where, job] of JOBS) {
       if (where === "check.yml: static" || where === "check.yml: suite") continue;
       const steps = record(job)["steps"];
-      expect([where, (isList(steps) ? steps : []).filter(isSetup).length]).toEqual([where, 0]);
+      const held = (isList(steps) ? steps : []).filter(
+        (step) => isSetup(step) || isSetupFetch(step) || isSetupAction(step),
+      );
+      expect([where, held.length]).toEqual([where, 0]);
     }
   });
+
+  // What the action restores is named by code that imports the repo's packages, so
+  // ahead of the install it fails, and a build or a suite ahead of it finds a
+  // machine without its programs. A store that hangs is given up only after
+  // minutes, so the fetch without a bound of its own, or one that fails the job,
+  // turns a good landing red.
+  test.each([
+    ["static", STEPS, "inputs['setup-action'] && inputs['suite-runner'] == ''"],
+    ["suite", SUITE_STEPS, "inputs['setup-action']"],
+  ] as const)(
+    "%s fetches for the caller's setup action, bounded and free to fail, and then runs it",
+    (_, steps, asked) => {
+      const install = steps.findIndex((step) =>
+        textAt(record(step), "uses").includes("/actions/install@"),
+      );
+      expect(steps.filter(isSetupFetch)).toHaveLength(1);
+      expect(steps.filter(isSetupAction)).toHaveLength(1);
+      expect(steps.slice(install + 1, install + 3)).toEqual([
+        {
+          name: "What an earlier run kept for the caller's setup action",
+          if: asked,
+          "timeout-minutes": 1,
+          "continue-on-error": true,
+          uses: "./.github/actions/suite-fetch",
+        },
+        {
+          name: "The caller's own setup action",
+          if: asked,
+          "timeout-minutes": 5,
+          uses: "./.github/actions/suite-setup",
+        },
+      ]);
+    },
+  );
 
   // Skipped unless asked for, bounded, failing the job when it fails, and
   // handed the command alone, as data rather than spliced into the script.
@@ -582,35 +633,41 @@ describe("the runner a caller names, and the machine setup it hands the static j
     }
   });
 
-  test("the guard reads the three inputs", () => {
+  test("the guard reads the four inputs", () => {
     expect(GUARD_ENV["RUNNER"]).toBe("${{ inputs.runner }}");
     expect(GUARD_ENV["SUITE_RUNNER"]).toBe("${{ inputs['suite-runner'] }}");
     expect(GUARD_ENV["SETUP_COMMAND"]).toBe("${{ inputs['setup-command'] }}");
+    expect(GUARD_ENV["SETUP_ACTION"]).toBe("${{ inputs['setup-action'] }}");
   });
 
   // The fleet's runners carry `self-hosted`, `Linux` and `X64`, and GitHub
   // matches a label without regard to case, so each of them, spelled any way,
   // names those runners as surely as an empty input does.
-  test.each(["", "self-hosted", "Linux", "X64"])(
-    "a setup command beside runner %j, the fleet's own runners, is refused",
-    async (runner) => {
-      const { status, output } = await ran(VALIDATION, MONOREPO, {
-        ...NOTHING_SET,
-        RUNNER: runner,
-        SETUP_COMMAND: "sudo apt-get install -y libvips",
-      });
-      expect(output).toContain(
-        `::error::setup-command needs a runner of the caller's own — the suite's job reads "${runner}", and empty, self-hosted, linux or x64, in any case, names the fleet's own runners, which are shared and persistent, provisioned by their operator, and give a job no sudo`,
-      );
-      expect(status).not.toBe(0);
-    },
-  );
+  const SETUPS = [
+    ["setup-command", { SETUP_COMMAND: "sudo apt-get install -y libvips" }],
+    ["setup-action", { SETUP_ACTION: "true" }],
+  ] as const;
+  const FLEET = ["", "self-hosted", "Linux", "X64"];
+  test.each(
+    SETUPS.flatMap(([setup, asked]) => FLEET.map((runner) => [setup, runner, asked] as const)),
+  )("%s beside runner %j, the fleet's own runners, is refused", async (setup, runner, asked) => {
+    const { status, output } = await ran(VALIDATION, MONOREPO, {
+      ...NOTHING_SET,
+      RUNNER: runner,
+      ...asked,
+    });
+    expect(output).toContain(
+      `::error::${setup} needs a runner of the caller's own — the suite's job reads "${runner}", and empty, self-hosted, linux or x64, in any case, names the fleet's own runners, which are shared and persistent, provisioned by their operator, and give a job no sudo`,
+    );
+    expect(status).not.toBe(0);
+  });
 
   test.each([
     { RUNNER: "ubicloud-standard-4", SETUP_COMMAND: "sudo apt-get install -y libvips" },
     { RUNNER: "ubicloud-standard-4", SETUP_COMMAND: "" },
     { RUNNER: "", SUITE_RUNNER: "ubicloud-standard-8", SETUP_COMMAND: "true" },
-  ])("a named runner passes the guard, with a setup command or without", async (inputs) => {
+    { RUNNER: "", SUITE_RUNNER: "ubicloud-standard-8", SETUP_ACTION: "true" },
+  ])("a named runner passes the guard, with a setup or without", async (inputs) => {
     expect(await ran(VALIDATION, MONOREPO, { ...NOTHING_SET, ...inputs })).toMatchObject({
       status: 0,
     });
@@ -660,6 +717,8 @@ describe("the suite on a machine of its own", () => {
     expect(ready).toEqual([
       like(isSetup, { if: "inputs['setup-command'] != ''" }),
       like(uses("/actions/install@"), {}),
+      like(isSetupFetch, { if: "inputs['setup-action']" }),
+      like(isSetupAction, { if: "inputs['setup-action']" }),
       { if: "inputs.build", run: "bun run build" },
       ...suiteOf(SUITE_STEPS),
     ]);

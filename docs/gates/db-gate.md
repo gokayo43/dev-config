@@ -225,7 +225,7 @@ running it twice would compare two empty databases and certify whatever the
 backfill does.
 
 All three dumps — the state the seed wrote, and the data after each run — leave
-the run in the evidence artifact, whichever of them the step got as far as
+a failed gate in the evidence artifact, whichever of them the step got as far as
 writing. They are named `.rows` rather than `.sql` because that is what they
 are: the `INSERT`s sorted, with everything that is not a row taken out. It is
 what the step compared, not a script that would rebuild anything if you fed it
