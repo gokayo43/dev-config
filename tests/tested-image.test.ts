@@ -35,7 +35,9 @@ describe("what counts as tested", () => {
     check: "success",
     build: "success",
     notices: [`${TREE} ${DIGEST} ${FILES}`],
+    red: null,
   };
+  const walked = "klus.walk.ts:99 (phone): geen knop";
 
   test("is the image the green check of this very tree names", () => {
     expect(testedImage(green)).toEqual({ digest: DIGEST });
@@ -68,6 +70,21 @@ describe("what counts as tested", () => {
     ["a notice cut short", { notices: [`${TREE} ${DIGEST.slice(0, -1)} ${FILES}`] }],
   ])("is nothing for %s", (_what, but) => {
     expect(testedImage({ ...green, ...but })).toHaveProperty("no");
+  });
+
+  /* A second build walks again, and green that time it goes live with nobody told of the first. */
+  test.each<[string, Partial<Merged>]>([
+    ["its build ended red by it", { build: "failure", notices: [] }],
+    ["the check of the landing is not green either", { check: "failure", build: "failure" }],
+    ["another run of the build was green", { build: "one of 2 that ran" }],
+  ])("is refused after a red walk through this very tree: %s", (_what, but) => {
+    const red = { tree: TREE, words: walked };
+    expect(testedImage({ ...green, ...but, red })).toEqual({ refused: walked });
+  });
+
+  test("is built again after a red walk through another tree", () => {
+    const red = { tree: sha("e"), words: walked };
+    expect(testedImage({ ...green, build: "failure", notices: [], red })).toHaveProperty("no");
   });
 });
 
@@ -164,6 +181,9 @@ async function landed({
   built,
   kind = PACKED,
   throughNode = false,
+  red = {},
+  attempts = 1,
+  headTree = TREE,
 }: {
   check?: Omit<Seen, "id">;
   others?: Seen[];
@@ -171,11 +191,17 @@ async function landed({
   built?: Seen[][];
   kind?: string;
   throughNode?: boolean;
+  /** The red walk one job said, by default the last attempt of `image` in the run 7 that built it. */
+  red?: { words?: string; job?: string; run?: number; attempt?: number };
+  /** How often somebody started the jobs of each run. */
+  attempts?: number;
+  headTree?: string;
 } = {}) {
   await using making = new AsyncDisposableStack();
   const { deployed, kept, answer } = registry();
   const wrote: string[] = [];
   const refused = new Set<string>();
+  const refusedOnce = new Set<string>();
   const said: { title: string | null; message: string }[] = [
     { title: null, message: "something else" },
   ];
@@ -187,25 +213,43 @@ async function landed({
       `${repo}/commits/${MERGE}`,
       { commit: { tree: { sha: TREE } }, parents: [{ sha: sha("0") }, { sha: HEAD }] },
     ],
+    [`${repo}/commits/${HEAD}`, { commit: { tree: { sha: headTree } }, parents: [] }],
     [`${repo}/commits/${TESTED}`, { commit: { tree: { sha: builtFrom } }, parents: [] }],
     [
       `${repo}/actions/workflows/ci.yml/runs?event=pull_request&per_page=50&head_sha=${HEAD}`,
       { workflow_runs: [{ id: 9, ...ended("skipped") }, { id: 8, ...check }, ...others] },
     ],
-    ...[7, 8].map((run): [string, unknown] => [
-      `${repo}/actions/runs/${run}/jobs?per_page=100`,
-      {
-        jobs: [
-          { id: 81, name: "answers" },
-          { id: 82, name: "image" },
-        ],
-      },
-    ]),
-    [
-      `${repo}/check-runs/81/annotations`,
-      [{ title: "Tested image", message: `${TREE} ${DIGEST}` }],
-    ],
-    [`${repo}/check-runs/82/annotations`, said],
+    ...[5, 7, 8].flatMap((run): [string, unknown][] => {
+      /* Newest first, as GitHub lists them, and without `filter=all` the newest alone. */
+      const jobs = Array.from({ length: attempts }, (_, before) => attempts - before).flatMap(
+        (attempt) =>
+          ["answers", "image"].map((name, at) => ({
+            id: run * 100 + attempt * 10 + at,
+            name,
+            run_attempt: attempt,
+          })),
+      );
+      const saidBy = (name: string, attempt: number) => {
+        const isRed =
+          red.words !== undefined &&
+          (red.run ?? 7) === run &&
+          (red.job ?? "image") === name &&
+          (red.attempt ?? attempts) === attempt;
+        if (name === "image" && attempt === attempts && !isRed) return said;
+        return [
+          ...(name === "answers" ? [{ title: "Tested image", message: `${TREE} ${DIGEST}` }] : []),
+          ...(isRed ? [{ title: "Red walk", message: red.words }] : []),
+        ];
+      };
+      return [
+        [`${repo}/actions/runs/${run}/jobs?per_page=100`, { jobs: jobs.slice(0, 2) }],
+        [`${repo}/actions/runs/${run}/jobs?filter=all&per_page=100`, { jobs }],
+        ...jobs.map(({ id, name, run_attempt: attempt }): [string, unknown] => [
+          `${repo}/check-runs/${id}/annotations`,
+          saidBy(name, attempt),
+        ]),
+      ];
+    }),
     [
       "/orgs/garage/packages/container/app-tested/versions?per_page=100",
       [
@@ -225,7 +269,8 @@ async function landed({
         const body = await request.text();
         if (!["GET", "HEAD"].includes(request.method))
           wrote.push(`${request.method} ${url.pathname}${url.search}`);
-        if (refused.has(url.pathname)) return new Response(null, { status: 503 });
+        if (refused.has(url.pathname) || refusedOnce.delete(url.pathname))
+          return new Response(null, { status: 503 });
         if (url.pathname.startsWith("/v2/"))
           return answer(url, request.method, body, request.headers);
         if (request.method === "DELETE") return new Response(null, { status: 204 });
@@ -324,7 +369,7 @@ async function landed({
   said.push({ title, message });
   const keeping = wrote.splice(0);
 
-  return owning(making, { job, asked, deployed, kept, wrote, keeping, refused, act });
+  return owning(making, { job, asked, deployed, kept, wrote, keeping, refused, refusedOnce, act });
 }
 
 describe("the image a landing tested", () => {
@@ -425,8 +470,96 @@ describe("the image a landing tested", () => {
 
     const naming = await nameTested(world.job, world.asked, MERGE);
 
-    expect(naming.named || naming.why).toContain(said);
+    expect("why" in naming && naming.why).toContain(said);
     expect(world.wrote).toEqual([]);
+  });
+
+  const RED_WALK = "Red walk, 2:\nklus.walk.ts:99 (phone) 100%\nnamed=true\nEOF";
+  const redBuild = [[theirs, { ...mine, ...ended("failure") }]];
+
+  test("is refused with the words of the red walk, which nothing in them can end", async () => {
+    await using world = await landed({ built: redBuild, red: { words: RED_WALK } });
+
+    const { status, output } = await world.act({
+      step: "name",
+      check: "ci.yml",
+      builder: "image.yml",
+      against: FILES,
+    });
+
+    const [, mark = "none"] = /^why<<(.+)$/m.exec(output) ?? [];
+    expect({ status, output }).toEqual({
+      status: 0,
+      output: `refused=true\nwhy<<${mark}\n${RED_WALK}\n${mark}\n`,
+    });
+    expect(RED_WALK).not.toContain(mark);
+    expect(world.wrote).toEqual([]);
+  });
+
+  const green = { ...mine, ...ended("success") };
+  test.each<[string, Parameters<typeof landed>[0]]>([
+    [
+      "somebody started its job again and it was green",
+      { built: [[green]], attempts: 2, red: { words: RED_WALK, attempt: 1 } },
+    ],
+    [
+      "its head was built twice and the other one was green",
+      {
+        built: [[green, { ...green, id: 5, ...ended("failure") }]],
+        red: { words: RED_WALK, run: 5 },
+      },
+    ],
+    [
+      "the landing's check was not green either",
+      { built: redBuild, check: ended("failure"), red: { words: RED_WALK } },
+    ],
+  ])("is refused after a red walk, also when %s", async (_what, but) => {
+    await using world = await landed(but);
+
+    expect(await nameTested(world.job, world.asked, MERGE)).toEqual({
+      named: false,
+      refused: RED_WALK,
+    });
+    expect(world.wrote).toEqual([]);
+  });
+
+  test("is refused after a red walk while the registry does not answer", async () => {
+    await using world = await landed({ built: redBuild, red: { words: RED_WALK } });
+    world.refused.add("/token");
+
+    expect(await nameTested(world.job, world.asked, MERGE)).toHaveProperty("refused", RED_WALK);
+  });
+
+  test("leaves the tag that stands also where the registry did not answer at first", async () => {
+    await using world = await landed({ built: [[green]] });
+    world.deployed.tags.set("sha-ccccccc", manifestOf(TESTED));
+    world.refusedOnce.add("/token");
+
+    expect(await nameTested(world.job, world.asked, MERGE)).toEqual({ named: true });
+    expect([...world.deployed.tags]).toEqual([["sha-ccccccc", manifestOf(TESTED)]]);
+  });
+
+  test("is named after its job failed by something else and was started again", async () => {
+    await using world = await landed({ built: [[green]], attempts: 2 });
+
+    expect(await nameTested(world.job, world.asked, MERGE)).toEqual({ named: true });
+  });
+
+  test.each<[string, Parameters<typeof landed>[0]]>([
+    ["of a job that keeps no image", { red: { words: RED_WALK, job: "answers" } }],
+    ["through another tree than the merge's", { red: { words: RED_WALK }, headTree: sha("e") }],
+  ])("is built again after a red walk %s", async (_what, but) => {
+    await using world = await landed({ built: redBuild, ...but });
+
+    expect(await nameTested(world.job, world.asked, MERGE)).toHaveProperty("why");
+    expect(world.wrote).toEqual([]);
+  });
+
+  test("keeps the tag it has, whatever a walk said", async () => {
+    await using world = await landed({ built: redBuild, red: { words: RED_WALK } });
+    world.deployed.tags.set("sha-ccccccc", manifestOf(MERGE));
+
+    expect(await nameTested(world.job, world.asked, MERGE)).toEqual({ named: true });
   });
 
   /* The caller reads one word, and builds the commit on anything else. */

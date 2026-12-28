@@ -45,7 +45,15 @@ inputs:
 
 outputs:
   named:
-    description: "`true` once the image stands under the commit's tag. Anything else: build it."
+    description: >-
+      `true` once the image stands under the commit's tag. On anything else the
+      caller builds it, unless `refused` says otherwise.
+  refused:
+    description: >-
+      `true` where a walk through the image of this very commit was red. The
+      caller then builds nothing and ends red.
+  why:
+    description: "With `refused`: what the red walks said."
 
 # GitHub's own Node runs it, so it needs nothing of the job it runs in, and
 # nothing that job installed runs beside its token.

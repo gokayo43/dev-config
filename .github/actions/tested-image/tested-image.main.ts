@@ -1,10 +1,14 @@
 // oxlint-disable no-console -- stdout is the protocol: GitHub reads ::notice and ::warning lines off it
+import { randomUUID } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 
 import { commanded, entry, inputs, required } from "../_lib/gate.ts";
 import { clearTested, type Job, keptNotice, nameTested, sendTested } from "./tested-image.ts";
 
 const ofGitHub = (name: string) => required(name, "GitHub sets it for every step");
+const warn = (title: string, what: string) => {
+  console.log(`::warning title=${title}::${commanded(what)}`);
+};
 
 await entry(async () => {
   const { step, image, token, ...read } = inputs(
@@ -42,11 +46,19 @@ await entry(async () => {
       throw new Error("name wants the file of the check, and a wait in seconds");
     const asked = { ...read, waitMs, everyMs: 3000 };
     const naming = await nameTested(job, asked, ofGitHub("GITHUB_SHA"));
-    if (naming.named) await appendFile(ofGitHub("GITHUB_OUTPUT"), "named=true\n");
-    const [title, why] = naming.named
-      ? ["Named", naming.warning]
-      : ["Built again after the merge", naming.why];
-    if (why !== undefined) console.log(`::warning title=${title}::${commanded(why)}`);
+    const answer = async (lines: string) => {
+      await appendFile(ofGitHub("GITHUB_OUTPUT"), lines);
+    };
+    if (naming.named) {
+      await answer("named=true\n");
+      if (naming.warning !== undefined) warn("Named", naming.warning);
+    } else if ("refused" in naming) {
+      /* The words come out of a landing's own code, so no mark they can hold ends them. */
+      const mark = randomUUID();
+      await answer(`refused=true\nwhy<<${mark}\n${naming.refused}\n${mark}\n`);
+    } else {
+      warn("Built again after the merge", naming.why);
+    }
   } else if (step === "clear") {
     console.log(`deleted ${await clearTested(job, Date.now())} tested images of over a day ago`);
   } else {
