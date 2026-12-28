@@ -856,7 +856,7 @@ jobs:
     # was 201 MB, and the largest Redis one, its snapshot, under 1 MB.
     services:
       postgres:
-        image: postgres:16-alpine@sha256:20edbde7749f822887a1a022ad526fde0a47d6b2be9a8364433605cf65099416
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -868,7 +868,7 @@ jobs:
           --health-retries 150
           --tmpfs /var/lib/postgresql/data:size=1g
       redis:
-        image: redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 127.0.0.1::6379
         # No health check: Redis answers within milliseconds of its start, and the runner
@@ -958,7 +958,7 @@ jobs:
     timeout-minutes: ${{ inputs.nightly && 30 || 15 }}
     services:
       postgres:
-        image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -970,7 +970,7 @@ jobs:
           --health-retries 150
           --tmpfs /var/lib/postgresql:size=1g
       redis:
-        image: redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 127.0.0.1::6379
         options: --tmpfs /data:size=64m
