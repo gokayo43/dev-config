@@ -88,7 +88,8 @@ interface Runs {
   workflow_runs: Run[];
 }
 interface Jobs {
-  jobs: { id: number; name: string }[];
+  /* `run_attempt` counts from 1, one higher each time somebody starts the job again. */
+  jobs: { id: number; name: string; run_attempt: number }[];
 }
 type Said = { title: string | null; message: string }[];
 /* Newest first. */
@@ -196,12 +197,25 @@ async function buildsOf(job: Job, { builder, everyMs }: Asked, head: string, wai
   }
 }
 
-/** What the job that keeps the image said in `run`. */
-async function saidIn(job: Job, { job: keeps }: Asked, run: Run): Promise<Said> {
-  const { jobs } = await json<Jobs>(await read(job, `actions/runs/${run.id}/jobs?per_page=100`));
-  const image = jobs.find(({ name }) => name === keeps);
-  if (image === undefined) return [];
-  return await json<Said>(await read(job, `check-runs/${image.id}/annotations?per_page=100`));
+const titled = (said: Said, wanted: string) =>
+  said.flatMap(({ title, message }) => (title === wanted ? [message] : []));
+
+/** What the job that keeps the image said in `run`: which image it kept, as its
+    last attempt says, and the red walks of every attempt, since a green one after
+    a red one is the second chance nobody hears of. */
+async function saidIn(job: Job, { job: keeps }: Asked, { id: run }: Run) {
+  const { jobs } = await json<Jobs>(
+    await read(job, `actions/runs/${run}/jobs?filter=all&per_page=100`),
+  );
+  const attempts = jobs
+    .filter(({ name }) => name === keeps)
+    .toSorted((one, other) => one.run_attempt - other.run_attempt);
+  const said = await Promise.all(
+    attempts.map(async ({ id }) =>
+      json<Said>(await read(job, `check-runs/${id}/annotations?per_page=100`)),
+    ),
+  );
+  return { notices: titled(said.at(-1) ?? [], NOTICE), red: titled(said.flat(), RED) };
 }
 
 async function merged(job: Job, asked: Asked, commit: string): Promise<Merged> {
@@ -215,16 +229,14 @@ async function merged(job: Job, asked: Asked, commit: string): Promise<Merged> {
     asked.builder === ""
       ? checks
       : await buildsOf(job, asked, head, check === "success" ? asked.waitMs : 0);
-  const said = (await Promise.all(builds.map(async (run) => await saidIn(job, asked, run)))).flat();
-  const titled = (wanted: string) =>
-    said.flatMap(({ title, message }) => (title === wanted ? [message] : []));
-  const words = titled(RED).join("\n");
+  const said = await Promise.all(builds.map(async (run) => await saidIn(job, asked, run)));
+  const words = said.flatMap(({ red }) => red).join("\n");
   return {
     tree,
     against,
     check,
     build: endOf(builds),
-    notices: titled(NOTICE),
+    notices: said.flatMap(({ notices }) => notices),
     red: words === "" ? null : { tree: (await commitOf(job, head)).tree, words },
   };
 }
@@ -340,8 +352,8 @@ async function renamed(job: Job, { deployed, tested }: Registry, digest: string,
 }
 
 /** What `name` did: the image stands under its tag, with what went wrong beside
-    that, or it does not and the caller builds it, or a red walk says that nobody
-    may until a person has looked. */
+    that, or it does not and the caller builds it, or a walk through it was red and
+    nobody builds it again. */
 export type Naming =
   | { named: true; warning?: string }
   | { named: false; why: string }
@@ -349,13 +361,19 @@ export type Naming =
 
 /** Puts the image tested as `commit` under its tag. */
 export async function nameTested(job: Job, asked: Asked, commit: string): Promise<Naming> {
-  const registry = await openRegistry(job);
   const tag = `sha-${commit.slice(0, 7)}`;
-  /* An image that may already have run keeps its tag, whoever starts this again. */
-  if (await registry.deployed.has(tag)) return { named: true };
+  /* An image that may already have run keeps its tag, whoever starts this again. A
+     registry that does not answer hides no red walk: it is asked again below. */
+  const stands = await openRegistry(job)
+    .then(async ({ deployed }) => await deployed.has(tag))
+    .catch(() => false);
+  if (stands) return { named: true };
   const tested = testedImage(await merged(job, asked, commit));
   if ("refused" in tested) return { named: false, refused: tested.refused };
   if ("no" in tested) return { named: false, why: tested.no };
+  /* Opened anew, since its token may be older than the wait for the build allows. */
+  const registry = await openRegistry(job);
+  if (await registry.deployed.has(tag)) return { named: true };
   const manifest = await renamed(job, registry, tested.digest, commit);
   await registry.deployed.tag(tag, manifest);
   /* No deploy reads latest, so the image is named without it. */
