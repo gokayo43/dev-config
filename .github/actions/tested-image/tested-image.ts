@@ -5,7 +5,9 @@
  * and a notice on its own job that says which tree and which image that was.
  * After the merge `name` gives that very image the merge's commit and pushes it
  * as `sha-<commit>`, or says why it cannot, and the caller then builds the
- * commit. `clear` empties `<image>-tested` of what is a day old.
+ * commit. Where that job said with an error that a walk through the image was red,
+ * `name` refuses the commit instead, since a second build would be a second
+ * chance nobody hears of. `clear` empties `<image>-tested` of what is a day old.
  *
  * Only the notice says what was tested, never the registry: every job that may
  * push can write there, and a notice comes from its own job alone.
@@ -19,6 +21,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const NOTICE = "Tested image";
+/** The title of the error a caller's own job writes when the walks through its image did not pass. */
+const RED = "Red walk";
 const KEPT_MS = 24 * 60 * 60 * 1000;
 const TIMEOUT_MS = 60_000;
 
@@ -36,16 +40,21 @@ export interface Merged {
   readonly build: string | null;
   /** What the job that kept the image said of it. */
   readonly notices: readonly string[];
+  /** What that job said of a red walk, and the tree it built, null where it said nothing. */
+  readonly red: { readonly tree: string; readonly words: string } | null;
 }
 
-/** The digest of the image that was tested as this very commit, or why there is none. */
+/** The digest of the image that was tested as this very commit, or why there is
+    none: `refused` where a walk through this commit was red, `no` for the rest. */
 export function testedImage({
   tree,
   against,
   check,
   build,
   notices,
-}: Merged): { digest: string } | { no: string } {
+  red,
+}: Merged): { digest: string } | { no: string } | { refused: string } {
+  if (red?.tree === tree) return { refused: red.words };
   if (check !== "success")
     return { no: `the check of what was merged ended as ${check ?? "none at all"}` };
   if (build !== "success")
@@ -81,7 +90,7 @@ interface Runs {
 interface Jobs {
   jobs: { id: number; name: string }[];
 }
-type Notices = { title: string | null; message: string }[];
+type Said = { title: string | null; message: string }[];
 /* Newest first. */
 type Versions = { id: number; created_at: string }[];
 interface Manifest {
@@ -151,71 +160,72 @@ export interface Asked {
   readonly everyMs: number;
 }
 
-const stateOf = ({ conclusion, status }: Run) => conclusion ?? status;
-
-/** The one run of `runs`, or in words why there is no such. */
-function only(runs: readonly Run[]): Run | string | null {
+/** How the one run of `runs` ended or stands, null where there is none. */
+function endOf(runs: readonly Run[]): string | null {
   const [run, ...others] = runs;
   if (run === undefined) return null;
-  return others.length > 0 ? `one of ${runs.length} that ran` : run;
+  return others.length > 0 ? `one of ${runs.length} that ran` : (run.conclusion ?? run.status);
 }
 
 /** The runs of the check on `head`. A draft's run skips every job and says
     nothing. Two that did not skip can be of two pull requests, and nothing here
     says which of them was merged. */
-async function checkOf(job: Job, { check }: Asked, head: string) {
+async function checksOf(job: Job, { check }: Asked, head: string) {
   const query = `event=pull_request&per_page=50&head_sha=${head}`;
   const { workflow_runs: runs } = await json<Runs>(
     await read(job, `actions/workflows/${check}/runs?${query}`),
   );
-  return only(runs.filter(({ conclusion }) => conclusion !== "skipped"));
+  return runs.filter(({ conclusion }) => conclusion !== "skipped");
 }
 
-/** The run of the workflow of its own that built the image of `head`. GitHub
-    hangs such a run on the default branch's commit of that moment, so only the
-    name it gave itself says what it built. */
-async function builderOf(job: Job, { builder }: Asked, head: string) {
-  const { workflow_runs: runs } = await json<Runs>(
-    await read(job, `actions/workflows/${builder}/runs?event=workflow_run&per_page=100`),
-  );
-  return only(runs.filter(({ display_title: title }) => title === runName(head)));
-}
-
-/** That run once it has ended, or as it stands after `waitMs`. */
-async function endOf(job: Job, asked: Asked, head: string) {
-  const until = Date.now() + asked.waitMs;
+/** The runs of the workflow of its own that built the image of `head`, once they
+    have ended or as they stand after `waitMs`. GitHub hangs such a run on the
+    default branch's commit of that moment, so only the name it gave itself says
+    what it built. */
+async function buildsOf(job: Job, { builder, everyMs }: Asked, head: string, waitMs: number) {
+  const until = Date.now() + waitMs;
   for (;;) {
-    const run = await builderOf(job, asked, head);
-    if (run === null || typeof run === "string") return run;
-    if (run.status === "completed" || Date.now() >= until) return run;
+    const { workflow_runs: runs } = await json<Runs>(
+      await read(job, `actions/workflows/${builder}/runs?event=workflow_run&per_page=100`),
+    );
+    const its = runs.filter(({ display_title: title }) => title === runName(head));
+    if (its.every(({ status }) => status === "completed") || Date.now() >= until) return its;
     await new Promise((resolve) => {
-      setTimeout(resolve, asked.everyMs);
+      setTimeout(resolve, everyMs);
     });
   }
 }
 
-async function noticesOf(job: Job, { job: kept }: Asked, run: Run) {
+/** What the job that keeps the image said in `run`. */
+async function saidIn(job: Job, { job: keeps }: Asked, run: Run): Promise<Said> {
   const { jobs } = await json<Jobs>(await read(job, `actions/runs/${run.id}/jobs?per_page=100`));
-  const image = jobs.find(({ name }) => name === kept);
+  const image = jobs.find(({ name }) => name === keeps);
   if (image === undefined) return [];
-  const said = await json<Notices>(await read(job, `check-runs/${image.id}/annotations`));
-  return said.flatMap(({ title, message }) => (title === NOTICE ? [message] : []));
+  return await json<Said>(await read(job, `check-runs/${image.id}/annotations?per_page=100`));
 }
 
 async function merged(job: Job, asked: Asked, commit: string): Promise<Merged> {
   const { tree, head } = await commitOf(job, commit);
-  const nothing = { tree, against: asked.against, check: null, build: null, notices: [] };
-  if (head === undefined) return nothing;
-  const check = await checkOf(job, asked, head);
-  if (check === null || typeof check === "string") return { ...nothing, check };
-  if (stateOf(check) !== "success") return { ...nothing, check: stateOf(check) };
-  const build = asked.builder === "" ? check : await endOf(job, asked, head);
-  if (build === null || typeof build === "string") return { ...nothing, check: "success", build };
+  const { against } = asked;
+  if (head === undefined)
+    return { tree, against, check: null, build: null, notices: [], red: null };
+  const checks = await checksOf(job, asked, head);
+  const check = endOf(checks);
+  const builds =
+    asked.builder === ""
+      ? checks
+      : await buildsOf(job, asked, head, check === "success" ? asked.waitMs : 0);
+  const said = (await Promise.all(builds.map(async (run) => await saidIn(job, asked, run)))).flat();
+  const titled = (wanted: string) =>
+    said.flatMap(({ title, message }) => (title === wanted ? [message] : []));
+  const words = titled(RED).join("\n");
   return {
-    ...nothing,
-    check: "success",
-    build: stateOf(build),
-    notices: await noticesOf(job, asked, build),
+    tree,
+    against,
+    check,
+    build: endOf(builds),
+    notices: titled(NOTICE),
+    red: words === "" ? null : { tree: (await commitOf(job, head)).tree, words },
   };
 }
 
@@ -330,8 +340,12 @@ async function renamed(job: Job, { deployed, tested }: Registry, digest: string,
 }
 
 /** What `name` did: the image stands under its tag, with what went wrong beside
-    that, or it does not and the caller builds it. */
-export type Naming = { named: true; warning?: string } | { named: false; why: string };
+    that, or it does not and the caller builds it, or a red walk says that nobody
+    may until a person has looked. */
+export type Naming =
+  | { named: true; warning?: string }
+  | { named: false; why: string }
+  | { named: false; refused: string };
 
 /** Puts the image tested as `commit` under its tag. */
 export async function nameTested(job: Job, asked: Asked, commit: string): Promise<Naming> {
@@ -340,6 +354,7 @@ export async function nameTested(job: Job, asked: Asked, commit: string): Promis
   /* An image that may already have run keeps its tag, whoever starts this again. */
   if (await registry.deployed.has(tag)) return { named: true };
   const tested = testedImage(await merged(job, asked, commit));
+  if ("refused" in tested) return { named: false, refused: tested.refused };
   if ("no" in tested) return { named: false, why: tested.no };
   const manifest = await renamed(job, registry, tested.digest, commit);
   await registry.deployed.tag(tag, manifest);

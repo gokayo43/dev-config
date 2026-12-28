@@ -35,7 +35,9 @@ describe("what counts as tested", () => {
     check: "success",
     build: "success",
     notices: [`${TREE} ${DIGEST} ${FILES}`],
+    red: null,
   };
+  const walked = "klus.walk.ts:99 (phone): geen knop";
 
   test("is the image the green check of this very tree names", () => {
     expect(testedImage(green)).toEqual({ digest: DIGEST });
@@ -68,6 +70,21 @@ describe("what counts as tested", () => {
     ["a notice cut short", { notices: [`${TREE} ${DIGEST.slice(0, -1)} ${FILES}`] }],
   ])("is nothing for %s", (_what, but) => {
     expect(testedImage({ ...green, ...but })).toHaveProperty("no");
+  });
+
+  /* A second build walks again, and green that time it goes live with nobody told of the first. */
+  test.each<[string, Partial<Merged>]>([
+    ["its build ended red by it", { build: "failure", notices: [] }],
+    ["the check of the landing is not green either", { check: "failure", build: "failure" }],
+    ["another run of the build was green", { build: "one of 2 that ran" }],
+  ])("is refused after a red walk through this very tree: %s", (_what, but) => {
+    const red = { tree: TREE, words: walked };
+    expect(testedImage({ ...green, ...but, red })).toEqual({ refused: walked });
+  });
+
+  test("is built again after a red walk through another tree", () => {
+    const red = { tree: sha("e"), words: walked };
+    expect(testedImage({ ...green, build: "failure", notices: [], red })).toHaveProperty("no");
   });
 });
 
@@ -164,6 +181,8 @@ async function landed({
   built,
   kind = PACKED,
   throughNode = false,
+  red = {},
+  headTree = TREE,
 }: {
   check?: Omit<Seen, "id">;
   others?: Seen[];
@@ -171,13 +190,19 @@ async function landed({
   built?: Seen[][];
   kind?: string;
   throughNode?: boolean;
+  /** What a job of the run that keeps the image said of red walks, by the job's name. */
+  red?: { image?: string; answers?: string };
+  headTree?: string;
 } = {}) {
   await using making = new AsyncDisposableStack();
   const { deployed, kept, answer } = registry();
   const wrote: string[] = [];
   const refused = new Set<string>();
+  const redWalk = (message?: string) =>
+    message === undefined ? [] : [{ title: "Red walk", message }];
   const said: { title: string | null; message: string }[] = [
     { title: null, message: "something else" },
+    ...redWalk(red.image),
   ];
   const repo = "/repos/garage/app-code";
   const readings = [...(built ?? [])];
@@ -187,12 +212,13 @@ async function landed({
       `${repo}/commits/${MERGE}`,
       { commit: { tree: { sha: TREE } }, parents: [{ sha: sha("0") }, { sha: HEAD }] },
     ],
+    [`${repo}/commits/${HEAD}`, { commit: { tree: { sha: headTree } }, parents: [] }],
     [`${repo}/commits/${TESTED}`, { commit: { tree: { sha: builtFrom } }, parents: [] }],
     [
       `${repo}/actions/workflows/ci.yml/runs?event=pull_request&per_page=50&head_sha=${HEAD}`,
       { workflow_runs: [{ id: 9, ...ended("skipped") }, { id: 8, ...check }, ...others] },
     ],
-    ...[7, 8].map((run): [string, unknown] => [
+    ...[5, 7, 8].map((run): [string, unknown] => [
       `${repo}/actions/runs/${run}/jobs?per_page=100`,
       {
         jobs: [
@@ -203,7 +229,7 @@ async function landed({
     ]),
     [
       `${repo}/check-runs/81/annotations`,
-      [{ title: "Tested image", message: `${TREE} ${DIGEST}` }],
+      [{ title: "Tested image", message: `${TREE} ${DIGEST}` }, ...redWalk(red.answers)],
     ],
     [`${repo}/check-runs/82/annotations`, said],
     [
@@ -425,8 +451,47 @@ describe("the image a landing tested", () => {
 
     const naming = await nameTested(world.job, world.asked, MERGE);
 
-    expect(naming.named || naming.why).toContain(said);
+    expect("why" in naming && naming.why).toContain(said);
     expect(world.wrote).toEqual([]);
+  });
+
+  const RED_WALK = "Red walk, 2:\nklus.walk.ts:99 (phone) 100%\nnamed=true\nEOF";
+  const redBuild = [[theirs, { ...mine, ...ended("failure") }]];
+
+  test("is refused with the words of the red walk, which nothing in them can end", async () => {
+    await using world = await landed({ built: redBuild, red: { image: RED_WALK } });
+
+    const { status, output } = await world.act({
+      step: "name",
+      check: "ci.yml",
+      builder: "image.yml",
+      against: FILES,
+    });
+
+    const [, mark = "none"] = /^why<<(.+)$/m.exec(output) ?? [];
+    expect({ status, output }).toEqual({
+      status: 0,
+      output: `refused=true\nwhy<<${mark}\n${RED_WALK}\n${mark}\n`,
+    });
+    expect(RED_WALK).not.toContain(mark);
+    expect(world.wrote).toEqual([]);
+  });
+
+  test.each<[string, Parameters<typeof landed>[0]]>([
+    ["of a job that keeps no image", { red: { answers: RED_WALK } }],
+    ["through another tree than the merge's", { red: { image: RED_WALK }, headTree: sha("e") }],
+  ])("is built again after a red walk %s", async (_what, but) => {
+    await using world = await landed({ built: redBuild, ...but });
+
+    expect(await nameTested(world.job, world.asked, MERGE)).toHaveProperty("why");
+    expect(world.wrote).toEqual([]);
+  });
+
+  test("keeps the tag it has, whatever a walk said", async () => {
+    await using world = await landed({ built: redBuild, red: { image: RED_WALK } });
+    world.deployed.tags.set("sha-ccccccc", manifestOf(MERGE));
+
+    expect(await nameTested(world.job, world.asked, MERGE)).toEqual({ named: true });
   });
 
   /* The caller reads one word, and builds the commit on anything else. */

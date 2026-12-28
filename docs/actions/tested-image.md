@@ -26,7 +26,28 @@ with no second build.
 ```
 
 `outputs.named` is `true` once the image stands under `sha-<the commit's first
-seven>`. On anything else, a failed step included, the caller builds the commit.
+seven>`. On anything else, a failed step included, the caller builds the commit,
+except after a red walk.
+
+## A red walk
+
+A walk goes through the finished image as a person would. When a second build
+follows a red one and that one is green, the image goes live and nobody hears of
+the first. So a caller whose job walks through its image says a red walk in one
+error on the job that runs `keep`, with this title and whatever a person needs to
+find the walk:
+
+```bash
+echo "::error title=Red walk::<walk, case, line and reason, a line break as %0A>"
+```
+
+`name` then answers `refused: true`, with those words in `why`. The caller builds
+nothing, ends red and shows the words, and a build that somebody starts by hand
+is the way on. Which failures are a red walk is the caller's to say: every other
+failure in that job writes no such error, and the commit is built after the merge.
+
+The caller reads `refused`, never whether `why` is empty: GitHub drops an output
+that holds something it takes for a secret.
 
 ## What it holds to
 
@@ -43,6 +64,8 @@ seven>`. On anything else, a failed step included, the caller builds the commit.
   changed. The image sets `GIT_SHA` as an environment variable and holds the
   commit nowhere else.
 - A tag that stands is left as it is, since that image may already have run.
+- A red walk refuses the commit whose tree it went through and no other, however
+  the check and the build ended. Only the job named by `job` can say it.
 - The commit's tag comes before `latest`.
 
 ## The image beside the check
