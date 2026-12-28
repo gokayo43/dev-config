@@ -14,6 +14,13 @@
       "description": "@oxlint/plugins describes the syntax tree one oxlint release hands a plugin, and the anti-slop rules are typed against it. The release that counts is the one inside bun-tools' Bun, which only that Bun's documentation names, so the pin moves by hand in the bun-tools PR.",
       "matchPackageNames": ["@oxlint/plugins"],
       "enabled": false
+    },
+    {
+      "description": "Each Postgres service in check.yml and ci.yml is the major its job is there to run: check.yml picks the job by the major its caller deploys, and ci.yml runs the database suites on each of them. A major is added by hand, as a job of its own; the digest and the minor keep moving.",
+      "matchFileNames": [".github/workflows/check.yml", ".github/workflows/ci.yml"],
+      "matchPackageNames": ["postgres"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
     }
   ]
 }

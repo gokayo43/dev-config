@@ -57,6 +57,7 @@ const MONOREPO: Tree = { "turbo.json": '{ "tasks": {} }\n' };
 /** Every variable the validation step reads, so `set -u` grades the case and not the harness. */
 const NOTHING_SET = {
   DATABASE: "none",
+  POSTGRES_MAJOR: "",
   UPGRADE_GATE: "false",
   DB_GATE_EVIDENCE: "",
   ROUTE_ALLOWLIST: "",
@@ -90,7 +91,10 @@ const NOTHING_SET = {
 const variableOf = (input: string): string => input.toUpperCase().replaceAll("-", "_");
 
 /** An input as a caller sets it who means it: a boolean by the word, and any other by a value of its own. */
-const asking = (input: string, value = "what the caller meant by it") => ({
+const asking = (
+  input: string,
+  value = input === "postgres-major" ? "18" : "what the caller meant by it",
+) => ({
   [variableOf(input)]: record(INPUTS[input])["type"] === "boolean" ? "true" : value,
 });
 
@@ -247,9 +251,55 @@ describe("what a caller may pass, and what the jobs do with it", () => {
   // input was a boolean, and left as it stood it is truthy for every string —
   // so `none` and `external` would both start a Postgres nobody asked for, and
   // `external` would run the job the wrapper exists to replace.
-  test("the database job runs on the one value that names it", () => {
-    expect(DATABASE_JOB["if"]).toBe("inputs.database == 'postgres'");
+  //
+  // The wrong implementation for the major is one that leaves the empty value
+  // out of `database`: every caller that names none then runs no database job,
+  // and a skipped job reads as passed.
+  test("a database job runs on the one value that names it, 16 unless the caller names 18", () => {
+    expect(DATABASE_JOB["if"]).toBe(
+      "inputs.database == 'postgres' && (inputs['postgres-major'] == '' || inputs['postgres-major'] == '16')",
+    );
+    expect(record(JOBS["database-18"])["if"]).toBe(
+      "inputs.database == 'postgres' && inputs['postgres-major'] == '18'",
+    );
   });
+
+  // The jobs are two so that each image is a literal. The wrong implementation is
+  // a change made to one of them alone, which gates the callers of the other major
+  // on something else.
+  test("the job on 18 is the job on 16 but for its condition and its server", () => {
+    const but = (job: unknown, image: unknown, options: string) => {
+      const services = record(record(job)["services"]);
+      return {
+        ...record(job),
+        if: "",
+        services: { ...services, postgres: { ...record(services["postgres"]), image, options } },
+      };
+    };
+    const serverOf = (job: unknown) => record(record(record(job)["services"])["postgres"]);
+    const on18 = JOBS["database-18"];
+    expect(but(on18, "", "")).toEqual(but(DATABASE_JOB, "", ""));
+    expect(String(serverOf(DATABASE_JOB)["image"])).toStartWith("postgres:16-");
+    expect(String(serverOf(on18)["image"])).toStartWith("postgres:18-");
+    expect(String(serverOf(on18)["options"])).toBe(
+      String(serverOf(DATABASE_JOB)["options"]).replace("/postgresql/data:", "/postgresql:"),
+    );
+  });
+
+  // Wrong implementation: a value no job runs for, let through, so neither
+  // database job runs and the call passes with its migrations never replayed.
+  test.each(["17", "018", "18.6", "latest"])(
+    "a postgres-major no job starts (%j) is refused",
+    async (value) => {
+      const { status, output } = await ran(VALIDATION, MONOREPO, {
+        ...NOTHING_SET,
+        DATABASE: "postgres",
+        POSTGRES_MAJOR: value,
+      });
+      expect(output).toContain(`::error::postgres-major reads "${value}"`);
+      expect(status).not.toBe(0);
+    },
+  );
 
   // Every address this job hands out is a port the daemon assigned, never a
   // number written here. A fixed one is two failures at once on a self-hosted
