@@ -14,11 +14,11 @@
 # pinned at all is docs/gates/shell-scripts.md, under "Which shellcheck".
 #
 # renovate: datasource=github-release-attachments depName=koalaman/shellcheck
-SHELLCHECK_VERSION=v0.11.0
-SHELLCHECK_SHA256=b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6
+SHELLCHECK_VERSION=v0.12.0
+SHELLCHECK_SHA256=11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e
 # renovate: datasource=github-release-attachments depName=koalaman/shellcheck
-SHELLCHECK_ARM64_VERSION=v0.11.0
-SHELLCHECK_ARM64_SHA256=68a8133197a50beb8803f8d42f9908d1af1c5540d4bb05fdfca8c1fa47decefc
+SHELLCHECK_ARM64_VERSION=v0.12.0
+SHELLCHECK_ARM64_SHA256=67c620344c90f87fe229844d537bc45499c9e6bb93efeb136d0ccf05b6f51aed
 
 # shellcheck source=.github/actions/_lib/pinned-tool.sh
 . "$(dirname "${BASH_SOURCE[0]}")/pinned-tool.sh"

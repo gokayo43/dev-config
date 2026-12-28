@@ -41,7 +41,7 @@ jobs:
     # number, which is also what makes TEST_DATABASE_URL explicit here.
     services:
       postgres:
-        image: postgres:16-alpine@sha256:20edbde7749f822887a1a022ad526fde0a47d6b2be9a8364433605cf65099416
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -56,7 +56,7 @@ jobs:
       # The other major check.yml has a job for. This machine's pg_dump is older than
       # it, so the suites dump it through the server's own container.
       postgres-18:
-        image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+        image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
         env:
           POSTGRES_PASSWORD: postgres
         ports:
@@ -74,7 +74,7 @@ jobs:
       # address, so this instance exists for that suite and nothing else and the
       # step below names it.
       redis:
-        image: redis:7-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 127.0.0.1::6379
         options: >-
@@ -91,7 +91,7 @@ jobs:
       # to adopt the connector. Its health check reaches the server over TCP,
       # which the image's first-start initialisation does not listen on.
       mysql:
-        image: mysql:8.0.42@sha256:63823b8e2cbe4ae0c558155e02d00beba56130fbc3d147efccbdb328ae2dbb9e
+        image: mysql:8.4.11@sha256:0f51e63e537a1f176423fa03ef559aabe6fa4372a53160a44bc7e75da7d15364
         env:
           MYSQL_ROOT_PASSWORD: mysql
         ports:
@@ -146,7 +146,7 @@ jobs:
           sudo -n apparmor_parser -r /etc/apparmor.d/bwrap
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: 24.24.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
