@@ -279,7 +279,11 @@ jobs:
               try {
                 const action = Bun.YAML.parse(await Bun.file(file).text());
                 if (!action.name || !action.description) problems.push({ file, message: "needs a name and a description" });
-                if (action.runs?.using !== "composite") problems.push({ file, message: "runs.using must be composite" });
+                const { using, main } = action.runs ?? {};
+                if (using === "node24") {
+                  const script = `${file.slice(0, file.lastIndexOf("/"))}/${main}`;
+                  if (!main || !(await Bun.file(script).exists())) problems.push({ file, message: `runs.main names no file: ${main}` });
+                } else if (using !== "composite") problems.push({ file, message: "runs.using must be composite or node24" });
                 for (const step of action.runs?.steps ?? []) {
                   if (!step.run) continue;
                   if (!step.shell) problems.push({ file, message: `step "${step.name ?? step.run.split("\n")[0]}" has run without shell` });

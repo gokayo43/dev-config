@@ -1,0 +1,368 @@
+/**
+ * Puts the image a landing tested under the name a deploy asks for.
+ *
+ * `keep` leaves the image in `<image>-tested`, a package nothing deploys from,
+ * and a notice on its own job that says which tree and which image that was.
+ * After the merge `name` gives that very image the merge's commit and pushes it
+ * as `sha-<commit>`, or says why it cannot, and the caller then builds the
+ * commit. `clear` empties `<image>-tested` of what is a day old.
+ *
+ * Only the notice says what was tested, never the registry: every job that may
+ * push can write there, and a notice comes from its own job alone.
+ *
+ * It imports no package and nothing of Bun's: it holds a token that can push the
+ * image, and GitHub's own Node runs it.
+ */
+import { createHash } from "node:crypto";
+import { openAsBlob } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const NOTICE = "Tested image";
+const KEPT_MS = 24 * 60 * 60 * 1000;
+const TIMEOUT_MS = 60_000;
+
+/** The name of the run of a separate workflow that built the image of `head`, which that workflow gives it as its `run-name`. */
+const runName = (head: string) => `Image of ${head}`;
+
+/** What GitHub knows of a commit on the default branch and of the runs before its merge. */
+export interface Merged {
+  readonly tree: string;
+  /** What an image of this commit has to have been compared with, empty where nothing is. */
+  readonly against: string;
+  /** How the check of what was merged ended, null where there was none. */
+  readonly check: string | null;
+  /** How the run that built the image ended, null where there was none. */
+  readonly build: string | null;
+  /** What the job that kept the image said of it. */
+  readonly notices: readonly string[];
+}
+
+/** The digest of the image that was tested as this very commit, or why there is none. */
+export function testedImage({
+  tree,
+  against,
+  check,
+  build,
+  notices,
+}: Merged): { digest: string } | { no: string } {
+  if (check !== "success")
+    return { no: `the check of what was merged ended as ${check ?? "none at all"}` };
+  if (build !== "success")
+    return { no: `the build of its image ended as ${build ?? "none at all"}` };
+  const [said = "", ...more] = notices;
+  const [, tested, digest, compared = ""] =
+    /^([0-9a-f]{40}) (sha256:[0-9a-f]{64})(?: ([0-9a-f]{40}))?$/.exec(said) ?? [];
+  if (tested === undefined || digest === undefined || more.length > 0)
+    return { no: `the check names ${notices.length === 0 ? "no" : "no single"} tested image` };
+  if (tested !== tree) return { no: `the check tested the tree ${tested}, and this is ${tree}` };
+  if (compared !== against)
+    return {
+      no: `the image was compared with ${compared || "nothing"}, and now that is ${against || "nothing"}`,
+    };
+  return { digest };
+}
+
+/* What this reads of GitHub's answers and of the registry's. One of another
+   shape fails where it is read, and the caller then builds the commit. */
+interface Commit {
+  commit: { tree: { sha: string } };
+  parents: { sha: string }[];
+}
+interface Run {
+  id: number;
+  status: string;
+  conclusion: string | null;
+  display_title: string;
+}
+interface Runs {
+  workflow_runs: Run[];
+}
+interface Jobs {
+  jobs: { id: number; name: string }[];
+}
+type Notices = { title: string | null; message: string }[];
+/* Newest first. */
+type Versions = { id: number; created_at: string }[];
+interface Manifest {
+  mediaType: string;
+  config: { digest: string };
+  layers: { digest: string }[];
+}
+
+const digestOf = (body: string) => `sha256:${createHash("sha256").update(body).digest("hex")}`;
+
+/** What the registry answered for `digest`, once it is that. */
+async function checked(answer: Response, digest: string): Promise<string> {
+  const body = await answer.text();
+  if (digestOf(body) !== digest) throw new Error(`the registry holds another ${digest}`);
+  return body;
+}
+
+/** An answer's JSON as the shape its reader names. */
+async function json<T>(answer: Response): Promise<T> {
+  // oxlint-disable-next-line typescript/consistent-type-assertions -- a schema needs a package, and none may run beside this job's token
+  return (await answer.json()) as T;
+}
+
+/** An answer with one of the statuses `wanted`, or a throw. */
+async function ask(url: string, wanted: readonly number[], init: RequestInit = {}) {
+  const answer = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+  if (!wanted.includes(answer.status)) {
+    const { host, pathname } = new URL(url);
+    throw new Error(`${init.method ?? "GET"} ${host}${pathname} answered ${answer.status}`);
+  }
+  return answer;
+}
+
+export interface Job {
+  /** GitHub's API and the registry, as origins. */
+  readonly api: string;
+  readonly registry: string;
+  /** The repository on GitHub, and the image's name inside the registry. */
+  readonly repository: string;
+  readonly image: string;
+  readonly actor: string;
+  readonly token: string;
+}
+
+const github = async ({ api, token }: Job, path: string, wanted = [200], method = "GET") =>
+  await ask(`${api}${path}`, wanted, {
+    method,
+    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },
+  });
+
+const read = async (job: Job, path: string) =>
+  await github(job, `/repos/${job.repository}/${path}`);
+
+async function commitOf(job: Job, commit: string) {
+  const { commit: made, parents } = await json<Commit>(await read(job, `commits/${commit}`));
+  return { tree: made.tree.sha, head: parents[1]?.sha };
+}
+
+/** Which workflows say what was tested, and how long to wait for them. */
+export interface Asked {
+  readonly check: string;
+  readonly builder: string;
+  readonly job: string;
+  readonly against: string;
+  /** For how long an image that is still being built is waited for, and how often it is asked after. */
+  readonly waitMs: number;
+  readonly everyMs: number;
+}
+
+const stateOf = ({ conclusion, status }: Run) => conclusion ?? status;
+
+/** The one run of `runs`, or in words why there is no such. */
+function only(runs: readonly Run[]): Run | string | null {
+  const [run, ...others] = runs;
+  if (run === undefined) return null;
+  return others.length > 0 ? `one of ${runs.length} that ran` : run;
+}
+
+/** The runs of the check on `head`. A draft's run skips every job and says
+    nothing. Two that did not skip can be of two pull requests, and nothing here
+    says which of them was merged. */
+async function checkOf(job: Job, { check }: Asked, head: string) {
+  const query = `event=pull_request&per_page=50&head_sha=${head}`;
+  const { workflow_runs: runs } = await json<Runs>(
+    await read(job, `actions/workflows/${check}/runs?${query}`),
+  );
+  return only(runs.filter(({ conclusion }) => conclusion !== "skipped"));
+}
+
+/** The run of the workflow of its own that built the image of `head`. GitHub
+    hangs such a run on the default branch's commit of that moment, so only the
+    name it gave itself says what it built. */
+async function builderOf(job: Job, { builder }: Asked, head: string) {
+  const { workflow_runs: runs } = await json<Runs>(
+    await read(job, `actions/workflows/${builder}/runs?event=workflow_run&per_page=100`),
+  );
+  return only(runs.filter(({ display_title: title }) => title === runName(head)));
+}
+
+/** That run once it has ended, or as it stands after `waitMs`. */
+async function endOf(job: Job, asked: Asked, head: string) {
+  const until = Date.now() + asked.waitMs;
+  for (;;) {
+    const run = await builderOf(job, asked, head);
+    if (run === null || typeof run === "string") return run;
+    if (run.status === "completed" || Date.now() >= until) return run;
+    await new Promise((resolve) => {
+      setTimeout(resolve, asked.everyMs);
+    });
+  }
+}
+
+async function noticesOf(job: Job, { job: kept }: Asked, run: Run) {
+  const { jobs } = await json<Jobs>(await read(job, `actions/runs/${run.id}/jobs?per_page=100`));
+  const image = jobs.find(({ name }) => name === kept);
+  if (image === undefined) return [];
+  const said = await json<Notices>(await read(job, `check-runs/${image.id}/annotations`));
+  return said.flatMap(({ title, message }) => (title === NOTICE ? [message] : []));
+}
+
+async function merged(job: Job, asked: Asked, commit: string): Promise<Merged> {
+  const { tree, head } = await commitOf(job, commit);
+  const nothing = { tree, against: asked.against, check: null, build: null, notices: [] };
+  if (head === undefined) return nothing;
+  const check = await checkOf(job, asked, head);
+  if (check === null || typeof check === "string") return { ...nothing, check };
+  if (stateOf(check) !== "success") return { ...nothing, check: stateOf(check) };
+  const build = asked.builder === "" ? check : await endOf(job, asked, head);
+  if (build === null || typeof build === "string") return { ...nothing, check: "success", build };
+  return {
+    ...nothing,
+    check: "success",
+    build: stateOf(build),
+    notices: await noticesOf(job, asked, build),
+  };
+}
+
+/* The registry answers 404 for a tag that holds a kind the question does not
+   name, so a tag is asked for by all four. The first two are one image's own,
+   as skopeo packs it and as Docker's containerd store does. */
+const MANIFESTS = [
+  "application/vnd.docker.distribution.manifest.v2+json",
+  "application/vnd.oci.image.manifest.v1+json",
+  "application/vnd.docker.distribution.manifest.list.v2+json",
+  "application/vnd.oci.image.index.v1+json",
+];
+const ACCEPT = { accept: MANIFESTS.join(", ") };
+const parsed = async (manifest: string) => await json<Manifest>(new Response(manifest));
+
+/** The two packages of an image in the registry: the one a deploy asks, and
+    the one a landing leaves what it tested in. */
+async function openRegistry({ registry, image, actor, token }: Job) {
+  const asked = [image, `${image}-tested`].map((name) => `scope=repository:${name}:pull,push`);
+  const signedIn = await ask(`${registry}/token?service=ghcr.io&${asked.join("&")}`, [200], {
+    headers: { authorization: `Basic ${btoa(`${actor}:${token}`)}` },
+  });
+  const { token: opened } = await json<{ token: string }>(signedIn);
+  const inside = (name: string) => {
+    const call = async (path: string, wanted: readonly number[], init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      headers.set("authorization", `Bearer ${opened}`);
+      return await ask(new URL(path, `${registry}/v2/${name}/`).href, wanted, { ...init, headers });
+    };
+    return {
+      name,
+      async has(tag: string) {
+        return (await call(`manifests/${tag}`, [200, 404], { headers: ACCEPT })).status === 200;
+      },
+      async manifest(digest: string) {
+        return await checked(await call(`manifests/${digest}`, [200], { headers: ACCEPT }), digest);
+      },
+      async settings(digest: string) {
+        return await checked(await call(`blobs/${digest}`, [200]), digest);
+      },
+      async holds(digest: string) {
+        return (await call(`blobs/${digest}`, [200, 404], { method: "HEAD" })).status === 200;
+      },
+      /** Takes a layer over from another package, inside the registry. Any
+          answer but 201 means that it wants the bytes sent. */
+      async take(digest: string, from: string) {
+        const query = new URLSearchParams({ mount: digest, from });
+        await call(`blobs/uploads/?${query.toString()}`, [201], { method: "POST" });
+      },
+      /** The registry refuses a body that is not `digest`. */
+      async add(digest: string, body: string | Blob) {
+        const begun = await call("blobs/uploads/", [202], { method: "POST" });
+        const where = new URL(begun.headers.get("location") ?? "", registry);
+        where.searchParams.set("digest", digest);
+        const type = { "content-type": "application/octet-stream" };
+        await call(where.href, [201], { method: "PUT", headers: type, body });
+      },
+      async tag(tag: string, manifest: string) {
+        const type = { "content-type": (await parsed(manifest)).mediaType };
+        await call(`manifests/${tag}`, [201], { method: "PUT", headers: type, body: manifest });
+      },
+    };
+  };
+  return { deployed: inside(image), tested: inside(`${image}-tested`) };
+}
+type Registry = Awaited<ReturnType<typeof openRegistry>>;
+
+/** Sends the image packed in `folder`, as skopeo's `dir:` writes one, under the
+    name of `tree`, and answers its digest. Every layer at once: skopeo sends a
+    folder's one after another, 85 s for an image of 35. */
+export async function sendTested(job: Job, folder: string, tree: string): Promise<string> {
+  const { tested } = await openRegistry(job);
+  const manifest = await readFile(join(folder, "manifest.json"), "utf8");
+  const { config, layers } = await parsed(manifest);
+  const parts = new Set([config, ...layers].map(({ digest }) => digest));
+  await Promise.all(
+    Array.from(parts, async (digest) => {
+      if (!(await tested.holds(digest)))
+        await tested.add(digest, await openAsBlob(join(folder, digest.replace("sha256:", ""))));
+    }),
+  );
+  await tested.tag(tree, manifest);
+  return digestOf(manifest);
+}
+
+/** The notice that says that the image `digest` was tested as `tree`, once compared with `against`. */
+export const keptNotice = (tree: string, digest: string, against: string) =>
+  `::notice title=${NOTICE}::${[tree, digest, against].filter((part) => part !== "").join(" ")}`;
+
+/** The tested image as the image of `commit`, its layers and settings in place, and no tag on it yet. */
+async function renamed(job: Job, { deployed, tested }: Registry, digest: string, commit: string) {
+  const manifest = await tested.manifest(digest);
+  const { config, layers } = await parsed(manifest);
+  const settings = await tested.settings(config.digest);
+  const built = /"GIT_SHA=([0-9a-f]{40})"/.exec(settings)?.[1];
+  if (built === undefined) throw new Error("the tested image names no commit");
+  const [of, asked] = await Promise.all(
+    [built, commit].map(async (one) => await commitOf(job, one)),
+  );
+  if (of?.tree !== asked?.tree) throw new Error(`the tested image was built from ${built}`);
+  const own = settings.replaceAll(built, commit);
+  /* Two steps of a Dockerfile that change nothing leave the same layer twice. */
+  const parts = new Set(layers.map((layer) => layer.digest));
+  await Promise.all([
+    ...Array.from(parts, async (layer) => {
+      await deployed.take(layer, tested.name);
+    }),
+    deployed.add(digestOf(own), own),
+  ]);
+  /* The settings' length stays, since one commit is as long as another. */
+  return manifest.replace(config.digest, digestOf(own));
+}
+
+/** What `name` did: the image stands under its tag, with what went wrong beside
+    that, or it does not and the caller builds it. */
+export type Naming = { named: true; warning?: string } | { named: false; why: string };
+
+/** Puts the image tested as `commit` under its tag. */
+export async function nameTested(job: Job, asked: Asked, commit: string): Promise<Naming> {
+  const registry = await openRegistry(job);
+  const tag = `sha-${commit.slice(0, 7)}`;
+  /* An image that may already have run keeps its tag, whoever starts this again. */
+  if (await registry.deployed.has(tag)) return { named: true };
+  const tested = testedImage(await merged(job, asked, commit));
+  if ("no" in tested) return { named: false, why: tested.no };
+  const manifest = await renamed(job, registry, tested.digest, commit);
+  await registry.deployed.tag(tag, manifest);
+  /* No deploy reads latest, so the image is named without it. */
+  try {
+    await registry.deployed.tag("latest", manifest);
+  } catch (error) {
+    return { named: true, warning: `latest stays behind: ${String(error)}` };
+  }
+  return { named: true };
+}
+
+/** Deletes the tested images of over a day ago, landed or not, and says how
+    many. The newest stays, since GitHub deletes no package's last image. */
+export async function clearTested(job: Job, now: number): Promise<number> {
+  const [owner = "", name = ""] = job.image.split("/");
+  const versions = `/orgs/${owner}/packages/container/${name}-tested/versions`;
+  const answer = await github(job, `${versions}?per_page=100`, [200, 404]);
+  if (answer.status === 404) return 0;
+  const [, ...older] = await json<Versions>(answer);
+  const old = older.filter(({ created_at: made }) => now - Date.parse(made) > KEPT_MS);
+  await Promise.all(
+    old.map(async ({ id }) => await github(job, `${versions}/${id}`, [204], "DELETE")),
+  );
+  return old.length;
+}

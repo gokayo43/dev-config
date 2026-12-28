@@ -1,0 +1,54 @@
+name: Tested image
+description: >-
+  Puts the very image a landing tested under the tag a deploy asks for, after the
+  merge and with no second build. `keep`, `name` and `clear`, what the calling
+  workflows owe, and when the caller builds after all: docs/actions/tested-image.md.
+
+inputs:
+  step:
+    description: "`keep` in the job that tested the image, `name` and `clear` after the merge."
+    required: true
+  image:
+    description: The image as a deploy asks for it, `<registry>/<owner>/<name>`, without a tag.
+    required: true
+  tree:
+    description: "For `keep`: the git tree the image was built from."
+    default: ""
+  digest:
+    description: "For `keep`: the image, where the job sent it to `<image>-tested` itself."
+    default: ""
+  folder:
+    description: "For `keep`: the image as skopeo's `dir:` packs one, where this step is to send it."
+    default: ""
+  against:
+    description: >-
+      What the image was compared with before it was kept, as one git object, where
+      that can change before the merge. `name` refuses an image kept under another.
+    default: ""
+  check:
+    description: "For `name`: the file of the workflow that tests a pull request, such as `ci.yml`."
+    default: ""
+  builder:
+    description: >-
+      For `name`: the file of the workflow that kept the image, where that is not
+      `check` itself but one that `check` starts through `workflow_run`.
+    default: ""
+  job:
+    description: "For `name`: the job that ran `keep`."
+    default: image
+  wait:
+    description: "For `name`: how many seconds an image that is still being built is waited for."
+    default: "0"
+  token:
+    description: The job's token.
+    default: ${{ github.token }}
+
+outputs:
+  named:
+    description: "`true` once the image stands under the commit's tag. Anything else: build it."
+
+# GitHub's own Node runs it, so it needs nothing of the job it runs in, and
+# nothing that job installed runs beside its token.
+runs:
+  using: node24
+  main: tested-image.main.ts

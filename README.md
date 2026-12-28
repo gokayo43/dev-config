@@ -55,6 +55,10 @@ settings every repo shares; what a single gate asserts, and why, lives beside it
 | `architecture`        | [docs/gates/architecture.md](docs/gates/architecture.md), which a repo runs itself, as the command `architecture` or from a test                                                                                                                       |
 | `test-kinds`          | [docs/gates/test-kinds.md](docs/gates/test-kinds.md), which a repo runs itself, as the command `test-kinds`                                                                                                                                            |
 
+One action is no gate: [`tested-image`](docs/actions/tested-image.md) puts the image a
+landing tested under the tag a deploy asks for, so that nothing is built again
+after the merge.
+
 Beside the gates CI runs are the modules a consuming repo **imports**. A gate
 refuses a tree from the outside; an export is code the repo calls, and it is the
 shape a rule takes when what it grades is only visible from inside the repo — an
