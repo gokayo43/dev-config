@@ -296,6 +296,7 @@ runner that produced it:
 A floor that failed and an app that never answered its health poll leave the
 same evidence behind. A gate that passed and a cancelled run upload nothing,
 because stored files count against the account's storage, and that holds for a
-gate that passed in a run where a later step or another job failed. The boot step still prints `server.log` into its own output when it gives up,
-because a failure you can read without downloading anything is one fewer round
-trip.
+gate that passed in a run where a later step or another job failed. What is
+uploaded is gone after three days. The boot step still prints `server.log` into
+its own output when it gives up, because a failure you can read without
+downloading anything is one fewer round trip.
