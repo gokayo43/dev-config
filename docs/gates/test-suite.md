@@ -96,7 +96,7 @@ restricts unprivileged user namespaces
 AppArmor profile that lets `bwrap` create one. Running the seal needs no
 sudoers line. On a machine of the caller's own with passwordless sudo and apt,
 such as a managed runner's fresh Ubuntu 24.04 VM, `check.yml`'s
-`seal-setup: true` installs both before the install step; README's
+`seal-setup: true` sees to both before the install step; README's
 [Where it runs](../../README.md#where-it-runs) says what it changes on the
 machine.
 
