@@ -3,9 +3,11 @@ description: >-
   Puts one exact version of Bun in ~/.bun/bin and on the PATH, with bunx beside
   it, and reads and writes no cache. It takes Bun from npm's registry, where the
   job fetches its packages anyway, and from GitHub's release download only where
-  the registry fails, refuses or stalls for 20 seconds, so a refusal of either
-  alone fails no job. A Bun already in ~/.bun/bin that answers the version is
-  used as it stands. A job that holds a token which can publish takes Bun from
+  the registry fails, refuses or stalls for 20 seconds, so on Linux on x64 a
+  refusal of either alone fails no job. On any other machine it takes Bun from
+  GitHub alone. A Bun already in ~/.bun/bin that answers the version is used as
+  it stands. Jobs that run at the same time in one home folder share that Bun, so
+  they ask for the same version or the later one changes it for both. A job that holds a token which can publish takes Bun from
   setup-bun alone instead, since this widens where its Bun may come from.
 
 inputs:

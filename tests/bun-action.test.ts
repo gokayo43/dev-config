@@ -3,6 +3,7 @@ import { chmod, mkdir, open, readdir, stat } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 
+import { isList, record } from "../.github/actions/_lib/gate.ts";
 import { actionStep } from "./action-step.ts";
 import { scratch } from "./tree.ts";
 
@@ -12,6 +13,8 @@ import { scratch } from "./tree.ts";
  * case's, so the Bun of the machine running the suite is never in reach, and a
  * `uname` first on the PATH says which machine the step is on.
  */
+
+const ACTION = new URL("../.github/actions/bun/action.yml", import.meta.url).pathname;
 
 const ASKED = "1.4.4";
 const OLD = "1.4.3";
@@ -70,11 +73,11 @@ async function registry(root: string, answer: Answer) {
   };
 }
 
-/** A machine with a home folder of its own, a checkout whose package.json names `packageManager`, and a Bun answering `there` in ~/.bun/bin, or none. */
+/** A machine with a home folder of its own, a checkout whose package.json names `packageManager`, and a Bun answering `there` in ~/.bun/bin, or no ~/.bun at all. */
 async function machine(root: string, packageManager: string, there: string | null, uname: string) {
   const home = join(root, "home");
   const bin = join(home, ".bun", "bin");
-  await mkdir(bin, { recursive: true });
+  await mkdir(home, { recursive: true });
   if (there !== null) {
     await Bun.write(join(bin, "bun"), `#!/bin/sh\necho ${there}\n`);
     await chmod(join(bin, "bun"), 0o755);
@@ -234,8 +237,24 @@ describe("Bun from npm's registry", () => {
       output: `version=${ASKED}\n`,
     });
     expect(server.asked).toEqual([]);
-    expect(await readdir(on.bin)).toEqual([]);
+    expect(await readdir(on.home)).toEqual([]);
   });
+});
+
+// The step after bun.sh. Without the version handed on, setup-bun takes the
+// newest Bun in a repository whose package.json names none, so its checks pass on
+// another Bun than the one asked for and nothing says so.
+test("setup-bun is handed the version bun.sh settled on, and no cache", async () => {
+  const document = record(Bun.YAML.parse(await Bun.file(ACTION).text()));
+  const steps = record(document["runs"])["steps"];
+  const [first, second, ...others] = (isList(steps) ? [...steps] : []).map(record);
+  expect(first?.["id"]).toBe("npm");
+  expect(second?.["uses"]).toStartWith("oven-sh/setup-bun@");
+  expect(second?.["with"]).toEqual({
+    "bun-version": "${{ steps.npm.outputs.version }}",
+    "no-cache": true,
+  });
+  expect(others).toEqual([]);
 });
 
 describe("a version setup-bun would ask GitHub to resolve", () => {
@@ -265,7 +284,7 @@ describe("a version setup-bun would ask GitHub to resolve", () => {
         output: "",
       });
       expect(server.asked).toEqual([]);
-      expect(await readdir(on.bin)).toEqual([]);
+      expect(await readdir(on.home)).toEqual([]);
     },
   );
 });
