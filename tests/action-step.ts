@@ -17,12 +17,14 @@ const EXPRESSION = /\$\{\{ (\w+)(?:\.([\w.-]+)|\['([\w-]+)'\]) \}\}/gu;
  * Runs the step of `<action>/action.yml` that starts `main`, in `cwd`. Each
  * expression in its `env` is what `context` says, by the name the expression
  * has: `inputs.database`, `github.base_ref`. One it does not hold throws.
+ * `environment` is what the job's machine holds beside it, such as `HOME`.
  */
 export async function actionStep(
   action: string,
   main: string,
   context: Readonly<Record<string, string>>,
   cwd: string,
+  environment: Readonly<Record<string, string>> = {},
 ): Promise<{ readonly status: number; readonly stdout: string }> {
   const document = record(
     Bun.YAML.parse(await Bun.file(join(ACTIONS, action, "action.yml")).text()),
@@ -53,6 +55,7 @@ export async function actionStep(
     cwd,
     env: {
       ...plainly(Bun.env),
+      ...environment,
       GITHUB_ACTION_PATH: join(ACTIONS, action),
       ...Object.fromEntries(handed),
     },

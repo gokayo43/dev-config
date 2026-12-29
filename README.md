@@ -2733,9 +2733,19 @@ template's scaffolder is the one here — points this at that tree as well: a
 secret written by a generator is in no commit the checkout's scan will ever
 read.
 
-`setup-bun` is given no version input on purpose: with none it reads the repo's
+Both jobs take Bun through [`bun`](.github/actions/bun/action.yml), which is
+given no version input on purpose: with none it reads the repo's
 `packageManager` field from `package.json`, so CI and the dev machine never
-drift. [The repo contract](docs/gates/repo-contract.md) holds the Bun images named in a
+drift, and it refuses a version that is not three plain numbers. It takes Bun
+from npm's registry, and from GitHub's release download, through `setup-bun`,
+only where the registry fails, refuses or stalls for 20 seconds, so a refusal of
+either alone fails no job, and it reads and writes no cache. A Bun already in
+`~/.bun/bin` that answers the version, as the fleet's own runners keep one, is
+used as it stands, and a new one reaches that name by rename, so a job on the
+same machine never meets half a file. Its log says which road it took. A job
+that holds a token which can publish uses `setup-bun` alone instead, since the
+action widens where its Bun may come from.
+[The repo contract](docs/gates/repo-contract.md) holds the Bun images named in a
 repo's Dockerfiles, compose files and workflows to the same field, and its page
 lists what it does not read.
 
