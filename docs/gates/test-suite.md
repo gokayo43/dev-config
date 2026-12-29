@@ -277,7 +277,8 @@ take that decision back, in either direction.
 The report is uploaded when the suite or one of these checks fails, because that
 is when the per-test detail is worth having. A suite that passed and a cancelled
 run upload nothing, because stored files count against the account's storage, and
-that holds for a suite that passed in a job where a later step failed.
+that holds for a suite that passed in a job where a later step failed. A stored
+report is gone after three days.
 
 ## Cancellation
 

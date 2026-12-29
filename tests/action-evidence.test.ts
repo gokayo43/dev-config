@@ -125,6 +125,15 @@ describe("what a published action keeps", () => {
     for (const step of uploads) expect(record(step)["if"]).toBe("${{ failure() }}");
   });
 
+  // An upload that names no time stays 90 days, and GitHub counts every hour of
+  // them against a month's free storage. A month that is used up refuses every
+  // upload of the account until the next.
+  test.each(publishing)("$name keeps what it uploads for three days", ({ uploads }) => {
+    for (const step of uploads) {
+      expect(record(record(step)["with"])["retention-days"]).toBe(3);
+    }
+  });
+
   // GitHub counts a step that may fail as passed, and `failure()` then never holds.
   test.each(publishing)("$name lets none of its steps fail unnoticed", ({ steps }) => {
     for (const step of steps) expect(record(step)["continue-on-error"]).toBeUndefined();

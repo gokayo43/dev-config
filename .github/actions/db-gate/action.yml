@@ -364,3 +364,4 @@ runs:
           ${{ runner.temp }}/server.log
         # Each of these is written by a step that may not have been reached.
         if-no-files-found: ignore
+        retention-days: 3

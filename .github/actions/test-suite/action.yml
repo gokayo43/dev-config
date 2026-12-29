@@ -234,3 +234,4 @@ runs:
         # bun writes it before either check reads it, but a run that died on the
         # command itself never got that far.
         if-no-files-found: ignore
+        retention-days: 3
