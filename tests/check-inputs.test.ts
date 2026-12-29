@@ -622,8 +622,8 @@ describe("the runner a caller names, and its machine setup", () => {
   /**
    * Both steps' scripts run as `shell: bash` runs them, on a PATH holding nothing
    * but stand-ins: a `sudo` that logs what it was asked and fails an apt verb
-   * as many times as the case says, with apt's words for a held lock, and a
-   * `sleep` that only logs. The script is first held to name no program by
+   * as many times as the case says, with apt's words for a held lock, a `sysctl`
+   * that answers as the case's kernel, and a `sleep` that only logs. The script is first held to name no program by
    * path, so the real sudo, apt-get and apparmor_parser are out of its reach.
    */
   async function sealRun(
@@ -632,7 +632,9 @@ describe("the runner a caller names, and its machine setup", () => {
     kernel: "restricts" | "has no AppArmor" = "restricts",
   ) {
     const scripts = [scriptOf(only(SEALS).step), scriptOf(only(WAITS).step)];
-    expect(scripts.join("\n")).not.toMatch(/\/(sudo|apt-get|apparmor_parser|env|sleep|tee)\b/u);
+    expect(scripts.join("\n")).not.toMatch(
+      /\/(sudo|apt-get|apparmor_parser|env|sleep|sysctl|tee)\b/u,
+    );
     await using bin = await scratch();
     const log = join(bin.root, "calls.log");
     await Bun.write(
