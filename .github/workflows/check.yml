@@ -85,9 +85,9 @@ on:
       seal-setup:
         description: >-
           Sets up the machine for the sealed suite before the caller's setup command:
-          installs bubblewrap, writes the AppArmor profile
-          `/etc/apparmor.d/bwrap` over any file already there, which lets
-          `/usr/bin/bwrap` take a user namespace for every user of the machine, and
+          installs bubblewrap, and where AppArmor restricts user namespaces writes
+          the profile `/etc/apparmor.d/bwrap` over any file already there, which lets
+          `/usr/bin/bwrap` take one for every user of the machine, and
           loads it, all through `sudo -n`. For a
           fresh Ubuntu 24.04 machine with passwordless sudo, such as a managed
           runner's. Refused when `runner` is empty or is `self-hosted`, `linux` or
@@ -638,7 +638,8 @@ jobs:
       # to restart, five seconds for a machine that restarts nothing.
       # A profile for /usr/bin/bwrap rather than
       # kernel.apparmor_restrict_unprivileged_userns=0, which would lift the
-      # restriction for every program on the machine.
+      # restriction for every program on the machine. A kernel without AppArmor has no
+      # such setting and loads no profile, and restricts nobody (Avrea, 2026-12-29).
       - name: The seal's machine setup
         if: inputs['seal-setup']
         shell: bash
@@ -674,6 +675,7 @@ jobs:
               retried sudo -n apt-get update
               retried "${install[@]}"
             fi
+            [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1 ] || exit 0
             sudo -n tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
           abi <abi/4.0>,
           include <tunables/global>

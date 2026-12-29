@@ -622,13 +622,19 @@ describe("the runner a caller names, and its machine setup", () => {
   /**
    * Both steps' scripts run as `shell: bash` runs them, on a PATH holding nothing
    * but stand-ins: a `sudo` that logs what it was asked and fails an apt verb
-   * as many times as the case says, with apt's words for a held lock, and a
-   * `sleep` that only logs. The script is first held to name no program by
+   * as many times as the case says, with apt's words for a held lock, a `sysctl`
+   * that answers as the case's kernel, and a `sleep` that only logs. The script is first held to name no program by
    * path, so the real sudo, apt-get and apparmor_parser are out of its reach.
    */
-  async function sealRun(fails: { update: number; install: number }, fetches?: "sound" | "other") {
+  async function sealRun(
+    fails: { update: number; install: number },
+    fetches?: "sound" | "other",
+    kernel: "restricts" | "has no AppArmor" = "restricts",
+  ) {
     const scripts = [scriptOf(only(SEALS).step), scriptOf(only(WAITS).step)];
-    expect(scripts.join("\n")).not.toMatch(/\/(sudo|apt-get|apparmor_parser|env|sleep|tee)\b/u);
+    expect(scripts.join("\n")).not.toMatch(
+      /\/(sudo|apt-get|apparmor_parser|env|sleep|sysctl|tee)\b/u,
+    );
     await using bin = await scratch();
     const log = join(bin.root, "calls.log");
     await Bun.write(
@@ -657,6 +663,13 @@ describe("the runner a caller names, and its machine setup", () => {
         "",
       ].join("\n"),
     );
+    await Bun.write(
+      join(bin.root, "sysctl"),
+      kernel === "restricts"
+        ? '#!/bin/bash\n[ "$*" = "-n kernel.apparmor_restrict_unprivileged_userns" ] && echo 1\n'
+        : '#!/bin/bash\necho "sysctl: cannot stat" >&2\nexit 255\n',
+    );
+    await chmod(join(bin.root, "sysctl"), 0o755);
     await Bun.write(join(bin.root, "sleep"), '#!/bin/bash\necho "sleep $*" >> "$LOG"\n');
     await chmod(join(bin.root, "sudo"), 0o755);
     // The package that the address serves is a word here, and the stand-in for the
@@ -743,6 +756,14 @@ describe("the runner a caller names, and its machine setup", () => {
       "tee /etc/apparmor.d/bwrap",
       "apparmor_parser -r",
     ]);
+  });
+
+  // Wrong implementation: the profile loaded on every machine, which fails the whole
+  // run on one whose kernel has no AppArmor.
+  test("a machine without AppArmor gets the package and no profile", async () => {
+    const { status, calls } = await sealRun({ update: 0, install: 0 }, "sound", "has no AppArmor");
+    expect(status).toBe(0);
+    expect(calls.map((call) => call.split(" ").slice(0, 2).join(" "))).toEqual(["dpkg --install"]);
   });
 
   // Wrong implementation: the checksum left out, or on a line of its own, whose
