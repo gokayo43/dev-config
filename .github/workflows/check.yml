@@ -689,13 +689,7 @@ jobs:
 
       - uses: gokayo43/dev-config/.github/actions/secret-scan@3625a627733003bcc51c1ef81fa530dbe84b1048 # v0.107.0
 
-      # Without setup-bun's cache, here and in the database job. A run on a pull request
-      # finds the copies its own branch or main saved, so a repository that runs nothing
-      # on main packs 75 MB in every run that no other run finds, three to four seconds
-      # of it, while fetching Bun anew takes one (2026-12-27).
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          no-cache: true
+      - uses: gokayo43/dev-config/.github/actions/bun@85a673e47bff5a82367ddad9cbdb8dede5f22ad1 # v0.115.0
 
       # The declarative gates read the tree as committed, so they run before the
       # install: a repo that has drifted out of the contract says so in seconds
@@ -712,7 +706,7 @@ jobs:
           stack-allowlist: ${{ inputs.stack-allowlist }}
 
       # The caller's own workflows were schema-checked and pin-checked by
-      # nothing until this ran here. Needs the Bun that setup-bun installed.
+      # nothing until this ran here. Needs the Bun that the Bun action installed.
       # In the background, here and below: each reads files that no step of this
       # workflow writes while it runs, and most of the job's seconds are the suite's, which leaves a
       # processor idle now and then. GitHub fails the job over one that failed, at the
@@ -888,9 +882,7 @@ jobs:
       - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
         uses: gokayo43/dev-config/.github/actions/change-history@3625a627733003bcc51c1ef81fa530dbe84b1048 # v0.107.0
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          no-cache: true
+      - uses: gokayo43/dev-config/.github/actions/bun@85a673e47bff5a82367ddad9cbdb8dede5f22ad1 # v0.115.0
 
       - uses: gokayo43/dev-config/.github/actions/install@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
