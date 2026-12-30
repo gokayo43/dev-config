@@ -206,7 +206,7 @@ const UNRESOLVED = /Glob pattern "([^"]*)" did not result in any files\./g;
 /**
  * How Stryker is asked to mutate exactly these lines with the house runner, and
  * with exactly the named tests when a repo names them. With none named the
- * config carries no `bun` block, and the runner walks the project.
+ * config names no test file, and the runner walks the project.
  */
 export function strykerConfig(
   mutate: readonly string[],
