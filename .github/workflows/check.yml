@@ -802,7 +802,7 @@ jobs:
       # minutes hold, and it then points at changing fewer domain files.
       - if: inputs['mutation-lane']
         timeout-minutes: 10
-        uses: gokayo43/dev-config/.github/actions/mutation-lane@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
+        uses: gokayo43/dev-config/.github/actions/mutation-lane@04a6d3d4989dce3a03054c4ac0bf756c5d8c957b # v0.117.0
         with:
           mutation-tests: ${{ inputs['mutation-tests'] }}
           mutation-case-timeout: ${{ inputs['mutation-case-timeout'] }}
