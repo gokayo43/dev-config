@@ -95,18 +95,6 @@ export function baselineProblem(wrote: string, tests: Tests): Problem | undefine
   };
 }
 
-/** The floor as a fraction, refused rather than defaulted — a default publishes a promise nobody made. */
-export function floorFrom(value: string): number | undefined {
-  if (value.trim() === "") return undefined;
-  const floor = Number(value);
-  if (!Number.isFinite(floor) || floor < 0 || floor > 1) {
-    throw new Error(
-      `mutation-floor is '${value}' — write it as a fraction between 0 and 1, the way bunfig.toml's coverageThreshold is written`,
-    );
-  }
-  return floor;
-}
-
 const CASE_TIMEOUT_INPUT = "mutation-case-timeout";
 
 /**
@@ -180,11 +168,32 @@ function literal(path: string): string {
   return path.replace(/[*?[\]()+@|]/g, (mark) => `[${mark}]`).replace(/^!/, "./!");
 }
 
+/**
+ * The `mutate` entries that ask Stryker for the mutants of these lines of a
+ * file, one range for each unbroken run of them. Stryker makes a mutant only
+ * where a range holds the whole of it, which is `inTheChange` asked before the
+ * run in place of after it: a mutant the branch's lines do not hold costs a run
+ * of its tests and can fail nothing. It refuses a range beside a glob, so a file
+ * whose name is one, or cannot be written as itself, is mutated whole.
+ */
+export function mutateEntries(file: string, lines: ReadonlySet<number>): string[] {
+  if (lines.size === 0) return [];
+  const name = literal(file);
+  if (name !== file || /[{}]/.test(file)) return [name];
+  const runs: { from: number; to: number }[] = [];
+  for (const line of [...lines].toSorted((a, b) => a - b)) {
+    const last = runs.at(-1);
+    if (last !== undefined && last.to === line - 1) last.to = line;
+    else runs.push({ from: line, to: line });
+  }
+  return runs.map(({ from, to }) => `${name}:${from}-${to}`);
+}
+
 /** What Stryker says, once per `mutate` entry it could not resolve to a file. */
 const UNRESOLVED = /Glob pattern "([^"]*)" did not result in any files\./g;
 
 /**
- * How Stryker is asked to mutate exactly these files with the house runner, and
+ * How Stryker is asked to mutate exactly these lines with the house runner, and
  * with exactly the named tests when a repo names them. With none named the
  * config carries no `bun` block, and the runner walks the project.
  */
@@ -232,10 +241,10 @@ export function strykerConfig(
     // under the temp dir, where every `bun test` the run makes loads it
     // (dev-config#202).
     ignorePatterns: [".env*"],
-    // The lane owns the floor, so Stryker owns none: a break threshold would
-    // exit non-zero on a low score, and a non-zero exit is read here as a run
-    // that did not finish. Written down rather than left to a default, because
-    // that reading is only safe while the two cannot be confused.
+    // A break threshold would exit non-zero on a low score, and a non-zero exit
+    // is read here as a run that did not finish. Written down rather than left
+    // to a default, because that reading is only safe while the two cannot be
+    // confused.
     thresholds: { break: null },
     // Stryker copies the project into a sandbox to mutate it. The default puts
     // that copy in the checkout as `.stryker-tmp`, and cleans it only after a
@@ -261,8 +270,6 @@ export function strykerConfig(
 export interface Input {
   readonly root: string;
   readonly event: Event;
-  /** The score the changed files must hold, as a fraction. Empty publishes the score and fails on nothing. */
-  readonly floor: string;
   /**
    * The test files that grade the domain, as glob patterns one per line. Empty
    * leaves the runner's own walk of the project as the selection.
@@ -275,8 +282,8 @@ export interface Input {
 }
 
 /**
- * Mutates what this branch changed inside the repo's pure domain, publishes the
- * score, and fails on a mutant the branch's own lines left undetected — or on a
+ * Mutates the lines this branch wrote inside the repo's pure domain, publishes
+ * the score, and fails on a mutant they left undetected — or on a
  * run nothing read off can mean anything: one whose suite was already failing
  * before a mutant was applied, and one that graded only part of what it mutated.
  *
@@ -295,13 +302,11 @@ export interface Input {
 export async function mutationLane({
   root,
   event,
-  floor,
   tests,
   caseTimeout,
   runDeadline,
 }: Input): Promise<Verdict> {
   const deadline = Date.now() + runDeadline;
-  const bound = floorFrom(floor);
   const caseLimit = caseLimitFrom(caseTimeout);
 
   const bunfig = await bunfigTest(root);
@@ -360,6 +365,18 @@ export async function mutationLane({
     });
     if (unmutated !== undefined) return unmutated;
 
+    const requested = new Map(
+      [...changed].flatMap(([file, lines]) =>
+        mutateEntries(file, lines).map((entry) => [entry, file] as const),
+      ),
+    );
+    if (requested.size === 0) {
+      return {
+        note: `this branch wrote no line in ${plural(changed.size, "changed domain file")}, so there is nothing to mutate${testsNoted(run)}`,
+        problems: [],
+      };
+    }
+
     const stryker = join(root, "node_modules", ".bin", "stryker");
     if (!(await Bun.file(stryker).exists())) {
       return {
@@ -375,7 +392,6 @@ export async function mutationLane({
 
     const config = join(scratch, "stryker.conf.json");
     const report = join(scratch, "mutation.json");
-    const requested = new Map([...changed.keys()].map((file) => [literal(file), file]));
     await Bun.write(
       config,
       JSON.stringify(
@@ -446,7 +462,7 @@ export async function mutationLane({
     }
 
     const disables = await disablesIn(root, changed.keys());
-    return verdict(await Bun.file(report).text(), changed, disables, bound, run, wrote);
+    return verdict(await Bun.file(report).text(), changed, disables, run, wrote);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

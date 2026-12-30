@@ -141,20 +141,13 @@ on:
         default: false
       mutation-lane:
         description: >-
-          Mutate the domain files this branch changed and fail on a mutant its own lines
+          Mutate the lines this branch wrote in the pure domain and fail on a mutant they
           left undetected, on a run whose suite was already failing unmutated, or on one
           that graded only part of what it mutated — for repos whose pure domain is
           declared by an architecture map or as a boundaries element.
           docs/gates/mutation-lane.md is where it is argued.
         type: boolean
         default: false
-      mutation-floor:
-        description: >-
-          The mutation score the changed domain files must hold, as a fraction between 0
-          and 1, the way bunfig.toml writes coverageThreshold. Empty publishes the score
-          and enforces nothing. Set it with mutation-lane or not at all.
-        type: string
-        default: ""
       mutation-tests:
         description: >-
           The test files that grade the pure domain, as glob patterns relative to the
@@ -421,8 +414,7 @@ jobs:
       # other — `semantic-fixtures` needs the replay `upgrade-gate` adds, and
       # `probe-timeout` bounds a `probe-command` — so each is asked twice,
       # once about the job and once about the input it rides on. Then the
-      # mutation lane's floor and tests, which bound a score and name a run only
-      # that step makes, the build cache, which is kept around a build only
+      # mutation lane's tests, which name a run only that step makes, the build cache, which is kept around a build only
       # `build: true` and `build-boot: true` run, the setup command and the seal's setup, which are for
       # a runner other than the fleet's own, the latter also for a suite that
       # runs sealed, and `affected`, which needs a turbo to hand the flag
@@ -456,7 +448,6 @@ jobs:
           PROBE_COMMAND: ${{ inputs['probe-command'] }}
           PROBE_TIMEOUT: ${{ inputs['probe-timeout'] }}
           MUTATION_LANE: ${{ inputs['mutation-lane'] }}
-          MUTATION_FLOOR: ${{ inputs['mutation-floor'] }}
           MUTATION_TESTS: ${{ inputs['mutation-tests'] }}
           MUTATION_CASE_TIMEOUT: ${{ inputs['mutation-case-timeout'] }}
           BUILD: ${{ inputs.build }}
@@ -562,7 +553,6 @@ jobs:
               refuse "$1 needs mutation-lane: true — $3"
             fi
           }
-          needs_lane mutation-floor "$MUTATION_FLOOR" "the score it bounds is measured by that step"
           needs_lane mutation-tests "$MUTATION_TESTS" "the tests it names are run by that step"
           needs_lane mutation-case-timeout "$MUTATION_CASE_TIMEOUT" "the cases it bounds are run by that step"
           if [ "$BUILD" = true ] && [ "$BUILD_BOOT" = true ]; then
@@ -814,7 +804,6 @@ jobs:
         timeout-minutes: 10
         uses: gokayo43/dev-config/.github/actions/mutation-lane@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
-          mutation-floor: ${{ inputs['mutation-floor'] }}
           mutation-tests: ${{ inputs['mutation-tests'] }}
           mutation-case-timeout: ${{ inputs['mutation-case-timeout'] }}
 

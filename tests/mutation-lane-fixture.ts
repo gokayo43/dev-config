@@ -99,7 +99,6 @@ export const BEFORE = repo({
 });
 
 interface Run {
-  readonly floor?: string;
   /** What the repo passes as `mutation-tests`. */
   readonly tests?: string;
   /** Whether the fixture has the install a repo running this lane declares. */
@@ -115,7 +114,6 @@ export function laneInput(root: string, given: Partial<Omit<Input, "root">> = {}
   return {
     root,
     event: { baseRef: "", before: "" },
-    floor: "",
     tests: "",
     caseTimeout: "",
     runDeadline: RUN_DEADLINE_MS,
@@ -169,7 +167,6 @@ export async function started(
         INPUT_WORKING_DIRECTORY: ".",
         INPUT_BASE_REF: "",
         INPUT_BEFORE: "",
-        INPUT_MUTATION_FLOOR: "",
         INPUT_MUTATION_TESTS: "",
         INPUT_MUTATION_CASE_TIMEOUT: "",
         INPUT_STEP_SUMMARY: "",

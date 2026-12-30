@@ -72,7 +72,6 @@ const NOTHING_SET = {
   PROBE_COMMAND: "",
   PROBE_TIMEOUT: "",
   MUTATION_LANE: "false",
-  MUTATION_FLOOR: "",
   MUTATION_TESTS: "",
   MUTATION_CASE_TIMEOUT: "",
   BUILD: "false",
@@ -226,10 +225,10 @@ describe("what a caller may pass, and what the jobs do with it", () => {
     const { status, output } = await ran(VALIDATION, MONOREPO, {
       ...NOTHING_SET,
       ROUTE_ALLOWLIST: "DELETE /things/:id -- it deletes what it names",
-      MUTATION_FLOOR: "0.7",
+      MUTATION_TESTS: "src/domain/**/*.test.ts",
     });
     expect(output).toContain("::error::route-allowlist needs database: postgres");
-    expect(output).toContain("::error::mutation-floor needs mutation-lane: true");
+    expect(output).toContain("::error::mutation-tests needs mutation-lane: true");
     expect(status).not.toBe(0);
   });
 

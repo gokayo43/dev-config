@@ -142,7 +142,8 @@ function asMutant(file: string, value: unknown): Mutant {
  * rather than overlap, and that is the whole of what "selective" means here: a
  * mutant of the enclosing block spans a function whose body a one-line edit
  * barely touched, and failing on it would fail the branch for code it did not
- * write. The floor below is what covers what containment lets past.
+ * write. A run by line ranges makes no other mutant (`mutateEntries`), and a
+ * file that has to be mutated whole does.
  */
 function inTheChange(mutant: Mutant, lines: ReadonlySet<number>): boolean {
   for (let line = mutant.from; line <= mutant.to; line += 1) {
@@ -186,10 +187,9 @@ interface Tally {
   readonly score: number;
 }
 
-/** A mutant with where it sits and what that makes it worth, decided once. */
+/** A mutant of the branch's own lines with what it is worth, decided once. */
 interface Graded {
   readonly mutant: Mutant;
-  readonly own: boolean;
   readonly worth: Worth;
 }
 
@@ -260,26 +260,23 @@ export function verdict(
   text: string,
   changed: ReadonlyMap<string, ReadonlySet<number>>,
   disables: ReadonlyMap<string, readonly Directive[]>,
-  bound: number | undefined,
   tests: Tests,
   wrote: string,
 ): Verdict {
   const mutants = parseReport(text);
-  // Graded first, because `linesOf` refuses a report naming a file the lane
-  // never asked it to mutate — a report that is not the one this run requested
+  // Read first, because `linesOf` refuses a report naming a file the lane never
+  // asked it to mutate — a report that is not the one this run requested
   // outranks anything read out of it.
-  const graded = mutants.map((mutant): Graded => {
-    const own = inTheChange(mutant, linesOf(changed, mutant.file));
-    return { mutant, own, worth: WORTH[mutant.status] };
-  });
+  const graded = mutants
+    .filter((mutant) => inTheChange(mutant, linesOf(changed, mutant.file)))
+    .map((mutant): Graded => ({ mutant, worth: WORTH[mutant.status] }));
   const files = plural(changed.size, "changed domain file");
 
   // Everything the run came back with no verdict for, and then the part of that
   // which cannot be the reason there was none: a mutant is only ever active
   // inside a test, so one that is not static cannot be why no test ran. Why the
   // static ones are exempt at all: docs/gates/mutation-lane.md.
-  const noVerdict = mutants.filter((mutant) => NO_VERDICT.has(mutant.status));
-  const ungraded = noVerdict.filter((mutant) => !mutant.static);
+  const ungraded = mutants.filter((mutant) => NO_VERDICT.has(mutant.status) && !mutant.static);
   // Before the score, and instead of it: a number computed over the mutants that
   // did get a verdict is a claim about a campaign that did not happen.
   if (ungraded.length > 0) {
@@ -290,37 +287,33 @@ export function verdict(
     };
   }
 
+  const notGraded = graded.filter((each) => NO_VERDICT.has(each.mutant.status)).length;
   const takenOut = graded.filter((each) => each.mutant.status === "Ignored");
-  const reasons = reasonsGiven(takenOut, disables);
+  const reasons = reasonsGiven(takenOut, disables, changed);
 
   const counted = tally(graded);
   if (counted === undefined) {
-    const outside = graded.filter((each) => each.worth === "outside").length;
     return {
-      note: `${heldNothing(mutants.length, noVerdict.length, outside, files)}${takenOutNoted(takenOut)}${testsNoted(tests)}`,
+      note: `${heldNothing(graded.length, notGraded, files)}${takenOutNoted(takenOut)}${testsNoted(tests)}`,
       ...(reasons.length > 0 && { table: [HEADING, "", ...reasons].join("\n") }),
       problems: [],
     };
   }
 
   const surviving = graded
-    .filter((each) => each.own && each.worth === "undetected")
+    .filter((each) => each.worth === "undetected")
     .map((each) => each.mutant)
     .toSorted(byListing);
 
-  const problems = surviving.map(survivorProblem);
-  if (bound !== undefined && counted.score < bound) {
-    problems.push({
-      message: `kill the mutants listed in the run summary: ${percent(counted.score)} of the mutants in ${files} were caught, under the ${percent(bound)} floor this repo declares`,
-    });
-  }
-
   return {
-    note: `mutation score ${percent(counted.score)} over ${files}${timeoutsNoted(counted)}${takenOutNoted(takenOut)}${testsNoted(tests)}`,
-    table: table(counted, surviving, noVerdict.length, bound, reasons),
-    problems,
+    note: `mutation score ${percent(counted.score)} over ${OWN_LINES} ${files}${timeoutsNoted(counted)}${takenOutNoted(takenOut)}${testsNoted(tests)}`,
+    table: table(counted, surviving, mutants.length, notGraded, reasons),
+    problems: surviving.map(survivorProblem),
   };
 }
+
+/** What the run is about, in the words before the count of files. */
+const OWN_LINES = "the lines this branch wrote in";
 
 /** How much of what was caught a clock caught, said wherever anything was. */
 function timeoutsNoted({ timedOut, detected }: Tally): string {
@@ -330,21 +323,29 @@ function timeoutsNoted({ timedOut, detected }: Tally): string {
 /** How many mutants a `Stryker disable` took out of the run, said wherever one took any. */
 function takenOutNoted(takenOut: readonly Graded[]): string {
   if (takenOut.length === 0) return "";
-  const own = takenOut.filter((each) => each.own).length;
-  return `, ${plural(takenOut.length, "mutant")} taken out by a \`Stryker disable\`, ${own} of them on this branch's own lines`;
+  return `, ${plural(takenOut.length, "mutant")} taken out by a \`Stryker disable\``;
 }
 
 /**
- * Why mutants left the run, for the review to read: every `Stryker disable` in
- * the files that hold them, wherever the mutants sit. A branch can write one
- * over lines it did not write, and can write lines under one that stood there.
+ * Why mutants left the run, for the review to read: every `Stryker disable` of
+ * a file that holds one of them, since a branch can write lines under one that
+ * stood there, and of a file in which the branch wrote one, since it can stand
+ * over lines the branch did not write, whose mutants this run does not make.
  */
 function reasonsGiven(
   takenOut: readonly Graded[],
   disables: ReadonlyMap<string, readonly Directive[]>,
+  changed: ReadonlyMap<string, ReadonlySet<number>>,
 ): string[] {
-  if (takenOut.length === 0) return [];
-  const files = [...new Set(takenOut.map((each) => each.mutant.file))].toSorted(byCodeUnit);
+  const holding = new Set(takenOut.map((each) => each.mutant.file));
+  const files = [...disables]
+    .filter(
+      ([file, directives]) =>
+        holding.has(file) || directives.some(({ line }) => changed.get(file)?.has(line)),
+    )
+    .map(([file]) => file)
+    .toSorted(byCodeUnit);
+  if (files.length === 0) return [];
   return [
     "Taken out of the run. Read whether each reason says that nobody loses anything by the mistake:",
     "",
@@ -358,25 +359,24 @@ function reasonsGiven(
 }
 
 /**
- * What a report holding no score says instead, which is two different facts. A
- * file of types has no mutants at all; a file whose every mutant left the ratio
- * — disabled, or running at module load — has mutants and no score,
+ * What a report holding no score says instead, which is two different facts.
+ * Lines of types have no mutants at all; lines whose every mutant left the ratio
+ * — disabled, or running at module load — have mutants and no score,
  * and calling that "no mutants" is the lane stating something untrue about a
  * report it is holding.
  */
-function heldNothing(mutants: number, notGraded: number, outside: number, files: string): string {
-  if (mutants === 0) return `${files} held no mutants`;
-  return `no mutant in ${files} counted toward a score: ${notGraded} not graded, ${outside} outside the ratio`;
+function heldNothing(mutants: number, notGraded: number, files: string): string {
+  if (mutants === 0) return `${OWN_LINES} ${files} held no mutants`;
+  return `no mutant of ${OWN_LINES} ${files} counted toward a score: ${notGraded} not graded, ${mutants} outside the ratio`;
 }
 
 const HEADING = "### Mutation lane";
 
-/** The measurement, in the shape the coverage floor's own README paragraph argues for. */
 function table(
   counted: Tally,
   surviving: readonly Mutant[],
+  made: number,
   notGraded: number,
-  bound: number | undefined,
   reasons: readonly string[],
 ): string {
   return [
@@ -384,13 +384,12 @@ function table(
     "",
     "| Measurement | Value |",
     "| --- | --- |",
-    `| Mutation score (changed domain files) | ${percent(counted.score)} |`,
+    `| Mutation score (this branch's own lines) | ${percent(counted.score)} |`,
+    `| Mutants made | ${made} |`,
     `| Caught | ${counted.detected} |`,
     `| Caught by timing out | ${counted.timedOut} |`,
     `| Undetected | ${counted.undetected} |`,
-    `| Undetected on this branch's own lines | ${surviving.length} |`,
     `| Not graded | ${notGraded} |`,
-    `| Floor | ${bound === undefined ? "none — published, not enforced" : percent(bound)} |`,
     "",
     ...surviving.map(
       (mutant) =>
@@ -398,9 +397,6 @@ function table(
     ),
     "",
     ...reasons,
-    "A floor, not a target: it catches a change that shipped without the test that",
-    "pins it. Raise it only once the score comfortably exceeds it.",
-    "",
     "Not graded counts mutants that run at module load, where breaking one breaks",
     "every test before any runs. Nothing could have caught those, so they stay out",
     "of the ratio — which is only true because the lane refuses a run whose suite",
