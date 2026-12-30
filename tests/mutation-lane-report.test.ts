@@ -383,31 +383,26 @@ describe("the verdict on a report", () => {
   // A mistake that harms nobody owes no test, so a branch may take lines out of
   // the run, and only its review can say whether a reason holds. Kills a lane that
   // fails the branch for it, and one that leaves a directive unsaid: a rule about
-  // money left untested would then reach nobody who could refuse it. `over.ts` is
-  // the one no mutant tells of: the branch wrote a directive over another's lines.
+  // money left untested would then reach nobody who could refuse it.
   test.each<[string, Mutant[], string]>([
     [
       "beside a score",
       [on(6, "Killed"), on(5, "Ignored"), on(9, "Ignored")],
-      "mutation score 100.0% over the lines this branch wrote in 4 changed domain files",
+      "mutation score 100.0% over the lines this branch wrote in 2 changed domain files",
     ],
     [
       "with no score to publish",
       [on(5, "Ignored"), on(9, "Ignored")],
-      "no mutant of the lines this branch wrote in 4 changed domain files counted toward a score: 0 not graded, 1 outside the ratio",
+      "no mutant of the lines this branch wrote in 2 changed domain files counted toward a score: 0 not graded, 1 outside the ratio",
     ],
   ])("passes what was disabled, and shows every reason, %s", (_, mutants, note) => {
-    const [other, over, clean] = [
-      "src/domain/other.ts",
-      "src/domain/over.ts",
-      "src/domain/clean.ts",
-    ];
+    const [other, clean] = ["src/domain/other.ts", "src/domain/clean.ts"];
     const said = verdict(
       text([
         { name: other, rank: 0, mutants: [on(1, "Ignored")], wrote: [] },
         { name: FILE, rank: 1, mutants, wrote: [] },
       ]),
-      new Map([...CHANGED, [other, new Set([7])], [over, new Set([3])], [clean, new Set([2])]]),
+      new Map([...CHANGED, [other, new Set<number>()]]),
       new Map([
         [
           FILE,
@@ -416,8 +411,7 @@ describe("the verdict on a report", () => {
             { line: 8, reason: "nor by this one" },
           ],
         ],
-        [other, [{ line: 1, reason: "took out no line of this branch" }]],
-        [over, [{ line: 3, reason: "written over a line that stood there" }]],
+        [other, [{ line: 1, reason: "all of it is wording" }]],
         [clean, [{ line: 1, reason: "took nothing out" }]],
       ]),
       { kind: "walked" },
@@ -425,11 +419,11 @@ describe("the verdict on a report", () => {
     );
 
     expect({ note: said.note, problems: said.problems }).toEqual({
-      note: `${note}, 1 mutant taken out by a \`Stryker disable\``,
+      note: `${note}, 3 mutants taken out by a \`Stryker disable\`, 1 of them on this branch's own lines`,
       problems: [],
     });
     expect(said.table?.match(/^- .*$/gmu)).toEqual([
-      "- `src/domain/over.ts:3` `written over a line that stood there`",
+      "- `src/domain/other.ts:1` `all of it is wording`",
       "- `src/domain/pricing.ts:4` `` nobody loses by a wrong `label` ``",
       "- `src/domain/pricing.ts:8` `nor by this one`",
     ]);

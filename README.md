@@ -2623,7 +2623,7 @@ caller's `setup-command` when it names one,
 for a private git dependency where the caller passed one — the optional build,
 `format:check`, `lint`, `typecheck`, `knip`, the test suite, the assertion that
 the suite ran, and — where the repo asks for it — the mutation lane over the
-domain files this branch changed.
+lines this branch wrote in the domain.
 From `format:check` to `knip` the chain is the local `bun run check`, and the
 suite after it is the local `bun run test`, or `bun test` where the repo
 declares no `test` script. The git hooks run none of it on push,

@@ -173,12 +173,23 @@ function literal(path: string): string {
  * file, one range for each unbroken run of them. Stryker makes a mutant only
  * where a range holds the whole of it, which is `inTheChange` asked before the
  * run in place of after it: a mutant the branch's lines do not hold costs a run
- * of its tests and can fail nothing. It refuses a range beside a glob, so a file
- * whose name is one, or cannot be written as itself, is mutated whole.
+ * of its tests and can fail nothing.
+ *
+ * Two files are mutated whole. Stryker refuses a range beside a glob, so one is
+ * a file whose name is one, or cannot be written as itself. The other is a file
+ * that `disables` mutants: Stryker does not enter a statement outside every
+ * range, so it would miss a `Stryker disable` or `restore` that stands inside
+ * one and reaches the branch's lines, and a branch that took a `restore` out
+ * wrote no line at all.
  */
-export function mutateEntries(file: string, lines: ReadonlySet<number>): string[] {
-  if (lines.size === 0) return [];
+export function mutateEntries(
+  file: string,
+  lines: ReadonlySet<number>,
+  disables: boolean,
+): string[] {
   const name = literal(file);
+  if (disables) return [name];
+  if (lines.size === 0) return [];
   if (name !== file || /[{}]/.test(file)) return [name];
   const runs: { from: number; to: number }[] = [];
   for (const line of [...lines].toSorted((a, b) => a - b)) {
@@ -365,9 +376,10 @@ export async function mutationLane({
     });
     if (unmutated !== undefined) return unmutated;
 
+    const disables = await disablesIn(root, changed.keys());
     const requested = new Map(
       [...changed].flatMap(([file, lines]) =>
-        mutateEntries(file, lines).map((entry) => [entry, file] as const),
+        mutateEntries(file, lines, disables.has(file)).map((entry) => [entry, file] as const),
       ),
     );
     if (requested.size === 0) {
@@ -461,7 +473,6 @@ export async function mutationLane({
       };
     }
 
-    const disables = await disablesIn(root, changed.keys());
     return verdict(await Bun.file(report).text(), changed, disables, run, wrote);
   } finally {
     await rm(scratch, { recursive: true, force: true });
@@ -469,7 +480,7 @@ export async function mutationLane({
 }
 
 /**
- * Every `Stryker disable` of these files, with its reason. Read from the source,
+ * Every `Stryker disable` of the files that hold one, with its reason. Read from the source,
  * because Stryker takes a reason only after a colon: of one written after ` -- `,
  * as every suppression here writes it, the report says "Ignored using a comment".
  */
@@ -479,10 +490,11 @@ async function disablesIn(
 ): Promise<Map<string, Directive[]>> {
   const found = new Map<string, Directive[]>();
   for (const file of files) {
-    found.set(
-      file,
-      directivesIn(await Bun.file(join(root, file)).text(), opening(DISABLE_MUTANTS)),
-    );
+    const source = Bun.file(join(root, file));
+    // One the commit holds and the disk does not is Stryker's to report, below.
+    if (!(await source.exists())) continue;
+    const held = directivesIn(await source.text(), opening(DISABLE_MUTANTS));
+    if (held.length > 0) found.set(file, held);
   }
   return found;
 }
@@ -524,13 +536,17 @@ function unresolvedIn(
   wrote: string,
   requested: ReadonlyMap<string, string>,
 ): Problem[] {
-  const patterns = new Set([...wrote.matchAll(UNRESOLVED)].map((match) => match[1] ?? ""));
-  return [...patterns].flatMap((pattern) => {
-    const file = requested.get(pattern);
-    if (file === undefined) return [];
+  // By file, since a file is asked for once for each run of lines.
+  const missing = new Map(
+    [...wrote.matchAll(UNRESOLVED)].flatMap(([, pattern = ""]) => {
+      const file = requested.get(pattern);
+      return file === undefined ? [] : [[file, pattern] as const];
+    }),
+  );
+  return [...missing].map(([file, pattern]) => {
     const message = existsSync(join(root, file))
       ? `rename ${file} so its name carries no glob character: the run resolved it as \`${pattern}\` and found no file, and an unmutated file reads as one with nothing wrong`
       : `put ${file} back on disk, or commit that it is gone: the commit holds it and the run found no file, and an unmutated file reads as one with nothing wrong`;
-    return [{ file, message }];
+    return { file, message };
   });
 }

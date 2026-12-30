@@ -122,10 +122,10 @@ was a green run before it was a refusal:
 | What drops the file                                                          | What the lane does now                                         |
 | ---------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | a name git C-quotes — a quote, backslash or control character in the path    | refuses, naming the diff header and asking for a rename        |
-| a name that is itself a glob (`[id].ts`, the one every router here produces) | escapes it, so the file is mutated like any other              |
+| a name that is itself a glob (`[id].ts`, the one every router here produces) | escapes it, and mutates the file whole                         |
 | a name no escape can express (`{a,b}` and `{a..c}` have none)                | refuses, naming the file Stryker reported it could not resolve |
 | a project below the git root (every monorepo)                                | reads the diff `--relative`, so the paths are the project's    |
-| a path that opens with `!`, which Stryker takes for an exclusion             | writes it from `./`, so the file is mutated like any other     |
+| a path that opens with `!`, which Stryker takes for an exclusion             | writes it from `./`, and mutates the file whole                |
 
 The third row is why the check is _requested-versus-resolved_ rather than
 escaping alone: Stryker resolves what it can and finishes cleanly over the rest,
@@ -146,10 +146,16 @@ not write. The block belongs to whoever wrote the block.
 
 Stryker is asked for just these: each unbroken run of lines the branch wrote is
 one `file.ts:12-20` range of its `mutate` option, and it makes a mutant where a
-range holds the whole of it. It refuses a range beside a glob, so a file whose
-name holds a glob character is mutated whole, and what sits on another's lines
-is then left out of the score and of the findings. The summary's **Mutants made**
-row says how many mutants the run made.
+range holds the whole of it. Two files are mutated whole, and what sits on
+another's lines is then left out of the score and of the findings:
+
+- one whose name holds a glob character, since Stryker refuses a range beside a
+  glob;
+- one that holds a `Stryker disable`. Stryker does not enter a statement that
+  lies outside every range, so a `disable` or a `restore` inside one would go
+  unread, and the lines it reaches would be graded by the wrong rule.
+
+The summary's **Mutants made** row says how many mutants the run made.
 
 A moved file's lines are not the branch's, wherever in the repository the file
 came from and however many files moved. Moved is what git calls a rename: the
@@ -221,9 +227,8 @@ What it costs is that an untested rule can be disabled as easily as a label, and
 no gate can tell the two apart. The review does. It reads each new directive in
 the change itself, since the lane may run only once the review is over. The
 run's note counts the mutants taken out, and its summary lists every `Stryker
-disable`, with its reason, of each file that holds one of them or in which the
-branch wrote a directive. So new lines under a directive that stood there
-already are seen, and so is a new directive over lines that stood there. That there is a reason, in the
+disable` of the files that hold them, with its reason, so new lines under a
+directive that stood there already are seen too. That there is a reason, in the
 ` -- reason` form every other suppression in this house pays, is [suppression
 hygiene](suppression-hygiene.md)'s to refuse.
 

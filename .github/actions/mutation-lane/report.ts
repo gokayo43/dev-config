@@ -143,7 +143,7 @@ function asMutant(file: string, value: unknown): Mutant {
  * mutant of the enclosing block spans a function whose body a one-line edit
  * barely touched, and failing on it would fail the branch for code it did not
  * write. A run by line ranges makes no other mutant (`mutateEntries`), and a
- * file that has to be mutated whole does.
+ * file that is mutated whole does.
  */
 function inTheChange(mutant: Mutant, lines: ReadonlySet<number>): boolean {
   for (let line = mutant.from; line <= mutant.to; line += 1) {
@@ -288,13 +288,17 @@ export function verdict(
   }
 
   const notGraded = graded.filter((each) => NO_VERDICT.has(each.mutant.status)).length;
-  const takenOut = graded.filter((each) => each.mutant.status === "Ignored");
-  const reasons = reasonsGiven(takenOut, disables, changed);
+  // Over the whole file, which is what was run where one disables mutants: the
+  // review reads what a directive reaches, whoever wrote the lines.
+  const takenOut = mutants.filter((mutant) => mutant.status === "Ignored");
+  const ownTakenOut = graded.filter((each) => each.mutant.status === "Ignored").length;
+  const outNoted = takenOutNoted(takenOut.length, ownTakenOut);
+  const reasons = reasonsGiven(takenOut, disables);
 
   const counted = tally(graded);
   if (counted === undefined) {
     return {
-      note: `${heldNothing(graded.length, notGraded, files)}${takenOutNoted(takenOut)}${testsNoted(tests)}`,
+      note: `${heldNothing(graded.length, notGraded, files)}${outNoted}${testsNoted(tests)}`,
       ...(reasons.length > 0 && { table: [HEADING, "", ...reasons].join("\n") }),
       problems: [],
     };
@@ -306,7 +310,7 @@ export function verdict(
     .toSorted(byListing);
 
   return {
-    note: `mutation score ${percent(counted.score)} over ${OWN_LINES} ${files}${timeoutsNoted(counted)}${takenOutNoted(takenOut)}${testsNoted(tests)}`,
+    note: `mutation score ${percent(counted.score)} over ${OWN_LINES} ${files}${timeoutsNoted(counted)}${outNoted}${testsNoted(tests)}`,
     table: table(counted, surviving, mutants.length, notGraded, reasons),
     problems: surviving.map(survivorProblem),
   };
@@ -321,31 +325,22 @@ function timeoutsNoted({ timedOut, detected }: Tally): string {
 }
 
 /** How many mutants a `Stryker disable` took out of the run, said wherever one took any. */
-function takenOutNoted(takenOut: readonly Graded[]): string {
-  if (takenOut.length === 0) return "";
-  return `, ${plural(takenOut.length, "mutant")} taken out by a \`Stryker disable\``;
+function takenOutNoted(takenOut: number, own: number): string {
+  if (takenOut === 0) return "";
+  return `, ${plural(takenOut, "mutant")} taken out by a \`Stryker disable\`, ${own} of them on this branch's own lines`;
 }
 
 /**
- * Why mutants left the run, for the review to read: every `Stryker disable` of
- * a file that holds one of them, since a branch can write lines under one that
- * stood there, and of a file in which the branch wrote one, since it can stand
- * over lines the branch did not write, whose mutants this run does not make.
+ * Why mutants left the run, for the review to read: every `Stryker disable` in
+ * the files that hold them, wherever the mutants sit. A branch can write one
+ * over lines it did not write, and can write lines under one that stood there.
  */
 function reasonsGiven(
-  takenOut: readonly Graded[],
+  takenOut: readonly Mutant[],
   disables: ReadonlyMap<string, readonly Directive[]>,
-  changed: ReadonlyMap<string, ReadonlySet<number>>,
 ): string[] {
-  const holding = new Set(takenOut.map((each) => each.mutant.file));
-  const files = [...disables]
-    .filter(
-      ([file, directives]) =>
-        holding.has(file) || directives.some(({ line }) => changed.get(file)?.has(line)),
-    )
-    .map(([file]) => file)
-    .toSorted(byCodeUnit);
-  if (files.length === 0) return [];
+  if (takenOut.length === 0) return [];
+  const files = [...new Set(takenOut.map((mutant) => mutant.file))].toSorted(byCodeUnit);
   return [
     "Taken out of the run. Read whether each reason says that nobody loses anything by the mistake:",
     "",

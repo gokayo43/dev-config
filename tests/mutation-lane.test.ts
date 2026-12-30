@@ -177,12 +177,38 @@ describe("a run of the mutation lane", () => {
     // What the guard's other mutants leave alive, and nothing of the disabled line.
     expect(messages(verdict)).toEqual(Array.from({ length: 3 }, () => containing("line 2")));
     expect(verdict.note).toBe(
-      "mutation score 40.0% over the lines this branch wrote in 1 changed domain file, 2 mutants taken out by a `Stryker disable`",
+      "mutation score 40.0% over the lines this branch wrote in 1 changed domain file, 2 mutants taken out by a `Stryker disable`, 2 of them on this branch's own lines",
     );
     expect(verdict.table).toEqual(
       containing("- `src/domain/pricing.ts:11` `the fee is a product decision, not arithmetic`"),
     );
     expect(verdict.table).toEqual(containing("| Not graded | 2 |"));
+  });
+
+  // Stryker reads a directive where it enters the statement holding it, and it
+  // enters none outside the lines it is asked for. The `restore` here stands
+  // inside a function the branch did not touch: unread, the branch's own line
+  // stays disabled from the head of the file, and its missing test unsaid.
+  test("holds the branch to a line that a directive inside another's function puts back in the run", async () => {
+    const disabled = `// Stryker disable all -- the table below is wording
+export const NAMES = ["a", "b"];
+export function named(at: number): string {
+  if (at > 1) {
+    // Stryker restore all
+    return "none";
+  }
+  return "one";
+}
+`;
+    const verdict = await lane([
+      repo({ "src/domain/pricing.ts": disabled + PRICING, "tests/pricing.test.ts": TOTAL_TEST }),
+      repo({
+        "src/domain/pricing.ts": disabled + PRICING + WITH_FEE,
+        "tests/pricing.test.ts": WEAK_FEE_TEST,
+      }),
+    ]);
+
+    expect(messages(verdict)).toEqual([containing("`cents - 50` (ArithmeticOperator)")]);
   });
 
   // What Stryker's copy of a project has to keep and to leave out, on a project
@@ -434,7 +460,7 @@ describe("what Stryker is asked to mutate of a file", () => {
     check(
       property(uniqueArray(line), line, nat(4), (wrote, from, more) => {
         const to = from + more;
-        const ranges = mutateEntries("src/domain/fee.ts", new Set(wrote)).map((entry) => {
+        const ranges = mutateEntries("src/domain/fee.ts", new Set(wrote), false).map((entry) => {
           const [, first, last] = must(/^src\/domain\/fee\.ts:(\d+)-(\d+)$/u.exec(entry));
           return { first: Number(first), last: Number(last) };
         });
@@ -448,10 +474,12 @@ describe("what Stryker is asked to mutate of a file", () => {
   });
 
   test.each([
-    ["src/domain/[id].ts", "src/domain/[[]id[]].ts"],
-    ["src/domain/{a,b}.ts", "src/domain/{a,b}.ts"],
-    ["!domain/fee.ts", "./!domain/fee.ts"],
-  ])("%s is asked for whole, since Stryker refuses a range beside a glob", (file, entry) => {
-    expect(mutateEntries(file, new Set([3]))).toEqual([entry]);
+    ["a name that is a glob", "src/domain/[id].ts", [3], false, "src/domain/[[]id[]].ts"],
+    ["a name no escape can express", "src/domain/{a,b}.ts", [3], false, "src/domain/{a,b}.ts"],
+    ["a path that opens as an exclusion", "!domain/fee.ts", [3], false, "./!domain/fee.ts"],
+    ["a directive in the file", "src/domain/fee.ts", [3], true, "src/domain/fee.ts"],
+    ["a directive's end taken out", "src/domain/fee.ts", [], true, "src/domain/fee.ts"],
+  ])("a file is asked for whole for %s", (_, file, lines, disables, entry) => {
+    expect(mutateEntries(file, new Set(lines), disables)).toEqual([entry]);
   });
 });

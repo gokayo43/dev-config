@@ -91,7 +91,7 @@ export interface Verdict {
   /**
    * One line of log saying what the gate did, whichever way it went. Present
    * beside problems wherever it says something they do not: "40 generated
-   * requests over 10 routes" and "mutation score 60% over 2 changed domain files"
+   * requests over 10 routes" and "mutation score 60% over the lines this branch wrote in 2 changed domain files"
    * are what a reader wants most on the run that failed. Left out where it would
    * only paraphrase them — the two gates that prove a property drop it on a
    * refusal, because a step that failed has already said so in its annotations.
