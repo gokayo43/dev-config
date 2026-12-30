@@ -21,8 +21,11 @@ never. So what a pull request is held to is the code in the pull request:
   targets, or the tip a push had before, the same resolution [the upgrade
   gate](upgrade-path.md) and the repo contract use;
 - of those, the ones under the repo's **pure domain**;
-- of the mutants in those files, the undetected ones sitting on lines this
-  branch wrote.
+- of the mutants those files can have, the ones sitting on lines this branch
+  wrote. No other is made, since it would cost a run of its tests and could fail
+  nothing. Measured on a consuming repo: a branch that wrote 1,217 of the 7,173
+  lines of 23 domain files had all 5,486 mutants of those files made, six and a
+  half minutes on sixteen processors, for the few that could fail it.
 
 Nothing changed under the domain is a pass that says so. Everything else about
 the branch — the routes, the server, the components — is outside the lane
@@ -119,10 +122,10 @@ was a green run before it was a refusal:
 | What drops the file                                                          | What the lane does now                                         |
 | ---------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | a name git C-quotes — a quote, backslash or control character in the path    | refuses, naming the diff header and asking for a rename        |
-| a name that is itself a glob (`[id].ts`, the one every router here produces) | escapes it, so the file is mutated like any other              |
+| a name that is itself a glob (`[id].ts`, the one every router here produces) | escapes it, and mutates the file whole                         |
 | a name no escape can express (`{a,b}` and `{a..c}` have none)                | refuses, naming the file Stryker reported it could not resolve |
 | a project below the git root (every monorepo)                                | reads the diff `--relative`, so the paths are the project's    |
-| a path that opens with `!`, which Stryker takes for an exclusion             | writes it from `./`, so the file is mutated like any other     |
+| a path that opens with `!`, which Stryker takes for an exclusion             | writes it from `./`, and mutates the file whole                |
 
 The third row is why the check is _requested-versus-resolved_ rather than
 escaping alone: Stryker resolves what it can and finishes cleanly over the rest,
@@ -141,12 +144,25 @@ one-line edit inside an existing function sits inside a mutant of the whole
 enclosing block, and failing on that one would fail the branch for code it did
 not write. The block belongs to whoever wrote the block.
 
+Stryker is asked for just these: each unbroken run of lines the branch wrote is
+one `file.ts:12-20` range of its `mutate` option, and it makes a mutant where a
+range holds the whole of it. Two files are mutated whole, and what sits on
+another's lines is then left out of the score and of the findings:
+
+- one whose name holds a glob character, since Stryker refuses a range beside a
+  glob;
+- one that holds a `Stryker disable`. Stryker does not enter a statement that
+  lies outside every range, so a `disable` or a `restore` inside one would go
+  unread, and the lines it reaches would be graded by the wrong rule.
+
+The summary's **Mutants made** row says how many mutants the run made.
+
 A moved file's lines are not the branch's, wherever in the repository the file
 came from and however many files moved. Moved is what git calls a rename: the
 old name is gone, and at least half of the text stood under it. Where a branch
 moves a file and copies it as well, git picks which of the two is the move. A
 domain file that was moved and left as it was is not mutated, and one that was
-moved and edited is mutated whole and held to its edited lines. **A green lane
+moved and edited is mutated on its edited lines. **A green lane
 therefore does not say that a file moved in from an ungraded folder is tested.**
 What its tests never caught stays unreported, until somebody writes the line
 anew. A named test file that was moved is run, since a move breaks relative
@@ -421,9 +437,9 @@ a repo whose hangs are many lowers the limit to what its slowest case needs.
 At the default that is a minute a hang, where Stryker's defaults ended one at
 1.5 × what its tests took unmutated, plus 5 s.
 
-## The score, and the floor
+## The score
 
-The mutation score over the files the branch touched goes to the run summary
+The mutation score over the lines the branch wrote goes to the run summary
 whenever at least one mutant counts toward it or was disabled, passing or failing, with the
 undetected mutants on the branch's own lines listed under it and a **Not
 graded** row counting the mutants the run produced no verdict for — which, on
@@ -435,33 +451,19 @@ That list and the step's problems name the undetected mutants in one order: by
 file, then first line, last line, mutator, replacement and status, each text
 compared by code unit. Stryker writes a mutant to its report when that mutant's
 run finishes, so the report's own order changes from run to run; the lane sorts
-the findings, and two runs over one branch list them in the same order. The
-floor's problem, where there is one, comes after them.
+the findings, and two runs over one branch list them in the same order.
 
-`mutation-floor` is what turns that number into a bound, and it is empty by
-default — publish only. It is written as a fraction between 0 and 1, the way
-`bunfig.toml` writes `coverageThreshold`, and anything else is refused rather
-than guessed at. What it means is what the coverage floor means, and the
-paragraph in README's "Tests and coverage" is the whole argument: **a floor, not
-a target.** It sits at or below what the repo's domain already scores, it is
-raised only after the tests are there, and a floor above current reality is a
-red CI run that teaches everyone to ignore red CI runs.
-
-The floor and the containment rule cover each other. Containment lets a mutant
-past when a branch edits one line of a block it did not write; the floor is
-still measured over every mutant in every file the branch touched, so a file
-whose score is falling says so whoever wrote the lines. A disabled mutant is the
-exception, and the note counts it.
+The score is published and bounds nothing: every mutant that would lower it
+fails the branch by itself.
 
 ## Turning it on
 
 ```yaml
 with:
   mutation-lane: true
-  mutation-floor: "0.7"
 ```
 
-`mutation-floor`, `mutation-tests` or `mutation-case-timeout` without `mutation-lane: true` fails the
+`mutation-tests` or `mutation-case-timeout` without `mutation-lane: true` fails the
 run rather than being ignored, for the reason the database inputs do: a bound
 nobody notices is off is a bound nobody has.
 
@@ -529,7 +531,7 @@ reads set, and with bun told to leave the checkout's `.env` alone, since bun
 loads it into the process otherwise and every child inherits what it set:
 
 ```sh
-INPUT_WORKING_DIRECTORY=. INPUT_BASE_REF=main INPUT_BEFORE= INPUT_MUTATION_FLOOR= \
+INPUT_WORKING_DIRECTORY=. INPUT_BASE_REF=main INPUT_BEFORE= \
 INPUT_MUTATION_TESTS= INPUT_MUTATION_CASE_TIMEOUT= INPUT_STEP_SUMMARY=/dev/null \
   bun --no-env-file <dev-config checkout>/.github/actions/mutation-lane/mutation-lane.main.ts
 ```
@@ -567,8 +569,10 @@ not export, so without that line the run dies on any repo that has a
   mutated until the repo says so — which is the correct order, since nothing holds
   that code pure either.
 - **A change whose mutants all sit in a block it did not write.** Containment is
-  a choice about who is answerable, not a claim that those mutants are fine. The
-  floor is what still counts them.
+  a choice about who is answerable, not a claim that those mutants are fine.
+  Judging a whole file is a run for the night, outside this lane.
+- **What a changed test no longer catches on lines that stood there.** A branch
+  that weakens a test is held to its own lines alone.
 - **A suite that passes for the wrong reason.** A mutant is killed by any
   failing test, including one that fails for an unrelated reason. Mutation
   testing grades the suite's sensitivity, not its correctness.

@@ -1,24 +1,16 @@
 name: Mutation lane
 description: >-
-  Mutates the domain files this branch changed and fails on a mutant its own
-  lines left undetected, on a run whose suite was already failing before anything
+  Mutates the lines this branch wrote in the pure domain and fails on a mutant
+  they left undetected, on a run whose suite was already failing before anything
   was mutated, or on one that graded only part of what it mutated, publishing the
-  score over those files to the run summary. Why it is selective, where the domain
-  is read from, which mutants count, which tests the run loads and what the floor
-  means: docs/gates/mutation-lane.md, which is the one place any of that is
-  argued.
+  score over those lines to the run summary. Why it is selective, where the domain
+  is read from, which mutants are made and which tests the run loads:
+  docs/gates/mutation-lane.md, which is the one place any of that is argued.
 
 inputs:
   working-directory:
     description: Where the repository root is.
     default: .
-  mutation-floor:
-    description: >-
-      The mutation score the changed domain files must hold, as a fraction
-      between 0 and 1 — the way bunfig.toml writes coverageThreshold. Empty
-      publishes the score and bounds nothing; every refusal this lane makes without
-      one it still makes. A floor, not a target: docs/gates/mutation-lane.md.
-    default: ""
   mutation-tests:
     description: >-
       The test files that grade the pure domain, as glob patterns relative to the
@@ -48,7 +40,6 @@ runs:
     - shell: bash
       env:
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
-        INPUT_MUTATION_FLOOR: ${{ inputs['mutation-floor'] }}
         INPUT_MUTATION_TESTS: ${{ inputs['mutation-tests'] }}
         INPUT_MUTATION_CASE_TIMEOUT: ${{ inputs['mutation-case-timeout'] }}
         INPUT_BASE_REF: ${{ github.base_ref }}

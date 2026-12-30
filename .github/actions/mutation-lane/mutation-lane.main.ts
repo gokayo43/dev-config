@@ -4,7 +4,6 @@ import { mutationLane, RUN_DEADLINE_MS } from "./mutation-lane.ts";
 await entry(async () => {
   const read = inputs(
     "working-directory",
-    "mutation-floor",
     "mutation-tests",
     "mutation-case-timeout",
     "step-summary",
@@ -15,7 +14,6 @@ await entry(async () => {
   await publish(
     await mutationLane({
       root: read["working-directory"],
-      floor: read["mutation-floor"],
       tests: read["mutation-tests"],
       caseTimeout: read["mutation-case-timeout"],
       runDeadline: RUN_DEADLINE_MS,

@@ -8,13 +8,17 @@ import { describe, expect, test } from "bun:test";
 import { readdir, symlink } from "node:fs/promises";
 import { join } from "node:path";
 
+import { integer, nat, property, uniqueArray } from "fast-check";
+
 import manifest from "../package.json";
 
 import {
   baselineProblem,
-  floorFrom,
+  mutateEntries,
   mutationLane,
 } from "../.github/actions/mutation-lane/mutation-lane.ts";
+import { must } from "../narrowing.ts";
+import { check } from "../property.ts";
 import { containing } from "./matchers.ts";
 import {
   BEFORE,
@@ -102,24 +106,20 @@ describe("a run of the mutation lane", () => {
     const summary = join(kept.root, "summary.md");
     const held = await readdir(checkout.root);
 
-    const { said, status } = await started(
-      checkout.root,
-      { INPUT_MUTATION_FLOOR: "0.9", INPUT_STEP_SUMMARY: summary },
-      "002",
-    );
+    const { said, status } = await started(checkout.root, { INPUT_STEP_SUMMARY: summary }, "002");
 
-    // Three out of the seven the file leaves undetected: a lane that reported
-    // every survivor in a file anyone touched would report all seven.
+    // The gap above the branch's lines leaves four more undetected: a lane that
+    // mutated the file whole would score them, and pay a run of the tests for each.
     const at = "::error file=src/domain/pricing.ts::write the";
     expect(said).toEqual([
-      "::notice::mutation score 41.7%25 over 1 changed domain file",
+      "::notice::mutation score 25.0%25 over the lines this branch wrote in 1 changed domain file",
       `${at} case that fails on \`cents - 50\` (ArithmeticOperator) at line 7: this branch wrote that line and the suite passes either way`,
       `${at} test that reaches line 10: this branch wrote it and nothing runs it, so \`{}\` (BlockStatement) in its place goes unnoticed`,
       `${at} test that reaches line 11: this branch wrote it and nothing runs it, so \`cents / 2\` (ArithmeticOperator) in its place goes unnoticed`,
-      "::error::kill the mutants listed in the run summary: 41.7%25 of the mutants in 1 changed domain file were caught, under the 90.0%25 floor this repo declares",
     ]);
     expect(status).toBe(1);
-    expect(await Bun.file(summary).text()).toEqual(containing("| Undetected | 7 |"));
+    expect(await Bun.file(summary).text()).toEqual(containing("| Undetected | 3 |"));
+    expect(await Bun.file(summary).text()).toEqual(containing("| Mutants made | 4 |"));
     expect(await readdir(checkout.root)).toEqual(held);
   });
 
@@ -167,21 +167,48 @@ describe("a run of the mutation lane", () => {
   // The reason stands in no report, since Stryker reads one only after a colon.
   test("reads a disabled mutant and one that ended the run on import out of Stryker's report, and the reason out of the source", async () => {
     const verdict = await lane([
-      repo({ "src/domain/pricing.ts": GUARD + PRICING, "tests/pricing.test.ts": TOTAL_TEST }),
+      repo({ "src/domain/pricing.ts": PRICING, "tests/pricing.test.ts": TOTAL_TEST }),
       repo({
         "src/domain/pricing.ts": GUARD + PRICING + WITH_FEE + DISABLED,
         "tests/pricing.test.ts": FEE_TEST,
       }),
     ]);
 
-    expect(messages(verdict)).toEqual([]);
+    // What the guard's other mutants leave alive, and nothing of the disabled line.
+    expect(messages(verdict)).toEqual(Array.from({ length: 3 }, () => containing("line 2")));
     expect(verdict.note).toBe(
-      "mutation score 57.1% over 1 changed domain file, 2 mutants taken out by a `Stryker disable`, 2 of them on this branch's own lines",
+      "mutation score 40.0% over the lines this branch wrote in 1 changed domain file, 2 mutants taken out by a `Stryker disable`, 2 of them on this branch's own lines",
     );
     expect(verdict.table).toEqual(
       containing("- `src/domain/pricing.ts:11` `the fee is a product decision, not arithmetic`"),
     );
     expect(verdict.table).toEqual(containing("| Not graded | 2 |"));
+  });
+
+  // Stryker reads a directive where it enters the statement holding it, and it
+  // enters none outside the lines it is asked for. The `restore` here stands
+  // inside a function the branch did not touch: unread, the branch's own line
+  // stays disabled from the head of the file, and its missing test unsaid.
+  test("holds the branch to a line that a directive inside another's function puts back in the run", async () => {
+    const disabled = `// Stryker disable all -- the table below is wording
+export const NAMES = ["a", "b"];
+export function named(at: number): string {
+  if (at > 1) {
+    // Stryker restore all
+    return "none";
+  }
+  return "one";
+}
+`;
+    const verdict = await lane([
+      repo({ "src/domain/pricing.ts": disabled + PRICING, "tests/pricing.test.ts": TOTAL_TEST }),
+      repo({
+        "src/domain/pricing.ts": disabled + PRICING + WITH_FEE,
+        "tests/pricing.test.ts": WEAK_FEE_TEST,
+      }),
+    ]);
+
+    expect(messages(verdict)).toEqual([containing("`cents - 50` (ArithmeticOperator)")]);
   });
 
   // What Stryker's copy of a project has to keep and to leave out, on a project
@@ -226,13 +253,18 @@ test("no credential is in reach", async () => {
     const verdict = await mutationLane(laneInput(root));
 
     expect(messages(verdict)).toEqual([]);
-    expect(verdict.note).toBe("mutation score 100.0% over 1 changed domain file");
+    expect(verdict.note).toBe(
+      "mutation score 100.0% over the lines this branch wrote in 1 changed domain file",
+    );
   });
 
   test("passes a changed file that carries no mutants, and says so", async () => {
     const verdict = await lane([BEFORE, { ...BEFORE, "src/domain/kind.ts": KIND }]);
 
-    expect(verdict).toEqual({ note: "1 changed domain file held no mutants", problems: [] });
+    expect(verdict).toEqual({
+      note: "the lines this branch wrote in 1 changed domain file held no mutants",
+      problems: [],
+    });
   });
 
   // Stryker's default puts its copy of the project in the checkout and cleans
@@ -400,10 +432,54 @@ describe("the mutation lane short of a run", () => {
     expect(verdict).toEqual({ note: containing("no domain file changed"), problems: [] });
   });
 
-  test.each(["75", "-1", "high"])(
-    "a floor of '%s' is refused rather than read as a fraction",
-    (floor) => {
-      expect(() => floorFrom(floor)).toThrow("write it as a fraction between 0 and 1");
-    },
-  );
+  // Stryker has nothing to be asked for, and asked for nothing it mutates what
+  // its own default names.
+  test("a branch that only took lines out of a domain file is told there is nothing to mutate", async () => {
+    const verdict = await lane(
+      [
+        repo({ "src/domain/pricing.ts": PRICING + WITH_FEE }),
+        repo({ "src/domain/pricing.ts": PRICING }),
+      ],
+      { installed: false },
+    );
+
+    expect(verdict).toEqual({
+      note: "this branch wrote no line in 1 changed domain file, so there is nothing to mutate",
+      problems: [],
+    });
+  });
+});
+
+describe("what Stryker is asked to mutate of a file", () => {
+  // The rule stated twice: a mutant is made where one range holds all of it, and
+  // it is the branch's where the branch wrote every line it spans. Kills a run
+  // split or joined at the wrong line, which leaves a mutant of the branch's own
+  // out of the run, where nobody reads that its test is missing.
+  test("a range holds exactly the mutants whose every line the branch wrote", () => {
+    const line = integer({ min: 1, max: 12 });
+    check(
+      property(uniqueArray(line), line, nat(4), (wrote, from, more) => {
+        const to = from + more;
+        const ranges = mutateEntries("src/domain/fee.ts", new Set(wrote), false).map((entry) => {
+          const [, first, last] = must(/^src\/domain\/fee\.ts:(\d+)-(\d+)$/u.exec(entry));
+          return { first: Number(first), last: Number(last) };
+        });
+        const spans = Array.from({ length: more + 1 }, (_, at) => from + at);
+
+        expect(ranges.some(({ first, last }) => first <= from && to <= last)).toBe(
+          spans.every((each) => wrote.includes(each)),
+        );
+      }),
+    );
+  });
+
+  test.each([
+    ["a name that is a glob", "src/domain/[id].ts", [3], false, "src/domain/[[]id[]].ts"],
+    ["a name no escape can express", "src/domain/{a,b}.ts", [3], false, "src/domain/{a,b}.ts"],
+    ["a path that opens as an exclusion", "!domain/fee.ts", [3], false, "./!domain/fee.ts"],
+    ["a directive in the file", "src/domain/fee.ts", [3], true, "src/domain/fee.ts"],
+    ["a directive's end taken out", "src/domain/fee.ts", [], true, "src/domain/fee.ts"],
+  ])("a file is asked for whole for %s", (_, file, lines, disables, entry) => {
+    expect(mutateEntries(file, new Set(lines), disables)).toEqual([entry]);
+  });
 });

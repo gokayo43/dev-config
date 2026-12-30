@@ -114,7 +114,7 @@ describe("the clocks a mutation run keeps", () => {
 
     expect(messages(verdict)).toEqual([]);
     expect(verdict.note).toBe(
-      "mutation score 100.0% over 1 changed domain file, 1 of the 5 caught by timing out",
+      "mutation score 100.0% over the lines this branch wrote in 1 changed domain file, 1 of the 5 caught by timing out",
     );
     expect(verdict.table).toEqual(containing("| Caught by timing out | 1 |"));
   });

@@ -64,7 +64,7 @@ ${suite}`,
       slow: times("tests/b-slow.test.ts"),
       cheap: times("tests/pricing.test.ts"),
       neighbour: times("other/tests/pricing.test.ts"),
-    }).toEqual({ coversNothing: 2, slow: 2, cheap: 2 + 4, neighbour: 0 });
+    }).toEqual({ coversNothing: 2, slow: 2, cheap: 2 + 2, neighbour: 0 });
   });
 
   test("a dirty baseline among the named files is refused by the file that failed", async () => {
