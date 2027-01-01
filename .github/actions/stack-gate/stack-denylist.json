@@ -98,7 +98,7 @@
     },
     {
       "names": ["@react-native-async-storage/async-storage"],
-      "reason": "expo-secure-store holds secrets and MMKV holds everything else"
+      "reason": "expo-secure-store holds secrets and expo-sqlite/kv-store holds everything else"
     }
   ]
 }
