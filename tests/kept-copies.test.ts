@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { chmod, open, readdir, readFile, stat, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { array, asyncProperty, constantFrom } from "fast-check";
+import { array, asyncProperty, constantFrom, tuple } from "fast-check";
 
 import { heldCopy, type HeldCopy } from "../kept-copies.ts";
 import { check } from "../property.ts";
@@ -253,38 +253,49 @@ test("a folder's other files are left alone", async () => {
 });
 
 describe("the copies a folder keeps", () => {
+  /** The name of the copy a start takes, and the hours since the start before it. */
+  type Start = [name: string, hours: 1 | 23.5];
+  const hoursOf = (starts: readonly Start[]) => starts.reduce((sum, [, hours]) => sum + hours, 0);
+
   /** What the folder holds by the rule, newest use first, and which starts had to make their copy. */
-  function kept(starts: readonly string[]) {
-    let names: string[] = [];
+  function kept(starts: readonly Start[]) {
+    let copies: { name: string; unused: number }[] = [];
     const made: boolean[] = [];
-    for (const name of starts) {
-      made.push(!names.includes(name));
-      const used = [name, ...names.filter((each) => each !== name)];
-      let bytes = 0;
-      const full = used.findIndex((each) => (bytes += bytesOf(each)) > 5_000_000_000);
-      names = full === -1 ? used : used.slice(0, Math.max(1, full));
+    for (const [name, hours] of starts) {
+      const others = copies
+        .filter((each) => each.name !== name)
+        .map((each) => ({ name: each.name, unused: each.unused + hours }));
+      const makes = others.length === copies.length;
+      made.push(makes);
+      let bytes = bytesOf(name);
+      const stay = others.filter(
+        (each) => (bytes += bytesOf(each.name)) <= 5_000_000_000 && each.unused <= 24,
+      );
+      copies = [{ name, unused: 0 }, ...(makes ? stay : others)];
     }
-    return { names, made };
+    return { names: copies.map((each) => each.name), made };
   }
 
-  // Against a model that keeps the names in order of use. The clock is an hour
-  // further at every start, all in the past, since the files' own times are the
-  // kernel's. The generator decides the order of the starts, each of which goes
-  // on until the last one; the steps inside one are the cases above. Kills an
-  // order of making rather than of use, a use that nothing marks, a limit a byte
-  // too low, a copy too large for the folder that every run builds again, and a
-  // run that loses its copy once the kept one is removed.
-  test("are those a run took last that fit in 5 GB, and a removed one stays with the runs that took it", async () => {
+  // Against a model that keeps the names in order of use. The clock moves on at
+  // every start, all in the past, since the files' own times are the kernel's.
+  // The generator decides the order of the starts and the hours between them,
+  // and each start goes on until the last one; the steps inside one are the
+  // cases above. Kills an order of making rather than of use, a use that nothing
+  // marks, a limit a byte too low, a copy too large for the folder that every
+  // run builds again, no limit of a day, one counted from the making, and a run
+  // that loses its copy once the kept one is removed.
+  test("are those a run took within a day that fit in 5 GB, and a removed one stays with the runs that took it", async () => {
     using _ = { [Symbol.dispose]: () => void setSystemTime() };
+    const start = tuple(constantFrom(...NAMES), constantFrom(1, 23.5));
     await check(
-      asyncProperty(array(constantFrom(...NAMES), { maxLength: 16 }), async (starts) => {
+      asyncProperty(array(start, { maxLength: 16 }), async (starts) => {
         await using folder = await scratch();
         const now = Date.now();
         await using staying = new AsyncDisposableStack();
         const made: boolean[] = [];
         const taken: string[] = [];
-        for (const [index, name] of starts.entries()) {
-          setSystemTime(now - (starts.length - index) * HOUR_MS);
+        for (const [index, [name]] of starts.entries()) {
+          setSystemTime(now - (1 + hoursOf(starts.slice(index + 1))) * HOUR_MS);
           const got = await copyOf(folder.root, name, bytesOf(name));
           setSystemTime();
           made.push(got.made);
@@ -294,25 +305,48 @@ describe("the copies a folder keeps", () => {
           expect(made).toEqual(rule.made);
         }
         const held = await Promise.all(taken.map(letterOf));
-        expect(held).toEqual(starts);
+        expect(held).toEqual(starts.map(([name]) => name));
       }),
       {
         numRuns: 10,
         reach: {
           enters: (starts) => {
+            const names = starts.map(([name]) => name);
             const { made } = kept(starts);
-            const again = starts.some(
-              (name, index) => made[index] === true && starts.indexOf(name) < index,
-            );
-            const large = starts.some((name, index) => name === "h" && starts[index + 1] === "h");
+            /** For each start that made a copy again, the hours nobody had taken that one. */
+            const again = names.flatMap((name, index) => {
+              const before = names.lastIndexOf(name, index - 1);
+              const removed = index > 0 && before !== -1 && made[index] === true;
+              return removed ? [hoursOf(starts.slice(before + 1, index + 1))] : [];
+            });
+            const large = names.some((name, index) => name === "h" && names[index + 1] === "h");
             return [
-              ...(again ? ["a copy that was removed is wanted again"] : []),
+              ...(again.some((hours) => hours <= 24)
+                ? ["a copy removed for room is wanted again"]
+                : []),
+              ...(again.some((hours) => hours > 24)
+                ? ["a copy unused for a day is wanted again"]
+                : []),
               ...(large ? ["a copy larger than the room is wanted twice"] : []),
             ];
           },
           cases: {
-            "a copy that was removed is wanted again": [["a", "b", "a", "c", "d", "e", "f", "b"]],
-            "a copy larger than the room is wanted twice": [["a", "h", "h", "b"]],
+            "a copy removed for room is wanted again": [
+              ["a", "b", "a", "c", "d", "e", "f", "b"].map((name): Start => [name, 1]),
+            ],
+            "a copy unused for a day is wanted again": [
+              [
+                ["a", 1],
+                ["b", 1],
+                ["a", 23.5],
+                ["c", 1],
+                ["a", 1],
+                ["b", 1],
+              ],
+            ],
+            "a copy larger than the room is wanted twice": [
+              ["a", "h", "h", "b"].map((name): Start => [name, 1]),
+            ],
           },
         },
       },

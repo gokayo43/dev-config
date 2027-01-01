@@ -590,6 +590,8 @@ async function started(container, finish = async () => void 0, packs) {
 * again: branches with different schemas each want their own.
 */
 const MOST_BYTES = 5e9;
+/** How long a copy stays that no run takes. Most are of one branch's schema, which nobody asks for once that has landed. */
+const UNUSED_MS = 864e5;
 /** No run has a file of its own for longer: it lets go once its server is up, which its deadlines bound. */
 const LEFT_MS = 36e5;
 /** How long a run waits for others that make the copy it wants, before it does without one. */
@@ -684,15 +686,16 @@ async function keep(own, copy) {
 	await linked(own, copy);
 }
 /**
-* Removes every copy from the first that no longer fits, counted from the last
-* used. That one stays whatever its size, or it would be built at every run.
+* Removes every copy no run took for `UNUSED_MS`, and every one from the first
+* that no longer fits, counted from the last used. That one stays whatever its
+* size, or it would be built at every run.
 */
 async function removeOldest(folder) {
 	const [last, ...others] = (await filesOf(folder, COPY)).toSorted((a, b) => b.usedMs - a.usedMs);
 	let bytes = last?.bytes ?? 0;
 	for (const copy of others) {
 		bytes += copy.bytes;
-		if (bytes > MOST_BYTES) await rm(copy.path, { force: true });
+		if (Date.now() - copy.usedMs > UNUSED_MS || bytes > MOST_BYTES) await rm(copy.path, { force: true });
 	}
 }
 /**
