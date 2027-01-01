@@ -256,10 +256,11 @@ builds it again.
 **A folder keeps the copies that a run took within the last day**, up to 5 GB of
 them, those taken last, and the last one whatever its size. A build that makes a
 copy removes the others, and a run that is starting from one of those keeps the
-file until it is ready. Any other file in the folder is left alone. An image with `zstd`, such as the official ones of
-MySQL, MariaDB and Postgres, has its copies compressed: 365 MB of a MySQL's data
-make 40 MB. Without it a copy is the size of the data folder.
-Removing the whole folder is safe whenever no run is starting.
+file until it is ready. Any other file in the folder is left alone. An image
+with `zstd`, such as the official ones of MySQL, MariaDB and Postgres, has its
+copies compressed: 365 MB of a MySQL's data make 40 MB. Without it a copy is the
+size of the data folder. Removing the whole folder is safe whenever no run is
+starting.
 
 **Deadlines.** `deadlineMs` bounds the start, then `build`, then the stop and the
 packing, each on its own.
