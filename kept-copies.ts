@@ -31,6 +31,8 @@ import { lock } from "./flock.ts";
  * again: branches with different schemas each want their own.
  */
 const MOST_BYTES = 5_000_000_000;
+/** How long a copy stays that no run takes. Most are of one branch's schema, which nobody asks for once that has landed. */
+const UNUSED_MS = 86_400_000;
 /** No run has a file of its own for longer: it lets go once its server is up, which its deadlines bound. */
 const LEFT_MS = 3_600_000;
 /** How long a run waits for others that make the copy it wants, before it does without one. */
@@ -165,8 +167,9 @@ async function keep(own: string, copy: string): Promise<void> {
 }
 
 /**
- * Removes every copy from the first that no longer fits, counted from the last
- * used. That one stays whatever its size, or it would be built at every run.
+ * Removes every copy no run took for `UNUSED_MS`, and every one from the first
+ * that no longer fits, counted from the last used. That one stays whatever its
+ * size, or it would be built at every run.
  */
 async function removeOldest(folder: string): Promise<void> {
   const copies = await filesOf(folder, COPY);
@@ -174,7 +177,8 @@ async function removeOldest(folder: string): Promise<void> {
   let bytes = last?.bytes ?? 0;
   for (const copy of others) {
     bytes += copy.bytes;
-    if (bytes > MOST_BYTES) await rm(copy.path, { force: true });
+    const unused = Date.now() - copy.usedMs > UNUSED_MS;
+    if (unused || bytes > MOST_BYTES) await rm(copy.path, { force: true });
   }
 }
 
