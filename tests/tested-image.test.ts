@@ -529,6 +529,7 @@ describe("the image a landing tested", () => {
 
     expect(await nameTested(world.job, { ...world.asked, waitMs: 60_000 }, MERGE)).toEqual({
       named: true,
+      digest: digestOf(manifestOf(MERGE)),
     });
     expect([...world.deployed.tags.keys()]).toEqual(["sha-ccccccc", "latest"]);
   });
@@ -634,14 +635,20 @@ describe("the image a landing tested", () => {
     world.deployed.tags.set("sha-ccccccc", manifestOf(TESTED));
     world.refusedOnce.add("/token");
 
-    expect(await nameTested(world.job, world.asked, MERGE)).toEqual({ named: true });
+    expect(await nameTested(world.job, world.asked, MERGE)).toEqual({
+      named: true,
+      digest: digestOf(manifestOf(TESTED)),
+    });
     expect([...world.deployed.tags]).toEqual([["sha-ccccccc", manifestOf(TESTED)]]);
   });
 
   test("is named after its job failed by something else and was started again", async () => {
     await using world = await landed({ built: [[green]], attempts: 2 });
 
-    expect(await nameTested(world.job, world.asked, MERGE)).toEqual({ named: true });
+    expect(await nameTested(world.job, world.asked, MERGE)).toEqual({
+      named: true,
+      digest: digestOf(manifestOf(MERGE)),
+    });
   });
 
   test.each<[string, Parameters<typeof landed>[0]]>([
@@ -658,7 +665,10 @@ describe("the image a landing tested", () => {
     await using world = await landed({ built: redBuild, red: { words: RED_WALK } });
     world.deployed.tags.set("sha-ccccccc", manifestOf(MERGE));
 
-    expect(await nameTested(world.job, world.asked, MERGE)).toEqual({ named: true });
+    expect(await nameTested(world.job, world.asked, MERGE)).toEqual({
+      named: true,
+      digest: digestOf(manifestOf(MERGE)),
+    });
   });
 
   /* The caller reads one word, and builds the commit on anything else. */
@@ -723,7 +733,10 @@ describe("the image a landing tested", () => {
       const stands = JSON.stringify({ mediaType: `application/${kind}+json` });
       world.deployed.tags.set("sha-ccccccc", stands);
 
-      expect(await nameTested(world.job, world.asked, MERGE)).toEqual({ named: true });
+      expect(await nameTested(world.job, world.asked, MERGE)).toEqual({
+        named: true,
+        digest: digestOf(stands),
+      });
       expect([...world.deployed.tags]).toEqual([["sha-ccccccc", stands]]);
       expect(world.wrote).toEqual([]);
     },
@@ -761,7 +774,11 @@ describe("the image a server names itself", () => {
 
     const { status, out, err } = await world.here({ args: MIGRATIONS });
 
-    expect({ status, named: named(world) }).toEqual({ status: 0, named: manifestOf(MERGE) });
+    expect({ status, named: named(world), out }).toEqual({
+      status: 0,
+      named: manifestOf(MERGE),
+      out: `the image stands under its tag, ${digestOf(manifestOf(MERGE))}\n`,
+    });
     expect(`${out}${err}`).not.toMatch(/the-key|the-login|opened/);
     expect(Array.from(world.logins).toSorted()).toEqual([
       "github Bearer the-login",
@@ -798,7 +815,7 @@ describe("the image a server names itself", () => {
       [...MIGRATIONS, ...builder],
     ],
     ["nobody says what it was compared with", 3, {}, []],
-    ["the merge is two minutes ago", 3, { told: { mergedAgoMs: 120_000 } }, MIGRATIONS],
+    ["the merge is a minute ago", 3, { told: { mergedAgoMs: 60_000 } }, MIGRATIONS],
     ["it is on another branch", 3, { told: { onBranch: "ahead" } }, MIGRATIONS],
     ["it left the default branch", 3, { told: { onBranch: "diverged" } }, MIGRATIONS],
   ])("is none when %s: status %d", async (_what, expected, but, args) => {
@@ -830,13 +847,16 @@ describe("the image a server names itself", () => {
     await using world = await landed({ told: { mergedAgoMs: 3_600_000 } });
     world.deployed.tags.set("sha-ccccccc", manifestOf(TESTED));
 
-    expect(await world.here({ args: MIGRATIONS })).toMatchObject({ status: 0 });
+    expect(await world.here({ args: MIGRATIONS })).toMatchObject({
+      status: 0,
+      out: `the image stands under its tag, ${digestOf(manifestOf(TESTED))}\n`,
+    });
     expect(named(world)).toBe(manifestOf(TESTED));
   });
 
   /* The look itself takes seconds, in which GitHub's build can begin to push. */
   test("gets no tag once its time is up while it is being made ready", async () => {
-    await using world = await landed({ told: { takesMs: 116_000 } });
+    await using world = await landed({ told: { takesMs: 56_000 } });
     before(world);
 
     expect(await world.here({ args: MIGRATIONS })).toMatchObject({ status: 3 });
