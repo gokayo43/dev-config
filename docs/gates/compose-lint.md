@@ -58,5 +58,10 @@ every stack on this box shares:
   new one against a schema it does not match, and a restart policy on a migration
   is a crash loop.
 
+  Where `live.json` names a `database`, claude-shared's `live` applies the
+  migrations: it makes a back-up, tries them on a copy, and keeps the old version
+  where they fail. A `migrate` service is refused there, because it does none of
+  that, and no service waits on one.
+
 Services that only pull an image are infrastructure and are not asked to wait on
 the migration they host.

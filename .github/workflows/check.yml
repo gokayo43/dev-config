@@ -716,7 +716,7 @@ jobs:
         background: true
 
       - if: inputs.compose
-        uses: gokayo43/dev-config/.github/actions/compose-lint@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
+        uses: gokayo43/dev-config/.github/actions/compose-lint@9d8990163601484f20ac860968fd576fc6bb3b05 # v0.119.0
 
       # Directly before the caller's setup, whose command then finds bwrap. It
       # prints what the setup said and ends as the setup ended.

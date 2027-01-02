@@ -9,6 +9,8 @@ import {
 } from "../_lib/gate.ts";
 
 const MIGRATE = "migrate";
+/** What claude-shared's `live` reads in a repository that it puts live. */
+const LIVE = "live.json";
 const OPT_OUT = "x-no-healthcheck";
 const HOST_NETWORK_OPT_OUT = "x-host-network";
 
@@ -181,10 +183,27 @@ function checkMigrateService(services: ConfigObject, file: string): Problem[] {
   ];
 }
 
+function checkNoMigrateService(services: ConfigObject, file: string): Problem[] {
+  if (services[MIGRATE] === undefined) return [];
+  return [
+    {
+      file,
+      message: `there is a ${MIGRATE} service, and ${LIVE} names a database, so \`live\` applies the migrations after a back-up and a try on a copy — a second way in does neither, so take the service out`,
+    },
+  ];
+}
+
+/** Whether `live` applies the migrations, which it does where `live.json` names a database. */
+async function liveMigrates(root: string): Promise<boolean> {
+  const live = Bun.file(`${root}/${LIVE}`);
+  return (await live.exists()) && record(await live.json())["database"] !== undefined;
+}
+
 /**
- * `root` is the repository the compose file sits in, and the one thing read out
- * of it is the set of test files: a healthcheck waiver names one, and that name
- * is the whole of what makes the waiver a claim rather than a sentence.
+ * `root` is the repository the compose file sits in. Read out of it are
+ * `live.json`, which says who applies the migrations, and the set of test files:
+ * a healthcheck waiver names one, and that name is the whole of what makes the
+ * waiver a claim rather than a sentence.
  *
  * Listed once, up front, through git rather than by asking the filesystem
  * whether each named path exists. `Bun.file(...).exists()` answered yes to
@@ -201,9 +220,10 @@ export async function composeLint(root: string, file: string, text: string): Pro
   }
 
   const tests = new Set(await repoFiles(root, TEST_NAMES));
+  const byLive = await liveMigrates(root);
 
   return [
-    ...checkMigrateService(services, file),
+    ...(byLive ? checkNoMigrateService(services, file) : checkMigrateService(services, file)),
     ...Object.entries(services).flatMap(([name, value]) => {
       const service = record(value);
       return [
@@ -211,7 +231,7 @@ export async function composeLint(root: string, file: string, text: string): Pro
         ...checkMemoryCap(name, service, file),
         ...checkPorts(name, service, file),
         ...checkNetworkMode(name, service, file),
-        ...checkMigrationOrder(name, service, file),
+        ...(byLive ? [] : checkMigrationOrder(name, service, file)),
       ];
     }),
   ];
