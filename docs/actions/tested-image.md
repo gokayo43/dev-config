@@ -105,6 +105,50 @@ was compared with something that has changed since. `keep` and `name` both take
 `against`, one git object of 40 characters that names what the image was compared
 with. Where the two differ, the image gets no tag.
 
+## On the server that deploys
+
+GitHub's run first waits for a machine, so a deploy can name the image itself
+right after the merge. It runs the program beside the action, at the commit the
+workflow pins, with Bun and nothing installed:
+
+```sh
+GH_TOKEN=<GitHub's login> bun --no-install here.main.ts \
+  ghcr.io/<owner>/<name> <owner>/<repository> <full commit> \
+  --check ci.yml --builder landing-image.yml --compared prisma/migrations < <key>
+```
+
+The registry's key comes on standard input: a classic token that may write
+packages, since GitHub's registry takes no other. Such a token is good for every
+package its account may write to. `--builder`, `--job` and `--check` are the
+action's inputs. `--compared` is a path, for a caller that gives the action
+`against`.
+
+It looks once, says one sentence and ends with a status:
+
+| Status | It means                                                                             | The deploy                         |
+| ------ | ------------------------------------------------------------------------------------ | ---------------------------------- |
+| 0      | The image stands under the commit's tag, whoever put it there.                       | goes on                            |
+| 3      | Not by this road.                                                                    | waits for GitHub's run             |
+| 4      | Not yet: the check or the build still runs, or the merge before this one has no tag. | asks again                         |
+| 5      | The check ended and was not green, or a walk was red.                                | waits for GitHub's run             |
+| 6      | There is no key, or the registry refuses it.                                         | says so and waits for GitHub's run |
+| 1, 2   | It broke, or cannot read its arguments.                                              | may ask again after a 1            |
+
+GitHub's run stays as it is. It finds the tag and does nothing, or does the work
+where this did not. Both give the tag the same bytes, so two at once do no harm.
+What holds besides the list above:
+
+- It names only a merge that is on the default branch.
+- It begins to write the tag at most two minutes after the merge, and that write
+  takes at most 20 seconds. Where GitHub's run builds the commit after all, that
+  build looks for the tag once and then pushes over it. A caller whose build can
+  look within 140 seconds of the merge cannot use this. A build started by hand
+  replaces a tag at any time.
+- With `--compared`, the merge before this one has to have its tag. That makes it
+  the last image, and the path as it was there is what the image has to have been
+  compared with. On GitHub the caller's runs go one after another and it looks the
+  last image up itself.
+
 ## What the job owes it
 
 - For `keep`: `packages: write`. For `name`: that, and `actions: read` and

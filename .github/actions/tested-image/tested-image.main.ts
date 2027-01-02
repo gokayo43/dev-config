@@ -33,6 +33,7 @@ await entry(async () => {
     image: name.join("/"),
     actor: ofGitHub("GITHUB_ACTOR"),
     token,
+    key: token,
   };
   if (step === "keep") {
     const { tree, folder, against } = read;
@@ -44,7 +45,7 @@ await entry(async () => {
     const waitMs = Number(read.wait) * 1000;
     if (read.check === "" || !Number.isFinite(waitMs))
       throw new Error("name wants the file of the check, and a wait in seconds");
-    const asked = { ...read, waitMs, everyMs: 3000 };
+    const asked = { ...read, waitMs, everyMs: 3000, until: Number.POSITIVE_INFINITY };
     const naming = await nameTested(job, asked, ofGitHub("GITHUB_SHA"));
     const answer = async (lines: string) => {
       await appendFile(ofGitHub("GITHUB_OUTPUT"), lines);
