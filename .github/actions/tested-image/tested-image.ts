@@ -30,8 +30,9 @@ const KEPT_MS = 24 * 60 * 60 * 1000;
 /** How long one call may take. */
 export const TIMEOUT_MS = 60_000;
 /** For how long after the merge `nameHere` may begin to write a tag, and for how long that write may take. Where
-    GitHub's run builds the commit after all, it looks for the tag once and then pushes over it. The soonest such
-    a look measured was 141 s after the merge: wmstcs's run 52950635981 with its build at its fastest. */
+    GitHub's run builds the commit after all, it looks for the tag once and then pushes over it. Of the four such
+    builds of 30 December 2026 to 2 January 2027 the first looked 171 s after the merge, and with the fastest build
+    known it is about 150. */
 const HERE_MS = 60_000;
 const WRITE_MS = 20_000;
 
