@@ -123,7 +123,9 @@ package its account may write to. `--builder`, `--job` and `--check` are the
 action's inputs. `--compared` is a path, for a caller that gives the action
 `against`.
 
-It looks once, says one sentence and ends with a status:
+It looks once, says one sentence and ends with a status. On 0 the sentence is
+`the image stands under its tag, sha256:<64 hex>`, the digest of the manifest
+that stands under the tag, and after it a warning where there is one.
 
 | Status | It means                                                                             | The deploy                         |
 | ------ | ------------------------------------------------------------------------------------ | ---------------------------------- |
@@ -139,10 +141,10 @@ where this did not. Both give the tag the same bytes, so two at once do no harm.
 What holds besides the list above:
 
 - It names only a merge that is on the default branch.
-- It begins to write the tag at most two minutes after the merge, and that write
+- It begins to write the tag at most a minute after the merge, and that write
   takes at most 20 seconds. Where GitHub's run builds the commit after all, that
   build looks for the tag once and then pushes over it. A caller whose build can
-  look within 140 seconds of the merge cannot use this. A build started by hand
+  look within 80 seconds of the merge cannot use this. A build started by hand
   replaces a tag at any time.
 - With `--compared`, the merge before this one has to have its tag. That makes it
   the last image, and the path as it was there is what the image has to have been

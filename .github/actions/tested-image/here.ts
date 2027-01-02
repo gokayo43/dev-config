@@ -59,8 +59,10 @@ async function run({ host, image, repository, commit, login, asked }: ReturnType
     key,
   };
   const naming = await nameHere(job, asked, commit);
-  if (naming.named)
-    end(0, ["the image stands under its tag", naming.warning ?? []].flat().join(", and "));
+  if (naming.named) {
+    const stands = `the image stands under its tag, ${naming.digest}`;
+    end(0, [stands, naming.warning ?? []].flat().join(", and "));
+  }
   if ("refused" in naming) end(ENDS.red, naming.refused);
   end(ENDS[naming.as], naming.why);
 }

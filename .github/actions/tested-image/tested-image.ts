@@ -30,9 +30,9 @@ const KEPT_MS = 24 * 60 * 60 * 1000;
 /** How long one call may take. */
 export const TIMEOUT_MS = 60_000;
 /** For how long after the merge `nameHere` may begin to write a tag, and for how long that write may take. Where
-    GitHub's run builds the commit after all, it looks for the tag once and then pushes over it for half a minute.
-    Of the three such builds of 30 December 2026 to 2 January 2027 the first looked 171 s after the merge. */
-const HERE_MS = 120_000;
+    GitHub's run builds the commit after all, it looks for the tag once and then pushes over it. The soonest such
+    a look measured was 141 s after the merge: wmstcs's run 52950635981 with its build at its fastest. */
+const HERE_MS = 60_000;
 const WRITE_MS = 20_000;
 
 /** The name of the run of a separate workflow that built the image of `head`, which that workflow gives it as its `run-name`. */
@@ -327,8 +327,9 @@ async function openRegistry({ registry, image, actor, key }: Job) {
     };
     return {
       name,
-      async has(tag: string) {
-        return (await call(`manifests/${tag}`, [200, 404], { headers: ACCEPT })).status === 200;
+      async at(tag: string) {
+        const answer = await call(`manifests/${tag}`, [200, 404], { headers: ACCEPT });
+        return answer.status === 200 ? digestOf(await answer.text()) : null;
       },
       async manifest(digest: string) {
         return await checked(await call(`manifests/${digest}`, [200], { headers: ACCEPT }), digest);
@@ -409,11 +410,11 @@ async function renamed(job: Job, { deployed, tested }: Registry, digest: string,
   return manifest.replace(config.digest, digestOf(own));
 }
 
-/** What `name` did: the image stands under its tag, with what went wrong beside
-    that, or it does not and the caller builds it, or a walk through it was red and
-    nobody builds it again. */
+/** What `name` did: the image stands under its tag, as the manifest `digest`, with
+    what went wrong beside that, or it does not and the caller builds it, or a walk
+    through it was red and nobody builds it again. */
 export type Naming =
-  | { named: true; warning?: string }
+  | { named: true; digest: string; warning?: string }
   | { named: false; why: string; as: Untested["as"] }
   | { named: false; refused: string };
 
@@ -429,26 +430,28 @@ export async function nameTested(job: Job, asked: Asked, commit: string): Promis
   const tag = tagOf(commit);
   /* An image that may already have run keeps its tag, whoever starts this again. A
      registry that does not answer hides no red walk: it is asked again below. */
-  const stands = await openRegistry(job)
-    .then(async ({ deployed }) => await deployed.has(tag))
-    .catch(() => false);
-  if (stands) return { named: true };
+  const stood = await openRegistry(job)
+    .then(async ({ deployed }) => await deployed.at(tag))
+    .catch(() => null);
+  if (stood !== null) return { named: true, digest: stood };
   const tested = testedImage(await merged(job, asked, commit));
   if ("refused" in tested) return { named: false, refused: tested.refused };
   if ("no" in tested) return { named: false, why: tested.no, as: tested.as };
   /* Opened anew, since its token may be older than the wait for the build allows. */
   const registry = await openRegistry(job);
-  if (await registry.deployed.has(tag)) return { named: true };
+  const stands = await registry.deployed.at(tag);
+  if (stands !== null) return { named: true, digest: stands };
   const manifest = await renamed(job, registry, tested.digest, commit);
   if (Date.now() >= asked.until) return tooLate;
   await registry.deployed.tag(tag, manifest, asked.writeMs);
+  const digest = digestOf(manifest);
   /* No deploy reads latest, so the image is named without it. */
   try {
     await registry.deployed.tag("latest", manifest, asked.writeMs);
   } catch (error) {
-    return { named: true, warning: `latest stays behind: ${String(error)}` };
+    return { named: true, digest, warning: `latest stays behind: ${String(error)}` };
   }
-  return { named: true };
+  return { named: true, digest };
 }
 
 /** The git object that `path` was in `commit`. */
@@ -473,7 +476,8 @@ export async function nameHere(
   commit: string,
 ): Promise<Naming> {
   const { deployed } = await openRegistry(job);
-  if (await deployed.has(tagOf(commit))) return { named: true };
+  const stands = await deployed.at(tagOf(commit));
+  if (stands !== null) return { named: true, digest: stands };
   const { parent, madeAt } = await commitOf(job, commit);
   const until = madeAt + HERE_MS;
   if (Date.now() >= until) return tooLate;
@@ -485,7 +489,7 @@ export async function nameHere(
     return { named: false, why: `${commit} is no merge on the default branch`, as: "none" };
   /* GitHub names the merges one after another and looks the last image up. Here the one before has
      to have its tag, and is then that last image. */
-  if (compared !== "" && !(await deployed.has(tagOf(parent))))
+  if (compared !== "" && (await deployed.at(tagOf(parent))) === null)
     return { named: false, why: `the merge before it, ${parent}, has no image yet`, as: "going" };
   const against = compared === "" ? "" : await objectAt(job, parent, compared);
   const limits = { waitMs: 0, everyMs: 0, until, writeMs: WRITE_MS };
