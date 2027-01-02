@@ -27,10 +27,11 @@ const NOTICE = "Tested image";
 /** The title of the error a caller's own job writes when the walks through its image did not pass. */
 const RED = "Red walk";
 const KEPT_MS = 24 * 60 * 60 * 1000;
-const TIMEOUT_MS = 60_000;
+/** How long one call may take. */
+export const TIMEOUT_MS = 60_000;
 /** For how long after the merge `nameHere` may begin to write a tag, and for how long that write may take. Where
     GitHub's run builds the commit after all, it looks for the tag once and then pushes over it for half a minute.
-    Of the four such builds of 29 December 2026 to 2 January 2027 the first looked 171 s after the merge. */
+    Of the three such builds of 30 December 2026 to 2 January 2027 the first looked 171 s after the merge. */
 const HERE_MS = 120_000;
 const WRITE_MS = 20_000;
 
@@ -196,8 +197,9 @@ export interface Asked {
   /** For how long an image that is still being built is waited for, and how often it is asked after. */
   readonly waitMs: number;
   readonly everyMs: number;
-  /** The moment from which on no tag is written. */
+  /** The moment from which on no tag is written, and for how long a write begun before it may take. */
   readonly until: number;
+  readonly writeMs: number;
 }
 
 const isGoing = (runs: readonly Run[]) => runs.some(({ status }) => status !== "completed");
@@ -351,7 +353,7 @@ async function openRegistry({ registry, image, actor, key }: Job) {
         const type = { "content-type": "application/octet-stream" };
         await call(where.href, [201], { method: "PUT", headers: type, body });
       },
-      async tag(tag: string, manifest: string, withinMs?: number) {
+      async tag(tag: string, manifest: string, withinMs: number) {
         const headers = { "content-type": (await parsed(manifest)).mediaType };
         await call(`manifests/${tag}`, [201], { method: "PUT", headers, body: manifest }, withinMs);
       },
@@ -375,7 +377,7 @@ export async function sendTested(job: Job, folder: string, tree: string): Promis
         await tested.add(digest, await openAsBlob(join(folder, digest.replace("sha256:", ""))));
     }),
   );
-  await tested.tag(tree, manifest);
+  await tested.tag(tree, manifest, TIMEOUT_MS);
   return digestOf(manifest);
 }
 
@@ -439,11 +441,10 @@ export async function nameTested(job: Job, asked: Asked, commit: string): Promis
   if (await registry.deployed.has(tag)) return { named: true };
   const manifest = await renamed(job, registry, tested.digest, commit);
   if (Date.now() >= asked.until) return tooLate;
-  const within = Math.min(TIMEOUT_MS, asked.until + WRITE_MS - Date.now());
-  await registry.deployed.tag(tag, manifest, within);
+  await registry.deployed.tag(tag, manifest, asked.writeMs);
   /* No deploy reads latest, so the image is named without it. */
   try {
-    await registry.deployed.tag("latest", manifest);
+    await registry.deployed.tag("latest", manifest, asked.writeMs);
   } catch (error) {
     return { named: true, warning: `latest stays behind: ${String(error)}` };
   }
@@ -487,7 +488,8 @@ export async function nameHere(
   if (compared !== "" && !(await deployed.has(tagOf(parent))))
     return { named: false, why: `the merge before it, ${parent}, has no image yet`, as: "going" };
   const against = compared === "" ? "" : await objectAt(job, parent, compared);
-  return await nameTested(job, { ...asked, against, waitMs: 0, everyMs: 0, until }, commit);
+  const limits = { waitMs: 0, everyMs: 0, until, writeMs: WRITE_MS };
+  return await nameTested(job, { ...asked, ...limits, against }, commit);
 }
 
 /** Deletes the tested images of over a day ago, landed or not, and says how

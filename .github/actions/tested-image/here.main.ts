@@ -14,7 +14,7 @@ import { parseArgs } from "node:util";
 import { required } from "../_lib/gate.ts";
 import { KeyRefused, nameHere } from "./tested-image.ts";
 
-/** Beside these, 0 is a tag that stands, 1 is what broke, and 2 is arguments it cannot read. */
+/** Beside these, 0 is a tag that stands, 1 is what broke, and 2 is what it was given and cannot work with. */
 const ENDS = { none: 3, going: 4, red: 5, key: 6 } as const;
 
 function end(status: number, sentence: string): never {
@@ -41,10 +41,11 @@ function given() {
     throw new Error("the commit is its whole hash, and nothing follows it");
   const { check, ...rest } = values;
   if (check === undefined) throw new Error("--check names the workflow that tests a landing");
-  return { host, image: name.join("/"), repository, commit, asked: { check, ...rest } };
+  const login = required("GH_TOKEN", "it reads what GitHub says of the landing");
+  return { host, image: name.join("/"), repository, commit, login, asked: { check, ...rest } };
 }
 
-async function run({ host, image, repository, commit, asked }: ReturnType<typeof given>) {
+async function run({ host, image, repository, commit, login, asked }: ReturnType<typeof given>) {
   const key = (await new Response(Bun.stdin.stream()).text()).trim();
   if (key === "") end(ENDS.key, "no key for the registry came on standard input");
   const job = {
@@ -52,7 +53,7 @@ async function run({ host, image, repository, commit, asked }: ReturnType<typeof
     registry: `https://${host}`,
     repository,
     image,
-    token: required("GH_TOKEN", "it reads what GitHub says of the landing"),
+    token: login,
     /* The registry knows who signs in by the key. */
     actor: "key",
     key,

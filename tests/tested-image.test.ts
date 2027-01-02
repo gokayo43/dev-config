@@ -180,6 +180,8 @@ const TOLD = {
   onBranch: "identical",
   /** What the landing said its image was compared with. */
   against: FILES,
+  /** How long it takes the registry to take a layer over, on the clock of the program a server runs. */
+  takesMs: 0,
 };
 /** GitHub after a landing whose check ended as `check`, with the image that landing kept. The
     image comes from a job of the check itself, or from a `builder` that read as each of `built`
@@ -209,7 +211,7 @@ async function landed({
   headTree?: string;
   told?: Partial<typeof TOLD>;
 } = {}) {
-  const { mergedAgoMs, onBranch, against } = { ...TOLD, ...told };
+  const { mergedAgoMs, onBranch, against, takesMs } = { ...TOLD, ...told };
   await using making = new AsyncDisposableStack();
   const { deployed, kept, answer } = registry();
   const wrote: string[] = [];
@@ -217,6 +219,8 @@ async function landed({
   const refusedOnce = new Set<string>();
   /** The paths the registry has no right for. */
   const denied = new Set<string>();
+  /** The paths whose writes never get an answer. */
+  const silent = new Set<string>();
   const said: { title: string | null; message: string }[] = [
     { title: null, message: "something else" },
   ];
@@ -298,6 +302,8 @@ async function landed({
         logins.add(
           `${/^\/(token$|v2\/)/.test(url.pathname) ? "registry" : "github"} ${request.headers.get("authorization") ?? ""}`,
         );
+        if (request.method === "PUT" && silent.has(url.pathname))
+          await Promise.withResolvers<never>().promise;
         if (denied.has(url.pathname)) return new Response(null, { status: 403 });
         if (refused.has(url.pathname) || refusedOnce.delete(url.pathname))
           return new Response(null, { status: 503 });
@@ -337,6 +343,7 @@ async function landed({
     waitMs: 0,
     everyMs: 1,
     until: Number.POSITIVE_INFINITY,
+    writeMs: 60_000,
   };
 
   if (kind === PACKED) {
@@ -389,10 +396,12 @@ async function landed({
     key = "the-key",
     args = [],
     commit = MERGE,
+    login = { GH_TOKEN: "the-login" },
   }: {
     key?: string;
     args?: string[];
     commit?: string;
+    login?: Record<string, string>;
   } = {}) => {
     const program = Bun.spawn(
       [
@@ -409,7 +418,7 @@ async function landed({
         ...args,
       ],
       {
-        env: { PATH: process.env["PATH"], GH_TOKEN: "the-login" },
+        env: { PATH: process.env["PATH"], ...login },
         stdin: new TextEncoder().encode(key),
         stdout: "pipe",
         stderr: "pipe",
@@ -426,7 +435,12 @@ async function landed({
   await writeFile(
     join(folder, "registry.mjs"),
     `const real = globalThis.fetch;
-     globalThis.fetch = (url, init) => real(String(url).replace(/^https:\\/\\/(127\\.0\\.0\\.1|api\\.github\\.com)(?=\\/)/, ${JSON.stringify(job.registry)}), init);`,
+     const now = Date.now;
+     globalThis.fetch = async (url, init) => {
+       const answer = await real(String(url).replace(/^https:\\/\\/(127\\.0\\.0\\.1|api\\.github\\.com)(?=\\/)/, ${JSON.stringify(job.registry)}), init);
+       if (String(url).includes("?mount=")) Date.now = () => now() + ${takesMs};
+       return answer;
+     };`,
   );
 
   const sent = digestOf(manifestOf(TESTED, kind));
@@ -453,6 +467,7 @@ async function landed({
     here,
     logins,
     denied,
+    silent,
   });
 }
 
@@ -821,12 +836,20 @@ describe("the image a server names itself", () => {
 
   /* The look itself takes seconds, in which GitHub's build can begin to push. */
   test("gets no tag once its time is up while it is being made ready", async () => {
+    await using world = await landed({ told: { takesMs: 116_000 } });
+    before(world);
+
+    expect(await world.here({ args: MIGRATIONS })).toMatchObject({ status: 3 });
+    expect(world.deployed.blobs.size).toBeGreaterThan(0);
+    expect(named(world)).toBeNull();
+  });
+
+  test("is given up where the registry leaves the write of its tag without an answer", async () => {
     await using world = await landed();
+    world.silent.add(`/v2/${DEPLOYED}/manifests/sha-ccccccc`);
+    const looked = nameTested(world.job, { ...world.asked, writeMs: 50 }, MERGE);
 
-    const late = { ...world.asked, until: Date.now() };
-
-    expect(await nameTested(world.job, late, MERGE)).toMatchObject({ named: false, as: "none" });
-    expect([...world.deployed.tags]).toEqual([]);
+    await expect(looked).rejects.toThrow("timed out");
   });
 
   test("is none without a key, and with one the registry refuses, which the deploy tells apart", async () => {
@@ -850,5 +873,6 @@ describe("the image a server names itself", () => {
 
     expect(await world.here({ args: MIGRATIONS })).toMatchObject({ status: 1 });
     expect(await world.here({ commit: MERGE.slice(0, 7) })).toMatchObject({ status: 2 });
+    expect(await world.here({ login: {} })).toMatchObject({ status: 2 });
   });
 });

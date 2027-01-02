@@ -132,7 +132,7 @@ It looks once, says one sentence and ends with a status:
 | 4      | Not yet: the check or the build still runs, or the merge before this one has no tag. | asks again                         |
 | 5      | The check ended and was not green, or a walk was red.                                | waits for GitHub's run             |
 | 6      | There is no key, or the registry refuses it.                                         | says so and waits for GitHub's run |
-| 1, 2   | It broke, or cannot read its arguments.                                              | may ask again after a 1            |
+| 1, 2   | It broke, or got something it cannot use.                                            | may ask again after a 1            |
 
 GitHub's run stays as it is. It finds the tag and does nothing, or does the work
 where this did not. Both give the tag the same bytes, so two at once do no harm.
