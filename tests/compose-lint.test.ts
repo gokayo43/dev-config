@@ -47,6 +47,11 @@ services:
       test: ["CMD", "bun", "-e", "fetch('http://localhost:3000/')"]
 `;
 
+const WITHOUT_MIGRATE = CLEAN.replace(/ {2}migrate:[\s\S]*?\n\n/, "").replace(
+  "      migrate:\n        condition: service_completed_successfully\n",
+  "",
+);
+
 /**
  * The compose file inside a repository, because the healthcheck waiver names a
  * file in one. `beside` is whatever else the case needs on disk — the test a
@@ -187,14 +192,23 @@ describe("compose lint", () => {
   });
 
   test("a compose file with no migrate service is refused", async () => {
-    const withoutMigrate = CLEAN.replace(/ {2}migrate:[\s\S]*?\n\n/, "").replace(
-      "      migrate:\n        condition: service_completed_successfully\n",
-      "",
-    );
-    expect(await lint(withoutMigrate)).toEqual([
+    expect(await lint(WITHOUT_MIGRATE)).toEqual([
       containing("no migrate service"),
       containing("web must depend_on migrate"),
     ]);
+  });
+
+  test("live.json without a database leaves the migrations to the migrate service", async () => {
+    expect(await lint(WITHOUT_MIGRATE, { "live.json": "{}" })).toEqual([
+      containing("no migrate service"),
+      containing("web must depend_on migrate"),
+    ]);
+  });
+
+  test("where live applies the migrations, a migrate service is a second way and refused", async () => {
+    const live = { [WAIVER_TEST]: "", "live.json": '{"database":{"migrations":"drizzle"}}' };
+    expect(await lint(WITHOUT_MIGRATE, live)).toEqual([]);
+    expect(await lint(CLEAN, live)).toEqual([containing("there is a migrate service")]);
   });
 
   test("a migrate service that restarts is refused", async () => {
