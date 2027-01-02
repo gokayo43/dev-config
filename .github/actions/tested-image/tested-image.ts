@@ -12,6 +12,9 @@
  * Only the notice says what was tested, never the registry: every job that may
  * push can write there, and a notice comes from its own job alone.
  *
+ * `nameHere` is `name` for a server that deploys and does not wait for GitHub to
+ * start a machine. GitHub's own run stays, and finds the tag or does the work.
+ *
  * It imports no package and nothing of Bun's: it holds a token that can push the
  * image, and GitHub's own Node runs it.
  */
@@ -24,7 +27,13 @@ const NOTICE = "Tested image";
 /** The title of the error a caller's own job writes when the walks through its image did not pass. */
 const RED = "Red walk";
 const KEPT_MS = 24 * 60 * 60 * 1000;
-const TIMEOUT_MS = 60_000;
+/** How long one call may take. */
+export const TIMEOUT_MS = 60_000;
+/** For how long after the merge `nameHere` may begin to write a tag, and for how long that write may take. Where
+    GitHub's run builds the commit after all, it looks for the tag once and then pushes over it for half a minute.
+    Of the three such builds of 30 December 2026 to 2 January 2027 the first looked 171 s after the merge. */
+const HERE_MS = 120_000;
+const WRITE_MS = 20_000;
 
 /** The name of the run of a separate workflow that built the image of `head`, which that workflow gives it as its `run-name`. */
 const runName = (head: string) => `Image of ${head}`;
@@ -38,11 +47,21 @@ export interface Merged {
   readonly check: string | null;
   /** How the run that built the image ended, null where there was none. */
   readonly build: string | null;
+  /** Which of the two has a run that has not ended, the check before the build. */
+  readonly going: "check" | "build" | null;
   /** What the job that kept the image said of it. */
   readonly notices: readonly string[];
   /** What that job said of a red walk, and the tree it built, null where it said nothing. */
   readonly red: { readonly tree: string; readonly words: string } | null;
 }
+
+/** Why no image was tested as a commit. `going` can still change, and `red` is a check that ended and was not green. */
+export interface Untested {
+  readonly no: string;
+  readonly as: "going" | "red" | "none";
+}
+
+const none = (no: string): Untested => ({ no, as: "none" });
 
 /** The digest of the image that was tested as this very commit, or why there is
     none: `refused` where a walk through this commit was red, `no` for the rest. */
@@ -51,31 +70,39 @@ export function testedImage({
   against,
   check,
   build,
+  going,
   notices,
   red,
-}: Merged): { digest: string } | { no: string } | { refused: string } {
+}: Merged): { digest: string } | Untested | { refused: string } {
   if (red?.tree === tree) return { refused: red.words };
+  if (check === null) return none("the check of what was merged ended as none at all");
   if (check !== "success")
-    return { no: `the check of what was merged ended as ${check ?? "none at all"}` };
+    return {
+      no: `the check of what was merged ended as ${check}`,
+      as: going === "check" ? "going" : "red",
+    };
   if (build !== "success")
-    return { no: `the build of its image ended as ${build ?? "none at all"}` };
+    return {
+      no: `the build of its image ended as ${build ?? "none at all"}`,
+      as: going === "build" ? "going" : "none",
+    };
   const [said = "", ...more] = notices;
   const [, tested, digest, compared = ""] =
     /^([0-9a-f]{40}) (sha256:[0-9a-f]{64})(?: ([0-9a-f]{40}))?$/.exec(said) ?? [];
   if (tested === undefined || digest === undefined || more.length > 0)
-    return { no: `the check names ${notices.length === 0 ? "no" : "no single"} tested image` };
-  if (tested !== tree) return { no: `the check tested the tree ${tested}, and this is ${tree}` };
+    return none(`the check names ${notices.length === 0 ? "no" : "no single"} tested image`);
+  if (tested !== tree) return none(`the check tested the tree ${tested}, and this is ${tree}`);
   if (compared !== against)
-    return {
-      no: `the image was compared with ${compared || "nothing"}, and now that is ${against || "nothing"}`,
-    };
+    return none(
+      `the image was compared with ${compared || "nothing"}, and now that is ${against || "nothing"}`,
+    );
   return { digest };
 }
 
 /* What this reads of GitHub's answers and of the registry's. One of another
    shape fails where it is read, and the caller then builds the commit. */
 interface Commit {
-  commit: { tree: { sha: string } };
+  commit: { tree: { sha: string }; committer: { date: string } };
   parents: { sha: string }[];
 }
 interface Run {
@@ -116,8 +143,13 @@ async function json<T>(answer: Response): Promise<T> {
 }
 
 /** An answer with one of the statuses `wanted`, or a throw. */
-async function ask(url: string, wanted: readonly number[], init: RequestInit = {}) {
-  const answer = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+async function ask(
+  url: string,
+  wanted: readonly number[],
+  init: RequestInit = {},
+  withinMs = TIMEOUT_MS,
+) {
+  const answer = await fetch(url, { ...init, signal: AbortSignal.timeout(withinMs) });
   if (!wanted.includes(answer.status)) {
     const { host, pathname } = new URL(url);
     throw new Error(`${init.method ?? "GET"} ${host}${pathname} answered ${answer.status}`);
@@ -132,9 +164,14 @@ export interface Job {
   /** The repository on GitHub, and the image's name inside the registry. */
   readonly repository: string;
   readonly image: string;
-  readonly actor: string;
+  /** What signs in to GitHub, and who signs in to the registry with what. */
   readonly token: string;
+  readonly actor: string;
+  readonly key: string;
 }
+
+/** The registry does not take the key it was given. */
+export class KeyRefused extends Error {}
 
 const github = async ({ api, token }: Job, path: string, wanted = [200], method = "GET") =>
   await ask(`${api}${path}`, wanted, {
@@ -147,7 +184,8 @@ const read = async (job: Job, path: string) =>
 
 async function commitOf(job: Job, commit: string) {
   const { commit: made, parents } = await json<Commit>(await read(job, `commits/${commit}`));
-  return { tree: made.tree.sha, head: parents[1]?.sha };
+  const [parent, head] = parents.map(({ sha }) => sha);
+  return { tree: made.tree.sha, parent, head, madeAt: Date.parse(made.committer.date) };
 }
 
 /** Which workflows say what was tested, and how long to wait for them. */
@@ -159,7 +197,12 @@ export interface Asked {
   /** For how long an image that is still being built is waited for, and how often it is asked after. */
   readonly waitMs: number;
   readonly everyMs: number;
+  /** The moment from which on no tag is written, and for how long a write begun before it may take. */
+  readonly until: number;
+  readonly writeMs: number;
 }
+
+const isGoing = (runs: readonly Run[]) => runs.some(({ status }) => status !== "completed");
 
 /** How the one run of `runs` ended or stands, null where there is none. */
 function endOf(runs: readonly Run[]): string | null {
@@ -222,7 +265,7 @@ async function merged(job: Job, asked: Asked, commit: string): Promise<Merged> {
   const { tree, head } = await commitOf(job, commit);
   const { against } = asked;
   if (head === undefined)
-    return { tree, against, check: null, build: null, notices: [], red: null };
+    return { tree, against, check: null, build: null, going: null, notices: [], red: null };
   const checks = await checksOf(job, asked, head);
   const check = endOf(checks);
   const builds =
@@ -231,11 +274,13 @@ async function merged(job: Job, asked: Asked, commit: string): Promise<Merged> {
       : await buildsOf(job, asked, head, check === "success" ? asked.waitMs : 0);
   const said = await Promise.all(builds.map(async (run) => await saidIn(job, asked, run)));
   const words = said.flatMap(({ red }) => red).join("\n");
+  const buildGoing = isGoing(builds) ? "build" : null;
   return {
     tree,
     against,
     check,
     build: endOf(builds),
+    going: isGoing(checks) ? "check" : buildGoing,
     notices: said.flatMap(({ notices }) => notices),
     red: words === "" ? null : { tree: (await commitOf(job, head)).tree, words },
   };
@@ -255,17 +300,30 @@ const parsed = async (manifest: string) => await json<Manifest>(new Response(man
 
 /** The two packages of an image in the registry: the one a deploy asks, and
     the one a landing leaves what it tested in. */
-async function openRegistry({ registry, image, actor, token }: Job) {
+async function openRegistry({ registry, image, actor, key }: Job) {
   const asked = [image, `${image}-tested`].map((name) => `scope=repository:${name}:pull,push`);
-  const signedIn = await ask(`${registry}/token?service=ghcr.io&${asked.join("&")}`, [200], {
-    headers: { authorization: `Basic ${btoa(`${actor}:${token}`)}` },
-  });
+  const signedIn = await ask(
+    `${registry}/token?service=ghcr.io&${asked.join("&")}`,
+    [200, 401, 403],
+    { headers: { authorization: `Basic ${btoa(`${actor}:${key}`)}` } },
+  );
+  if (signedIn.status !== 200) throw new KeyRefused(`the registry answered ${signedIn.status}`);
   const { token: opened } = await json<{ token: string }>(signedIn);
   const inside = (name: string) => {
-    const call = async (path: string, wanted: readonly number[], init: RequestInit = {}) => {
+    /* A key that may not write can sign in all the same, and is refused here. */
+    const call = async (
+      path: string,
+      wanted: readonly number[],
+      init: RequestInit = {},
+      withinMs = TIMEOUT_MS,
+    ) => {
       const headers = new Headers(init.headers);
       headers.set("authorization", `Bearer ${opened}`);
-      return await ask(new URL(path, `${registry}/v2/${name}/`).href, wanted, { ...init, headers });
+      const url = new URL(path, `${registry}/v2/${name}/`).href;
+      const answer = await ask(url, [...wanted, 401, 403], { ...init, headers }, withinMs);
+      if (!wanted.includes(answer.status))
+        throw new KeyRefused(`the registry answered ${answer.status} for ${name}`);
+      return answer;
     };
     return {
       name,
@@ -295,9 +353,9 @@ async function openRegistry({ registry, image, actor, token }: Job) {
         const type = { "content-type": "application/octet-stream" };
         await call(where.href, [201], { method: "PUT", headers: type, body });
       },
-      async tag(tag: string, manifest: string) {
-        const type = { "content-type": (await parsed(manifest)).mediaType };
-        await call(`manifests/${tag}`, [201], { method: "PUT", headers: type, body: manifest });
+      async tag(tag: string, manifest: string, withinMs: number) {
+        const headers = { "content-type": (await parsed(manifest)).mediaType };
+        await call(`manifests/${tag}`, [201], { method: "PUT", headers, body: manifest }, withinMs);
       },
     };
   };
@@ -319,7 +377,7 @@ export async function sendTested(job: Job, folder: string, tree: string): Promis
         await tested.add(digest, await openAsBlob(join(folder, digest.replace("sha256:", ""))));
     }),
   );
-  await tested.tag(tree, manifest);
+  await tested.tag(tree, manifest, TIMEOUT_MS);
   return digestOf(manifest);
 }
 
@@ -356,12 +414,19 @@ async function renamed(job: Job, { deployed, tested }: Registry, digest: string,
     nobody builds it again. */
 export type Naming =
   | { named: true; warning?: string }
-  | { named: false; why: string }
+  | { named: false; why: string; as: Untested["as"] }
   | { named: false; refused: string };
+
+const tooLate: Naming = {
+  named: false,
+  why: `the merge is over ${HERE_MS / 1000} s ago, and by now GitHub may be building it`,
+  as: "none",
+};
+const tagOf = (commit: string) => `sha-${commit.slice(0, 7)}`;
 
 /** Puts the image tested as `commit` under its tag. */
 export async function nameTested(job: Job, asked: Asked, commit: string): Promise<Naming> {
-  const tag = `sha-${commit.slice(0, 7)}`;
+  const tag = tagOf(commit);
   /* An image that may already have run keeps its tag, whoever starts this again. A
      registry that does not answer hides no red walk: it is asked again below. */
   const stands = await openRegistry(job)
@@ -370,19 +435,61 @@ export async function nameTested(job: Job, asked: Asked, commit: string): Promis
   if (stands) return { named: true };
   const tested = testedImage(await merged(job, asked, commit));
   if ("refused" in tested) return { named: false, refused: tested.refused };
-  if ("no" in tested) return { named: false, why: tested.no };
+  if ("no" in tested) return { named: false, why: tested.no, as: tested.as };
   /* Opened anew, since its token may be older than the wait for the build allows. */
   const registry = await openRegistry(job);
   if (await registry.deployed.has(tag)) return { named: true };
   const manifest = await renamed(job, registry, tested.digest, commit);
-  await registry.deployed.tag(tag, manifest);
+  if (Date.now() >= asked.until) return tooLate;
+  await registry.deployed.tag(tag, manifest, asked.writeMs);
   /* No deploy reads latest, so the image is named without it. */
   try {
-    await registry.deployed.tag("latest", manifest);
+    await registry.deployed.tag("latest", manifest, asked.writeMs);
   } catch (error) {
     return { named: true, warning: `latest stays behind: ${String(error)}` };
   }
   return { named: true };
+}
+
+/** The git object that `path` was in `commit`. */
+async function objectAt(job: Job, commit: string, path: string): Promise<string> {
+  const cut = path.lastIndexOf("/");
+  const inside = await json<{ name: string; sha: string }[]>(
+    await read(job, `contents/${path.slice(0, Math.max(cut, 0))}?ref=${commit}`),
+  );
+  const found = inside.find(({ name }) => name === path.slice(cut + 1));
+  if (found === undefined) throw new Error(`${commit} holds no ${path}`);
+  return found.sha;
+}
+
+/** What `nameHere` asks. `compared` is the path an image has to have been compared
+    with as it was in the last image before it, empty where nothing is. */
+export type AskedHere = Pick<Asked, "check" | "builder" | "job"> & { readonly compared: string };
+
+/** `nameTested` beside GitHub's own run of it, asked once and waiting for nothing. */
+export async function nameHere(
+  job: Job,
+  { compared, ...asked }: AskedHere,
+  commit: string,
+): Promise<Naming> {
+  const { deployed } = await openRegistry(job);
+  if (await deployed.has(tagOf(commit))) return { named: true };
+  const { parent, madeAt } = await commitOf(job, commit);
+  const until = madeAt + HERE_MS;
+  if (Date.now() >= until) return tooLate;
+  /* On GitHub a push to that branch is what starts `name`. */
+  const { status } = await json<{ status: string }>(
+    await read(job, `compare/HEAD...${commit}?per_page=1`),
+  );
+  if (parent === undefined || (status !== "identical" && status !== "behind"))
+    return { named: false, why: `${commit} is no merge on the default branch`, as: "none" };
+  /* GitHub names the merges one after another and looks the last image up. Here the one before has
+     to have its tag, and is then that last image. */
+  if (compared !== "" && !(await deployed.has(tagOf(parent))))
+    return { named: false, why: `the merge before it, ${parent}, has no image yet`, as: "going" };
+  const against = compared === "" ? "" : await objectAt(job, parent, compared);
+  const limits = { waitMs: 0, everyMs: 0, until, writeMs: WRITE_MS };
+  return await nameTested(job, { ...asked, ...limits, against }, commit);
 }
 
 /** Deletes the tested images of over a day ago, landed or not, and says how

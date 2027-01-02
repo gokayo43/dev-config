@@ -25,6 +25,8 @@ const TREE = sha("a");
 const TESTED = sha("b");
 const MERGE = sha("c");
 const HEAD = sha("1");
+/** The merge before it. */
+const BEFORE = sha("0");
 const FILES = sha("f");
 const DIGEST = `sha256:${"d".repeat(64)}`;
 
@@ -34,6 +36,7 @@ describe("what counts as tested", () => {
     against: FILES,
     check: "success",
     build: "success",
+    going: null,
     notices: [`${TREE} ${DIGEST} ${FILES}`],
     red: null,
   };
@@ -171,6 +174,15 @@ const DEFAULTS = Object.entries(
   record(record(Bun.YAML.parse(await readFile(join(ACTION, "action.yml"), "utf8")))["inputs"]),
 ).map(([name, input]): [string, unknown] => [name, record(input)["default"] ?? ""]);
 
+const TOLD = {
+  mergedAgoMs: 5000,
+  /** What GitHub says of the merge beside the default branch. */
+  onBranch: "identical",
+  /** What the landing said its image was compared with. */
+  against: FILES,
+  /** How long it takes the registry to take a layer over, on the clock of the program a server runs. */
+  takesMs: 0,
+};
 /** GitHub after a landing whose check ended as `check`, with the image that landing kept. The
     image comes from a job of the check itself, or from a `builder` that read as each of `built`
     in turn. */
@@ -184,6 +196,7 @@ async function landed({
   red = {},
   attempts = 1,
   headTree = TREE,
+  told,
 }: {
   check?: Omit<Seen, "id">;
   others?: Seen[];
@@ -196,25 +209,42 @@ async function landed({
   /** How often somebody started the jobs of each run. */
   attempts?: number;
   headTree?: string;
+  told?: Partial<typeof TOLD>;
 } = {}) {
+  const { mergedAgoMs, onBranch, against, takesMs } = { ...TOLD, ...told };
   await using making = new AsyncDisposableStack();
   const { deployed, kept, answer } = registry();
   const wrote: string[] = [];
   const refused = new Set<string>();
   const refusedOnce = new Set<string>();
+  /** The paths the registry has no right for. */
+  const denied = new Set<string>();
+  /** The paths whose writes never get an answer. */
+  const silent = new Set<string>();
   const said: { title: string | null; message: string }[] = [
     { title: null, message: "something else" },
   ];
   const repo = "/repos/garage/app-code";
+  const by = { committer: { date: new Date(Date.now() - mergedAgoMs).toISOString() } };
+  /** Which login each side was given. */
+  const logins = new Set<string>();
   const readings = [...(built ?? [])];
   const answers = new Map<string, unknown>([
     ["/token", { token: "opened" }],
     [
       `${repo}/commits/${MERGE}`,
-      { commit: { tree: { sha: TREE } }, parents: [{ sha: sha("0") }, { sha: HEAD }] },
+      { commit: { tree: { sha: TREE }, ...by }, parents: [{ sha: BEFORE }, { sha: HEAD }] },
     ],
-    [`${repo}/commits/${HEAD}`, { commit: { tree: { sha: headTree } }, parents: [] }],
-    [`${repo}/commits/${TESTED}`, { commit: { tree: { sha: builtFrom } }, parents: [] }],
+    [`${repo}/commits/${HEAD}`, { commit: { tree: { sha: headTree }, ...by }, parents: [] }],
+    [`${repo}/commits/${TESTED}`, { commit: { tree: { sha: builtFrom }, ...by }, parents: [] }],
+    [`${repo}/compare/HEAD...${MERGE}?per_page=1`, { status: onBranch }],
+    [
+      `${repo}/contents/prisma?ref=${BEFORE}`,
+      [
+        { name: "schema.prisma", sha: sha("9") },
+        { name: "migrations", sha: FILES },
+      ],
+    ],
     [
       `${repo}/actions/workflows/ci.yml/runs?event=pull_request&per_page=50&head_sha=${HEAD}`,
       { workflow_runs: [{ id: 9, ...ended("skipped") }, { id: 8, ...check }, ...others] },
@@ -269,6 +299,12 @@ async function landed({
         const body = await request.text();
         if (!["GET", "HEAD"].includes(request.method))
           wrote.push(`${request.method} ${url.pathname}${url.search}`);
+        logins.add(
+          `${/^\/(token$|v2\/)/.test(url.pathname) ? "registry" : "github"} ${request.headers.get("authorization") ?? ""}`,
+        );
+        if (request.method === "PUT" && silent.has(url.pathname))
+          await Promise.withResolvers<never>().promise;
+        if (denied.has(url.pathname)) return new Response(null, { status: 403 });
         if (refused.has(url.pathname) || refusedOnce.delete(url.pathname))
           return new Response(null, { status: 503 });
         if (url.pathname.startsWith("/v2/"))
@@ -297,6 +333,7 @@ async function landed({
     image: DEPLOYED,
     actor: "somebody",
     token: "made-up",
+    key: "made-up",
   };
   const asked: Asked = {
     check: "ci.yml",
@@ -305,6 +342,8 @@ async function landed({
     against: FILES,
     waitMs: 0,
     everyMs: 1,
+    until: Number.POSITIVE_INFINITY,
+    writeMs: 60_000,
   };
 
   if (kind === PACKED) {
@@ -352,24 +391,84 @@ async function landed({
     const [out, status] = await Promise.all([program.stdout.text(), program.exited]);
     return { out, status, output: await readFile(output, "utf8") };
   };
-  /* The registry's address is always https, and the stand-in here speaks http. */
+  /** The program a server runs, on Bun: how it ended, and every word it said. */
+  const here = async ({
+    key = "the-key",
+    args = [],
+    commit = MERGE,
+    login = { GH_TOKEN: "the-login" },
+  }: {
+    key?: string;
+    args?: string[];
+    commit?: string;
+    login?: Record<string, string>;
+  } = {}) => {
+    const program = Bun.spawn(
+      [
+        process.execPath,
+        "--no-install",
+        "--preload",
+        join(folder, "registry.mjs"),
+        join(ACTION, "here.ts"),
+        `127.0.0.1/${DEPLOYED}`,
+        job.repository,
+        commit,
+        "--check",
+        "ci.yml",
+        ...args,
+      ],
+      {
+        env: { PATH: process.env["PATH"], ...login },
+        stdin: new TextEncoder().encode(key),
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [out, err, status] = await Promise.all([
+      program.stdout.text(),
+      program.stderr.text(),
+      program.exited,
+    ]);
+    return { status, out, err };
+  };
+  /* The addresses are always https, and the stand-in here speaks http. */
   await writeFile(
     join(folder, "registry.mjs"),
     `const real = globalThis.fetch;
-     globalThis.fetch = (url, init) => real(String(url).replace(/^https:\\/\\/127\\.0\\.0\\.1(?=\\/)/, ${JSON.stringify(job.registry)}), init);`,
+     const now = Date.now;
+     globalThis.fetch = async (url, init) => {
+       const answer = await real(String(url).replace(/^https:\\/\\/(127\\.0\\.0\\.1|api\\.github\\.com)(?=\\/)/, ${JSON.stringify(job.registry)}), init);
+       if (String(url).includes("?mount=")) Date.now = () => now() + ${takesMs};
+       return answer;
+     };`,
   );
 
   const sent = digestOf(manifestOf(TESTED, kind));
   const what: Record<string, string> = kind === PACKED ? { folder } : { digest: sent };
   /* Starting Node for every case would take the suite most of its time. */
   const notice = throughNode
-    ? (await act({ step: "keep", tree: TREE, against: FILES, ...what })).out
-    : keptNotice(TREE, kind === PACKED ? await sendTested(job, folder, TREE) : sent, FILES);
+    ? (await act({ step: "keep", tree: TREE, against, ...what })).out
+    : keptNotice(TREE, kind === PACKED ? await sendTested(job, folder, TREE) : sent, against);
+  logins.clear();
   const [, title = null, message = ""] = /^::notice title=([^:]+)::(.+)$/m.exec(notice) ?? [];
   said.push({ title, message });
   const keeping = wrote.splice(0);
 
-  return owning(making, { job, asked, deployed, kept, wrote, keeping, refused, refusedOnce, act });
+  return owning(making, {
+    job,
+    asked,
+    deployed,
+    kept,
+    wrote,
+    keeping,
+    refused,
+    refusedOnce,
+    act,
+    here,
+    logins,
+    denied,
+    silent,
+  });
 }
 
 describe("the image a landing tested", () => {
@@ -638,5 +737,142 @@ describe("the image a landing tested", () => {
       "DELETE /orgs/garage/packages/container/app-tested/versions/1",
       "DELETE /orgs/garage/packages/container/app-tested/versions/3",
     ]);
+  });
+});
+
+/* A deploy on a server puts the image under its tag itself and then runs what stands there. So it
+   may name nothing GitHub's own run would not, and may not write where that run builds after all. */
+describe("the image a server names itself", () => {
+  const MIGRATIONS = ["--compared", "prisma/migrations"];
+  const before = (world: Awaited<ReturnType<typeof landed>>) =>
+    world.deployed.tags.set("sha-0000000", manifestOf(BEFORE));
+  const named = (world: Awaited<ReturnType<typeof landed>>) =>
+    world.deployed.tags.get("sha-ccccccc") ?? null;
+  const building = {
+    id: 7,
+    display_title: `Image of ${HEAD}`,
+    status: "in_progress",
+    conclusion: null,
+  };
+
+  test("is byte for byte what GitHub's run names, each side asked with its own login and neither told", async () => {
+    await using world = await landed();
+    before(world);
+
+    const { status, out, err } = await world.here({ args: MIGRATIONS });
+
+    expect({ status, named: named(world) }).toEqual({ status: 0, named: manifestOf(MERGE) });
+    expect(`${out}${err}`).not.toMatch(/the-key|the-login|opened/);
+    expect(Array.from(world.logins).toSorted()).toEqual([
+      "github Bearer the-login",
+      `registry Basic ${btoa("key:the-key")}`,
+      "registry Bearer opened",
+    ]);
+  });
+
+  type But = Parameters<typeof landed>[0];
+  const builder = ["--builder", "image.yml"];
+  test.each<[string, number, But, string[]]>([
+    ["its image is still being built", 4, { built: [[building]] }, [...MIGRATIONS, ...builder]],
+    ["the check still reads as going", 4, { check: { ...building } }, MIGRATIONS],
+    ["the check is red", 5, { check: ended("failure") }, MIGRATIONS],
+    [
+      "the check is red while the image is still being built",
+      5,
+      { check: ended("failure"), built: [[building]] },
+      [...MIGRATIONS, ...builder],
+    ],
+    [
+      "a walk through it was red",
+      5,
+      {
+        built: [[{ ...building, ...ended("failure") }]],
+        red: { words: "klus.walk.ts:99: geen knop" },
+      },
+      [...MIGRATIONS, ...builder],
+    ],
+    [
+      "the build of its image failed",
+      3,
+      { built: [[{ ...building, ...ended("failure") }]] },
+      [...MIGRATIONS, ...builder],
+    ],
+    ["nobody says what it was compared with", 3, {}, []],
+    ["the merge is two minutes ago", 3, { told: { mergedAgoMs: 120_000 } }, MIGRATIONS],
+    ["it is on another branch", 3, { told: { onBranch: "ahead" } }, MIGRATIONS],
+    ["it left the default branch", 3, { told: { onBranch: "diverged" } }, MIGRATIONS],
+  ])("is none when %s: status %d", async (_what, expected, but, args) => {
+    await using world = await landed(but);
+    before(world);
+
+    const { status, out } = await world.here({ args });
+
+    expect({ status, named: named(world) }).toEqual({ status: expected, named: null });
+    expect(out.trim()).not.toBe("");
+  });
+
+  /* The image before it may still get its tag, with other migrations a database then has run. */
+  test("waits for the merge before it, where images are compared with the last one", async () => {
+    await using world = await landed();
+
+    expect(await world.here({ args: MIGRATIONS })).toMatchObject({ status: 4 });
+    expect(world.wrote).toEqual([]);
+  });
+
+  test("waits for no merge where nothing is compared", async () => {
+    await using world = await landed({ told: { against: "" } });
+
+    expect(await world.here()).toMatchObject({ status: 0 });
+    expect(named(world)).toBe(manifestOf(MERGE));
+  });
+
+  test("is the one that stands, also long after the merge", async () => {
+    await using world = await landed({ told: { mergedAgoMs: 3_600_000 } });
+    world.deployed.tags.set("sha-ccccccc", manifestOf(TESTED));
+
+    expect(await world.here({ args: MIGRATIONS })).toMatchObject({ status: 0 });
+    expect(named(world)).toBe(manifestOf(TESTED));
+  });
+
+  /* The look itself takes seconds, in which GitHub's build can begin to push. */
+  test("gets no tag once its time is up while it is being made ready", async () => {
+    await using world = await landed({ told: { takesMs: 116_000 } });
+    before(world);
+
+    expect(await world.here({ args: MIGRATIONS })).toMatchObject({ status: 3 });
+    expect(world.deployed.blobs.size).toBeGreaterThan(0);
+    expect(named(world)).toBeNull();
+  });
+
+  test("is given up where the registry leaves the write of its tag without an answer", async () => {
+    await using world = await landed();
+    world.silent.add(`/v2/${DEPLOYED}/manifests/sha-ccccccc`);
+    const looked = nameTested(world.job, { ...world.asked, writeMs: 50 }, MERGE);
+
+    await expect(looked).rejects.toThrow("timed out");
+  });
+
+  test("is none without a key, and with one the registry refuses, which the deploy tells apart", async () => {
+    await using world = await landed();
+    before(world);
+    expect(await world.here({ key: "", args: MIGRATIONS })).toMatchObject({ status: 6 });
+
+    world.denied.add("/token");
+    expect(await world.here({ args: MIGRATIONS })).toMatchObject({ status: 6 });
+
+    world.denied.clear();
+    world.denied.add(`/v2/${DEPLOYED}/blobs/uploads/`);
+    expect(await world.here({ args: MIGRATIONS })).toMatchObject({ status: 6 });
+    expect(named(world)).toBeNull();
+  });
+
+  test("is not decided by an answer that did not come, and not by half a commit", async () => {
+    await using world = await landed();
+    before(world);
+    world.refused.add(`/repos/garage/app-code/commits/${MERGE}`);
+
+    expect(await world.here({ args: MIGRATIONS })).toMatchObject({ status: 1 });
+    expect(await world.here({ commit: MERGE.slice(0, 7) })).toMatchObject({ status: 2 });
+    expect(await world.here({ login: {} })).toMatchObject({ status: 2 });
   });
 });

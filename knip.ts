@@ -13,6 +13,8 @@ const config: KnipConfig = {
   // the Start plugin at their paths, as an app's are: nothing imports them.
   entry: [
     ".github/actions/*/*.main.ts",
+    // What a server that deploys runs by name (docs/actions/tested-image.md).
+    ".github/actions/tested-image/here.ts",
     "tests/*.ts",
     "tests/request-timing-next-app/next.config.ts",
     "tests/request-timing-next-app/app/**/route.ts",

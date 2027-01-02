@@ -3,7 +3,14 @@ import { randomUUID } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 
 import { commanded, entry, inputs, required } from "../_lib/gate.ts";
-import { clearTested, type Job, keptNotice, nameTested, sendTested } from "./tested-image.ts";
+import {
+  clearTested,
+  type Job,
+  keptNotice,
+  nameTested,
+  sendTested,
+  TIMEOUT_MS,
+} from "./tested-image.ts";
 
 const ofGitHub = (name: string) => required(name, "GitHub sets it for every step");
 const warn = (title: string, what: string) => {
@@ -33,6 +40,7 @@ await entry(async () => {
     image: name.join("/"),
     actor: ofGitHub("GITHUB_ACTOR"),
     token,
+    key: token,
   };
   if (step === "keep") {
     const { tree, folder, against } = read;
@@ -44,7 +52,8 @@ await entry(async () => {
     const waitMs = Number(read.wait) * 1000;
     if (read.check === "" || !Number.isFinite(waitMs))
       throw new Error("name wants the file of the check, and a wait in seconds");
-    const asked = { ...read, waitMs, everyMs: 3000 };
+    const limits = { waitMs, everyMs: 3000, until: Number.POSITIVE_INFINITY, writeMs: TIMEOUT_MS };
+    const asked = { ...read, ...limits };
     const naming = await nameTested(job, asked, ofGitHub("GITHUB_SHA"));
     const answer = async (lines: string) => {
       await appendFile(ofGitHub("GITHUB_OUTPUT"), lines);
