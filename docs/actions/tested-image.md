@@ -112,7 +112,7 @@ right after the merge. It runs the program beside the action, at the commit the
 workflow pins, with Bun and nothing installed:
 
 ```sh
-GH_TOKEN=<GitHub's login> bun --no-install here.main.ts \
+GH_TOKEN=<GitHub's login> bun --no-install here.ts \
   ghcr.io/<owner>/<name> <owner>/<repository> <full commit> \
   --check ci.yml --builder landing-image.yml --compared prisma/migrations < <key>
 ```

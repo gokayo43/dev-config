@@ -2,7 +2,7 @@
 /**
  * `name` of this action on a server that deploys, run by Bun right after the merge:
  *
- *   here.main.ts <registry>/<owner>/<image> <owner>/<repository> <full commit> --check <file>
+ *   here.ts <registry>/<owner>/<image> <owner>/<repository> <full commit> --check <file>
  *     [--builder <file>] [--job <name>] [--compared <path>]
  *
  * The registry's key comes on standard input and GitHub's login as GH_TOKEN. It looks once,

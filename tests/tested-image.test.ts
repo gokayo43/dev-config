@@ -409,7 +409,7 @@ async function landed({
         "--no-install",
         "--preload",
         join(folder, "registry.mjs"),
-        join(ACTION, "here.main.ts"),
+        join(ACTION, "here.ts"),
         `127.0.0.1/${DEPLOYED}`,
         job.repository,
         commit,
